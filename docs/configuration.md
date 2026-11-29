@@ -13,6 +13,169 @@ duplicate, or wrongly typed keys reset to defaults with a file and line
 warning. An unparseable file is ignored. Config files use mode `0600` and
 `yaml.d/` uses mode `0700`.
 
+## Interface languages
+
+The interface catalogue is embedded in both the server and CLI. Configure the
+automatic server-language fallback and the languages shown in Preferences with
+`server.i18n`:
+
+```yaml
+server:
+  i18n:
+    default_language: en
+    available_languages: [en, es, fr, de, it, ar]
+```
+
+The available language codes must name embedded catalogues. English remains
+available as the last fallback. Requests resolve `?lang=`, the `lang` cookie,
+the best `Accept-Language` match, then `default_language` and English.
+Unsupported explicit `?lang=` values silently use English. The CLI language is
+selected separately with `--lang`, `CASMAN_LANG`, or `defaults.lang` in
+`cli.yml`; its `auto` mode reads `LANG`.
+
+On first startup, project-specific MCP guidance is written to
+`yaml.d/pages.yml` as `server.pages.help.mcp`. It documents casman's real search,
+page retrieval, and comparison tools. Edit that Markdown to extend the guidance;
+updates apply on configuration reload. The page always supplies built-in
+project guidance when the setting is empty.
+
+```yaml
+# yaml.d/pages.yml
+server:
+  pages:
+    help:
+      mcp: |
+        ### casman catalog
+
+        Use the registered `getSearch` tool to find manual pages and `getCompareName` to compare stored platform versions.
+```
+
+Operator-authored help content may be one Markdown string for every language
+or a language map in `yaml.d/pages.yml`. A map selects the resolved request
+language, then its `default` entry; if neither is present, the built-in help
+remains available. The same selected content is returned by the help API.
+
+```yaml
+# yaml.d/pages.yml
+server:
+  pages:
+    help:
+      content:
+        en: "Search with `GET /api/v1/search?q=ls`."
+        es: "Busca con `GET /api/v1/search?q=ls`."
+        default: "Browse and search the public manual-page catalog."
+```
+
+`server.csrf` controls browser-form double-submit validation. It is enabled by
+default; `secure: auto` marks the CSRF cookie Secure only for effective HTTPS
+requests. `exempt_paths` accepts frontend path globs for operator-declared
+callbacks. API and compatibility routes stay outside this middleware.
+
+The public report form uses a built-in challenge by default. An operator may
+select a clearnet provider in `yaml.d/pages.yml`; provider credentials are kept
+in `secrets.yml`:
+
+```yaml
+# yaml.d/pages.yml
+server:
+  pages:
+    contact:
+      enabled: true
+      captcha: hcaptcha # simple, recaptcha, or hcaptcha
+      captcha_site_key: "provider-site-key"
+```
+
+```yaml
+# secrets.yml
+server:
+  pages:
+    contact:
+      captcha_secret_key: "provider-secret-key"
+```
+
+Selecting `recaptcha` or `hcaptcha` requires both keys. If either is missing,
+the application logs a warning and starts with the built-in challenge. Provider
+verification fails closed and has a short timeout. The form also carries a
+simple challenge inside `<noscript>` for browsers without JavaScript, and the
+API form descriptor includes the same fallback. Requests served over Tor or
+I2P always use the built-in challenge and do not contact clearnet providers.
+When selecting a third-party provider, update the privacy page's third-party
+service disclosure to describe the provider and data sent.
+
+Browser reporting and response security headers are configured under `web` in
+`yaml.d/web.yml`. Both weighted report windows apply to every attempt across
+all report types and are shared through the configured rate-limit backend:
+
+```yaml
+server:
+  csrf:
+    enabled: true
+    secure: auto
+    exempt_paths: []
+web:
+  reports:
+    rate_limit_per_minute: 60
+    rate_limit_per_ip_burst: 10
+  hsts:
+    enabled: true
+    max_age_seconds: 63072000
+    include_subdomains: true
+    preload: true
+  csp:
+    enabled: true
+    mode: enforce
+    script_src_extra: "https://widgets.example"
+    reports_enabled: true
+    reports_sample_rate: 1.0
+  headers:
+    coop: unsafe-none
+    coep: unsafe-none
+    corp: cross-origin
+    origin_agent_cluster: true
+    cross_domain_policies: none
+    dns_prefetch_control: ""
+    honor_sec_gpc: true
+    honor_dnt: false
+    sec_fetch_validation: true
+    server_timing_in_debug_only: true
+    clear_site_data:
+      on_token_revocation: true
+      on_consent_withdrawal: true
+      execution_contexts: false
+    nel:
+      enabled: true
+      max_age_seconds: 2592000
+      include_subdomains: true
+      sample_rate: 1.0
+```
+
+The minute ceiling uses a 60-second window; the burst ceiling uses a 10-second
+window. Each identity is derived from the client IP with an installation-keyed
+HMAC. Requests that exceed either ceiling receive an empty `429` response and
+`Retry-After`. HSTS is sent only on effective HTTPS requests; set its max age
+to zero to disable it. CSP mode accepts `enforce` or `report-only`; development
+mode defaults to report-only unless `web.csp.mode` is explicitly set to
+`enforce`. Add sources per directive with `*_src_extra` and replace a directive
+with its matching `*_override` value. `web.headers.nel.sample_rate` controls
+reported network failures; zero disables NEL reporting by sample, while
+`enabled: false` removes the NEL policy and endpoint advertisement.
+`web.csp.reports_sample_rate` samples logged CSP violations; supported browser
+report requests still receive the same empty `204` response.
+
+## Privacy consent
+
+The server renders the consent banner on public pages until a valid
+`cookie_consent` cookie exists. Accept and decline forms submit to
+`POST /server/consent`; `/server/preferences` provides granular controls.
+Configure the banner under `server.privacy.consent` with `message`,
+`message_if_sold`, `policy.text`, `policy.url`, `policy.version`, button labels,
+and preference-link settings. `show_until_acknowledged: false` is invalid and
+resets to `true`. Cookie categories disabled under `server.privacy.cookies`
+are never offered or enabled.
+`web.headers.honor_sec_gpc` defaults to honoring `Sec-GPC: 1`; the opt-out is
+audited and optional preference cookies are suppressed. `honor_dnt` defaults
+to false and enables the same behavior for `DNT: 1` when set to true.
+
 ```yaml
 server:
   address: "[::]"
@@ -75,8 +238,23 @@ in `yaml.d/branding.yml`; web settings
 and CORS belong in `yaml.d/web.yml`; rate limits, tokens, and security settings
 belong in `yaml.d/security.yml`; report and help pages belong in
 `yaml.d/pages.yml`; and `web.*` LLM discovery options belong in
-`yaml.d/web.yml`. Credentials belong in `secrets.yml`. Every file uses the
-same dotted YAML paths as the merged configuration.
+`yaml.d/web.yml`. Maintenance, scheduler, server update, backup, restore, and
+top-level `cli` settings belong in `yaml.d/maintenance.yml`. Credentials
+belong in `secrets.yml`. Every file uses the same dotted YAML paths as the
+merged configuration.
+
+The maintenance area controls CLI release publication and the minimum client
+version accepted by the server:
+
+```yaml
+server:
+  update:
+    cli_min_version: ""
+cli:
+  binary_download:
+    dir: "{data_dir}/cli"
+    require_auth: false
+```
 
 With debug enabled, request logs include sanitized request metadata. Request
 and response bodies are omitted unless `server.debug.log_bodies` is true; then
@@ -139,7 +317,7 @@ server:
   branding:
     title: casman
     tagline: Universal Man Pages
-    description: Man pages from BSD, macOS, Linux, and more
+    description: Browse the verified Linux and DragonFly BSD manual page catalog.
     logo: ""
     favicon: ""
   seo:
@@ -166,6 +344,30 @@ search, page, and informational routes are explicitly indexable. Setting
 `server.seo.noindex: true` marks every HTML page noindex and emits the matching
 `X-Robots-Tag` header.
 
+`server.branding.content.header` optionally adds a sanitized HTML fragment as
+the final child of the shared header. `server.branding.content.footer` adds a
+sanitized fragment immediately before the standard application footer. Both
+fragments are HTML-only, appear across the shared page shell, and can be
+localized with language keys and a `default` value:
+
+```yaml
+server:
+  branding:
+    content:
+      header:
+        format: html
+        body: '<p class="brand-note">Example service</p>'
+      footer:
+        format: html
+        body: '<p>Powered by <strong>Example</strong></p>'
+```
+
+Header fragments allow only the documented formatting, link, and image
+elements. Scripts, forms, event handlers, inline styles, unsafe URLs, and the
+`/server/contact` route are stripped. Both fragments expand supported project
+variables, including the project name and version. An empty or absent fragment
+uses the built-in page chrome without additional branding.
+
 `server.branding.logo`, `server.branding.favicon`, and
 `server.seo.og_image` accept a filename in `{config_dir}/assets/`, an HTTPS
 URL, or a bounded image data URI. Local files are limited to 2 MiB and must
@@ -181,6 +383,20 @@ SVG assets are served as images, and resized variants are PNGs. Raster logos
 generate 50 px and 200 px variants, favicons generate 16, 32, 48, 180, 192,
 and 512 px square variants, and OpenGraph images generate a centered 1200 by
 630 variant. Generated variants are cached locally.
+
+## Privacy settings
+
+`server.privacy` in `yaml.d/privacy.yml` describes the deployment's data
+handling. `server.privacy.data.sold` defaults to `false`; when it is `true`,
+the privacy page and preferences page show a CCPA opt-out control. Both forms
+update the same browser-local `ccpa_opt_out` cookie through a CSRF-protected
+POST. The value is not part of preference export or the preference API.
+
+The privacy page also reports the configured cookie categories, data-sharing
+conditions, retention statement, and third-party services. These values are
+available from `/api/v1/server/privacy` as structured JSON. See
+[`docs/security.md`](security.md) for the consent, cookie, and privacy-signal
+behavior.
 
 ## Secrets
 
@@ -279,10 +495,58 @@ casman --port 8080 --mode development --debug
 
 ## Optional features
 
-The server configuration also supports metrics, GeoIP, backup, and Tor
-settings. These sections are optional; Tor startup is attempted automatically
-when the `tor` executable is available on `PATH`. See the comments and defaults
-in `src/config/config.go`. There is no admin web UI.
+The server configuration also supports metrics, GeoIP, backup, Tor, and I2P
+settings. GeoIP is enabled by default and starts with country blocking disabled.
+Its ASN, country, and IPv4/IPv6 city databases are downloaded from ip-location-db
+into `{data_dir}/security/geoip` and refreshed by the weekly scheduler. Missing,
+stale, or invalid data degrades GeoIP only; it does not prevent startup or block
+requests. GeoIP country rules can reject requests but never replace
+authentication or authorization. The server also attempts Tor startup when the
+`tor` executable is available on `PATH`. I2P is enabled by default in an
+application container and disabled on a host or VM; set `server.i2p.enabled`,
+`I2P_ENABLED`, or `--i2p` to change it. When enabled, casman manages an
+available `i2pd` process or uses a reachable SAM bridge, and stores the
+destination key under `{data_dir}/i2p/site/`. Both overlay addresses remain
+private by default. Set `server.tor.expose: true` or `server.i2p.expose: true`
+to publish the corresponding address through discovery, health, and the Help
+page. See the comments and defaults in `src/config/config.go`. There is no
+admin web UI.
+
+Tor address publication is opt-in:
+
+```yaml
+server:
+  tor:
+    expose: false
+```
+
+The I2P settings are under `server.i2p`. The built-in `enabled` default is
+computed from container detection; writing `enabled: false` explicitly turns
+the eepsite off even in an application container. `expose` defaults to false,
+so the address is not included in autodiscovery unless requested.
+
+```yaml
+server:
+  i2p:
+    enabled: false
+    expose: false
+    binary: ""
+    sam_address: 127.0.0.1:7656
+    virtual_port: 80
+    inbound_length: 3
+    outbound_length: 3
+    inbound_quantity: 5
+    outbound_quantity: 5
+    signature_type: 7
+    bootstrap_timeout: 300s
+```
+
+`binary` is auto-detected when empty. If `i2pd` is unavailable, the service
+uses the external SAM bridge at `sam_address`. Tunnel lengths accept 0–7,
+quantities 1–16, `virtual_port` 1–65535, and `bootstrap_timeout` 30–600
+seconds. The destination key and eepsite directories are derived from the data
+and configuration paths; they are not separately configurable. I2P uses plain
+HTTP at its `.b32.i2p` address and does not use TLS or HSTS.
 
 ### Metrics
 

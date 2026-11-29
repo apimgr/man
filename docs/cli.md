@@ -6,7 +6,7 @@ The CLI client is released as a separate binary:
 
 ```bash
 # Download CLI
-curl -LO https://github.com/casapps/casman/releases/latest/download/casman-cli-linux-amd64
+curl -LO https://github.com/apimgr/man/releases/latest/download/casman-cli-linux-amd64
 chmod +x casman-cli-linux-amd64
 mv casman-cli-linux-amd64 /usr/local/bin/casman-cli
 ```
@@ -21,8 +21,7 @@ casman-cli --server https://your-server.example.com health
 casman-cli
 
 # View man page
-casman-cli man ls
-casman-cli man 5 passwd
+casman-cli man intro
 
 # Search
 casman-cli search "file permission"
@@ -188,9 +187,11 @@ beside the selected config file. Logs are plain text, directories use mode
 numbered backups.
 
 `--debug`, `CASMAN_DEBUG`, and the top-level `debug` setting enable debug
-logging. `--lang`, `CASMAN_LANG`, and `defaults.lang` select a supported
-language; `auto` uses `LANG` and falls back to English. The resolved language
-is sent to the API with `Accept-Language`.
+logging. `--lang` takes precedence over `CASMAN_LANG`, which takes precedence
+over `defaults.lang`. An `auto` value reads `LC_ALL` first, then `LANG`;
+regional locale tags such as `fr_FR.UTF-8` resolve to their base language.
+Unsupported language values silently fall back to English. The resolved
+language is sent to the API with `Accept-Language`.
 
 ## Interactive UI Mode
 

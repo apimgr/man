@@ -1,12 +1,13 @@
 # CASMAN
 
-Universal man pages from BSD, macOS, Linux, and more - embedded in a single binary.
+License-reviewed Linux, FreeBSD, and DragonFly manual pages embedded in a single binary. Additional source families remain under review.
 
 ## Quick Start
 
 ```bash
 # Docker
-docker run -p 64580:80 ghcr.io/casapps/casman:latest
+docker run --rm --name "casman-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+  -p 172.17.0.1:64580:80 ghcr.io/casapps/casman:latest
 
 # Binary
 ./casman-linux-amd64
@@ -14,13 +15,13 @@ docker run -p 64580:80 ghcr.io/casapps/casman:latest
 
 ## Features
 
-- **Embedded Man Pages** - All man pages compiled into the binary
-- **Multi-Platform** - BSD (FreeBSD, OpenBSD, NetBSD), macOS, Linux
-- **All Sections** - Sections 1-9, n (New/Tcl), x (X Window System)
+- **Embedded Man Pages** - The verified catalog is embedded in the binary; see the [development guide](development.md) for current source coverage and provenance gaps
+- **Current Sources** - Linux man-pages, FreeBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
+- **Sections** - Browse sections and platform availability present in the current catalog
 - **Multiple Formats** - HTML, plain text, Markdown, JSON
-- **Full-Text Search** - Search across all pages with highlighting
+- **Full-Text Search** - Search the embedded catalog with highlighting
 - **Compare** - Side-by-side comparison across platforms
-- **REST API** - Programmatic access to all man pages
+- **REST API** - Programmatic access to the embedded catalog
 - **GraphQL** - Read-only query endpoint with JSON and browser form access
 - **CLI Client** - Terminal interface with TUI mode
 - **PWA Support** - Cached static assets and an offline fallback page
@@ -29,6 +30,7 @@ docker run -p 64580:80 ghcr.io/casapps/casman:latest
 - **Guest Preferences** - Cookie-backed theme, language, and consent settings, with cross-device sync and reset
 - **Owner Tokens** - Anonymous primary and linked credentials for protected integrations
 - **MCP Streamable HTTP** - Bearer-authenticated API tools at `/api/v1/server/mcp` with `/api/mcp` and `/mcp` aliases
+- **Security Reporting** - Instance-specific security contacts, disclosure policy, and encrypted private reports
 
 Versioned API examples use `/api/v1` by default; `server.api_version` in
 `server.yml` selects the canonical versioned prefix.
@@ -47,10 +49,10 @@ Versioned API examples use `/api/v1` by default; `server.api_version` in
 
 ## Links
 
-- [Repository](https://github.com/casapps/casman)
-- [API Documentation](/server/docs/swagger)
-- [GraphQL query form](/server/docs/graphql)
+- [Repository](https://github.com/apimgr/man)
+- API Documentation: `/server/docs/swagger` on a running instance
+- GraphQL query form: `/server/docs/graphql` on a running instance
 
 ## License
 
-MIT - See [LICENSE.md](https://github.com/casapps/casman/blob/main/LICENSE.md)
+MIT - See [LICENSE.md](https://github.com/apimgr/man/blob/main/LICENSE.md)

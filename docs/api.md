@@ -42,7 +42,7 @@ bytes.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/v1/healthz` | GET | Health check |
+| `/api/autodiscover` | GET | Unversioned discovery document with verified CLI release hashes and opt-in overlay addresses |
 | `/api/v1/server/healthz` | GET | Canonical versioned health API |
 | `/api/healthz` | GET | Unversioned health API alias |
 | `/api/v1/server/auth/check` | GET | Validate a Bearer token and return its kind; requires `Authorization: Bearer` |
@@ -51,7 +51,9 @@ bytes.
 | `/api/v1/platforms` | GET | List platforms |
 | `/api/v1/languages` | GET | List language metadata |
 | `/api/v1/popular` | GET | List popular pages |
+| `/api/v1/cli/binaries/{filename}` | GET | Download an operator-provisioned, checksum-verified CLI binary; optional Bearer authentication |
 | `/api/v1/server/metrics` | GET | Prometheus metrics; requires its service Bearer token unless unauthenticated access is explicitly configured |
+| `/api/v1/server/metrics/prometheus` | GET | Explicit Prometheus service endpoint; same exposition and token as `/api/v1/server/metrics` |
 | `/api/v1/server/metrics/grafana` | GET | Grafana dashboard JSON; requires the Grafana service Bearer token |
 | `/api/v1/server/metrics/loki` | GET | Loki-compatible recent request events; requires the Loki service Bearer token |
 | `/api/metrics` | GET | Unversioned Prometheus metrics alias |
@@ -64,15 +66,16 @@ bytes.
 | `/api/v1/server/about` | GET | Public service information |
 | `/api/v1/server/privacy` | GET | Privacy information |
 | `/api/v1/server/contact` | GET, POST | Report form descriptors and two-step abuse, DMCA, privacy, or security submission |
+| `/api/v1/server/reports/{name}` | POST | Browser CSP, NEL, and Reporting API intake (`csp`, `nel`, or `default`) |
 | `/api/v1/server/dpo` | GET | Public DPO contact; DPO email falls back to the general contact email, never the admin email |
-| `/api/v1/server/help` | GET | Help information |
-| `/api/v1/server/help/mcp` | GET | MCP integration help |
+| `/api/v1/server/help` | GET | Help Markdown and registered help-page links, localized to the resolved request language |
+| `/api/v1/server/help/mcp` | GET | MCP endpoint and aliases, Bearer authentication, live standard-token tools, and project guidance |
 | `/api/v1/server/mcp` | POST | MCP Streamable HTTP endpoint; `/api/mcp` and `/mcp` are direct aliases |
 | `/api/v1/server/terms` | GET | Terms of service |
 | `/api/v1/server/security` | GET | Dynamic RFC 9116 contacts, expiry, PGP availability, policy, thanks, and report URLs |
 | `/api/v1/server/security/policy` | GET | Public security disclosure policy |
 | `/api/v1/server/security/thanks` | GET | Public researcher acknowledgments |
-| `/api/v1/server/preferences` | GET, POST | Read or update guest theme and language preferences |
+| `/api/v1/server/preferences` | GET, POST | Read or update guest theme, language, and validated `casman_pref_{key}` cookies |
 | `/api/v1/server/preferences/sync` | GET | Export guest preferences as a URL and short code |
 | `/api/v1/server/preferences/sync/import` | GET | Import guest preferences from query parameters or a short code |
 | `/api/v1/server/preferences/tokens` | GET | List masked owner and linked token metadata; requires the primary bearer token |
@@ -84,6 +87,27 @@ bytes.
 | `/api/v1/server/preferences/tokens/{id}/reveal` | POST | Reveal a linked token; requires the primary bearer token |
 | `/api/v1/server/preferences/tokens/{id}/rotate` | POST | Rotate a linked token; requires the primary bearer token |
 | `/api/v1` | GET | API service information and endpoint links; `/api/v1/` redirects here |
+
+`GET /api/autodiscover` returns the standard `{"ok":true,"data":{...}}`
+envelope. The data includes the server name and version, `api.current_version`,
+the request origin followed by configured public origins, and `cli_versions`
+entries containing a release version and a recomputed SHA-256 checksum. Empty
+or invalid CLI release directories produce an empty `cli_versions` object.
+`cli_min_version` is omitted when unset. The `onion` and `i2p` fields are
+omitted unless the service is running and its matching `server.*.expose` option
+is true. Overlay requests receive an empty `urls` list.
+
+CLI release binaries are served from `{data_dir}/cli` by default. The server
+publishes only files whose SHA-256 matches `sha256.txt`; configure
+`cli.binary_download.require_auth: true` in `yaml.d/maintenance.yml` to require
+a valid Bearer token for downloads.
+
+`GET /api/v1/server/privacy` returns the deployment's cookie categories, data
+sharing and storage facts, retention statement, third-party services, tracking
+status, CCPA applicability and opt-out state, plus the policy's consent and
+data-usage messages. The `ccpa_opt_out` value is read from the browser cookie;
+the API never writes or exports it. When `server.privacy.data.sold` is true,
+the HTML privacy and preferences pages expose the CSRF-protected opt-out form.
 
 Security-report status pages have no API mirror. The reporter receives a
 private status link at `/server/security/report/{tracking_id}`; its token can
@@ -103,11 +127,25 @@ protocol revision `2026-07-28`. Every request requires an existing API owner or
 linked token in `Authorization: Bearer <token>`; cookies are ignored. Include
 `MCP-Protocol-Version` matching `_meta.io.modelcontextprotocol/protocolVersion`
 and `Mcp-Method` matching the JSON-RPC `method`. `tools/call` additionally
-requires `Mcp-Name` matching `params.name`. Token issue, reveal, rotation, and
-revocation are not available as MCP tools. Create a separate linked credential
-for each client on [/server/preferences/tokens](/server/preferences/tokens).
-The server currently returns a single JSON response per request and has no
-session state.
+requires `Mcp-Name` matching `params.name`. Read-only linked tokens see only
+GET tools in `tools/list`; attempting a write tool returns HTTP `403` with
+`WWW-Authenticate: Bearer error="insufficient_scope"`. Unsupported protocol
+revisions and legacy `initialize` handshakes return HTTP `400` with error code
+`-32022` and the supported revision; missing or mismatched metadata headers
+return HTTP `400` with `-32020`. Token issue, reveal, rotation, and revocation
+are not available as MCP tools. Create a separate linked credential for each
+client on the running instance's `/server/preferences/tokens` page. The server
+currently returns a single JSON response per request and has no session state.
+
+`GET /api/v1/server/help/mcp` returns the resolved MCP endpoint URL, direct
+aliases, Bearer authentication scheme, live tool names and descriptions visible
+to a standard token, and the project guidance Markdown shown on
+`/server/help/mcp`.
+
+The public help endpoint returns the resolved language's configured Markdown
+from `server.pages.help.content`, falling back to its `default` entry and then
+the built-in help text. See [configuration](configuration.md#interface-languages)
+for the `yaml.d/pages.yml` format.
 
 ### Search Parameters
 
@@ -121,15 +159,15 @@ session state.
 
 ## OpenAPI
 
-Server-rendered Swagger UI: [/server/docs/swagger](/server/docs/swagger).
+Server-rendered Swagger UI: `/server/docs/swagger` on a running instance.
 The machine-readable OpenAPI document is available from `/api/v1/openapi` and
 `/api/v1/server/swagger`, with `/api/swagger` as the unversioned compatibility
 alias.
 
 ## GraphQL
 
-The server-rendered GraphQL query form is at
-[/server/docs/graphql](/server/docs/graphql). It shares the application chrome and
+The server-rendered GraphQL query form is at `/server/docs/graphql` on a running
+instance. It shares the application chrome and
 provides a no-JavaScript link to the GraphQL endpoint. Requests use
 `/api/v1/server/graphql`; `/api/graphql` is the unversioned compatibility alias.
 POST accepts a JSON object with required `query` and optional `variables` and
@@ -141,12 +179,31 @@ The schema is read-only and exposes these query fields:
 | Field | Arguments | Result |
 |-------|-----------|--------|
 | `version` | — | Server version string |
-| `serverPage` | `path: String!` | Public server page content and sections |
-| `manPage` | `name: String!`, `section: String`, `platform: String` | Man-page fields, including HTML, text, Markdown, and source |
+| `apiInfo` | — | API service information and route links |
+| `health` | — | Public health response |
+| `serverAbout` | — | Public service information |
+| `serverPrivacy` | — | Public privacy and data-use information |
+| `contactForm` | `type: String`, `securityID: String` | Public contact-form descriptors for the selected report type |
+| `dpo` | — | Public data-protection contact information |
+| `help` | — | Localized help content and registered help-page links |
+| `mcpHelp` | — | MCP endpoint, authentication, and tool guidance |
+| `terms` | — | Public terms of service |
+| `securityInfo` | — | Public security contact and disclosure information |
+| `securityPolicy` | — | Public vulnerability-disclosure policy |
+| `securityThanks` | — | Public researcher acknowledgments |
+| `openAPISpec` | — | Request-specific OpenAPI document |
+| `serverPage` | `path: String!` | Public server-page content and sections |
+| `manPage` | `name: String!`, optional `section`, `platform`, and `language` | Man-page formats, timestamps, references, and source URL, revision, and license metadata |
 | `search` | `query: String!`, optional `section`, `platform`, `page` (default `1`), `limit` (default `20`) | Search metadata and matching pages |
 | `sections` | — | Catalog sections and counts |
 | `platforms` | — | Catalog platforms and counts |
+| `languages` | — | Stored language coverage and page counts |
+| `popular` | — | Most-viewed page summaries |
 | `compare` | `name: String!`, optional `section` | Cross-platform page comparison |
+| `autocomplete` | `query: String!` | Matching page summaries |
+| `suggest` | `query: String!` | Related page summaries |
+| `tldr` | `name: String!`, optional `section` | Stored quick summary and examples |
+| `exportFormats` | — | Supported export formats |
 | `stats` | — | Catalog totals and per-section/platform counts |
 | `whatis` | `name: String!` | One-line descriptions |
 | `apropos` | `query: String!` | Description search results |
@@ -186,14 +243,24 @@ support `.txt`, `.md`, `.json`, `.raw`, `.pdf`, `.epub`, and `.shtml`
 `/rss.xml` is RSS 2.0, and `/feed.json` is JSON Feed; per-platform and
 per-section Atom feeds are also available.
 
+The health JSON exposes enabled GeoIP checks as `geoip_asn`, `geoip_country`,
+`geoip_city_ipv4`, and `geoip_city_ipv6`. Each check is `ok` or `degraded`; a
+missing or stale database degrades overall health while GeoIP remains fail-open.
+When GeoIP is disabled, its checks are omitted.
+
 Public information pages are available under `/server/about`, `/server/dpo`,
 `/server/help`, `/server/privacy`, `/server/terms`, `/server/security`,
 `/server/security/policy`, `/server/security/thanks`, and `/server/contact`.
 The report form is intentionally unlinked outside the security overview and
 `security.txt`. Its HTML responses are `no-store` and `noindex,nofollow`.
-`GET /api/v1/server/contact` returns the form field descriptors, a one-use
-simple CAPTCHA challenge, a signed form token, available report types, and
-public security and abuse contact links. Supply a `type` query value to get
+`GET /api/v1/server/contact` returns the form field descriptors, a signed form
+token, available report types, and public security and abuse contact links. Its
+`captcha` descriptor uses the configured provider. The default simple challenge
+is stored as a hash in the application database for ten minutes and consumed
+once. Third-party providers include a simple `fallback` challenge for clients
+that cannot complete a widget; submit either `captcha_response` (or the
+provider's native response field) or the fallback's `captcha_id` and `captcha`
+answer. Supply a `type` query value to get
 the fields for an abuse, DMCA, or privacy form. Submit the fields with
 `step=submit` to receive a review token; repeat the fields with
 `step=confirm`, that token, and `confirmed=true` to deliver the report.
@@ -205,9 +272,18 @@ one-use-per-UTC-day page at `/server/security/report/{tracking_id}` and has no
 public API mirror. Source-code vulnerabilities should use the repository's
 [GitHub private vulnerability reporting](https://github.com/apimgr/man/security/advisories/new),
 not a deployed-instance form.
+Browser reports use `application/csp-report` at `/api/v1/server/reports/csp`
+and `application/reports+json` at `/api/v1/server/reports/{nel,default}`.
+Malformed supported reports are discarded with `204`; unsupported media types
+receive `415`, and per-IP report limits receive an empty `429` with
+`Retry-After`. The configured `server.api_version` replaces `v1` in these paths.
+
 Visitor display preferences are saved at `/server/preferences`. The server has
 no administration dashboard or user account system. The preferences page stores
-theme and language choices, consent categories, and offers a reset action. The
+theme and language choices, consent categories, and validated optional
+`casman_pref_{key}` cookies, and offers a reset action. API preference
+reads return those optional cookies under `prefs`; sync exports them in the
+canonical URL and code, and imports apply valid values additively. The
 separate `/server/preferences/tokens` page manages anonymous owner credentials;
 the browser uses an HttpOnly primary-token cookie, while API routes require a
 Bearer header and ignore cookies. Token list responses stay masked, and explicit

@@ -5,7 +5,7 @@
 ```bash
 docker run -d \
   --name casman \
-  -p 64580:80 \
+  -p 172.17.0.1:64580:80 \
   -v casman-config:/config \
   -v casman-data:/data \
   ghcr.io/casapps/casman:latest
@@ -14,17 +14,17 @@ docker run -d \
 ## Docker Compose
 
 ```bash
-curl -O https://raw.githubusercontent.com/casapps/casman/main/docker/docker-compose.yml
+curl -O https://raw.githubusercontent.com/apimgr/man/main/docker/docker-compose.yml
 docker compose up -d
 ```
 
 ## Binary
 
-Download from [releases](https://github.com/casapps/casman/releases):
+Download from [releases](https://github.com/apimgr/man/releases):
 
 ```bash
 # Linux AMD64
-curl -LO https://github.com/casapps/casman/releases/latest/download/casman-linux-amd64
+curl -LO https://github.com/apimgr/man/releases/latest/download/casman-linux-amd64
 chmod +x casman-linux-amd64
 ./casman-linux-amd64
 ```

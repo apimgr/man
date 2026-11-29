@@ -38,7 +38,7 @@ A catalog page is identified by its name, section, platform, and language. It ma
 
 ### Trust boundaries & external services
 
-Man-page repositories and archives listed in the source inventory are external sources; imported content is untrusted data and must not execute as browser code. Normal page reads use the embedded catalog and do not fetch a source at request time. Optional operator-configured integrations such as SMTP, GeoIP data, certificate issuance, Tor, and I2P are external dependencies; their availability must not be treated as a prerequisite for reading the embedded catalog. Browser requests and all query, path, and header values are untrusted.
+Man-page repositories and archives listed in the source inventory are external sources; imported content is untrusted data and must not execute as browser code. Normal page reads use the embedded catalog and do not fetch a source at request time. Optional operator-configured integrations such as SMTP, certificate issuance, Tor, and I2P are external dependencies; GeoIP is built in and downloads its data at runtime. None of these services or datasets is a prerequisite for reading the embedded catalog. Browser requests and all query, path, and header values are untrusted.
 
 ### Threat model & abuse cases
 
@@ -54,8 +54,8 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|-------------------------------------|
-| GET | `/api/v1/` | Public | Service name, version, and API endpoint links. |
-| GET | `/api/v1/healthz` | Public | Health status in JSON. |
+| GET | `/api/v1` | Public | Service name, version, and API endpoint links. |
+| GET | `/api/v1/server/healthz` | Public | Health status in JSON. |
 | GET | `/api/v1/stats` | Public | Catalog and usage statistics. |
 | GET | `/api/v1/sections` | Public | Section list and counts. |
 | GET | `/api/v1/platforms` | Public | Platform list and counts. |
@@ -94,6 +94,18 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 | GET | `/api/swagger` | Public | OpenAPI compatibility alias. |
 | GET, POST | `/api/graphql` | Public | Read-only GraphQL compatibility alias. |
 
+### MCP integration
+
+The remote MCP Streamable HTTP endpoint exposes eligible API operations as
+tools, using the same Bearer credentials and token scope as REST. Catalog
+workflows use the registered `getSearch`, `getManName`, `getManSectionName`,
+`getCompareName`, and `getCompareSectionName` tools. A visitor can ask an
+assistant to find `ls(1)` entries for Linux and FreeBSD, retrieve a matching
+manual page, and compare stored platform versions. Search can be narrowed by
+section or platform and paged; page retrieval and comparison return only
+entries present in the embedded catalog. MCP exposes no separate resources or
+prompts. Operator-only tools remain limited to operator credentials.
+
 #### Core Features
 
 #### Man Page Database
@@ -110,6 +122,9 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 - Syntax highlighting for code examples
 - Cross-references (see also) as clickable links
 - Dark/light theme support
+- Public service pages explain the catalog, privacy practices, contact routes,
+  and how to browse, search, compare, and read pages. Help links to the REST and
+  GraphQL references and registered MCP guidance.
 
 #### API
 - REST API for programmatic access
@@ -127,6 +142,8 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 ### Man Page Sources
 
 **Strategy: Combined approach** - aggregate from both online archives AND official source repositories for maximum coverage.
+
+**Content licensing decision:** The owner selected a third-party manual-page corpus and permits bundling individual pages only when the exact page-level license terms permit copying, modification, packaging, and redistribution. Every bundled page must retain its own license, source provenance, and required notices; unknown terms are excluded. This decision does not treat attribution as permission or relicense third-party pages under the project's MIT license.
 
 #### Online Archives
 | Source | URL | Coverage |

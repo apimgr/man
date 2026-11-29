@@ -30,7 +30,9 @@ Installation-secret rotation state is stored in the `app_secrets` table in
 values are imported only when the corresponding database row is absent; after
 the database write succeeds, the imported YAML keys are removed from their
 source file. Keep the database private and include it in protected backups
-with the rest of the application state.
+with the rest of the application state. Backups take consistent SQLite
+snapshots through each database's writer and archive them under their
+canonical `data/db/` paths; they never copy a live database file directly.
 
 Anonymous owners receive `own_` primary tokens, and may create linked tokens
 for integrations. Owner tokens grant access only to that owner's resources;
@@ -46,8 +48,33 @@ See [API Reference](api.md) for token routes and the MCP transport.
   [Configuration](configuration.md).
 - The server applies request rate limits and security middleware. Keep the
   service and its embedded dependencies updated. Responses include a restrictive
-  Content Security Policy, cross-origin protections, and two-year HSTS when the
-  request is served over TLS.
+  Content Security Policy, cross-origin protections, and configurable HSTS on
+  effective HTTPS requests. In development, CSP is report-only unless its mode
+  is explicitly set to `enforce`. See [Configuration](configuration.md) for
+  CSP, HSTS, and NEL settings.
+- Browser security reports are accepted at the versioned
+  `/api/v1/server/reports/csp`, `/api/v1/server/reports/nel`, and
+  `/api/v1/server/reports/default` API endpoints. Payloads
+  are never reflected; logs retain only sanitized CSP fields or report route,
+  media type, and count. Both configured sliding-window limits apply per
+  HMAC-derived client identity. See [API Reference](api.md) and
+  [Configuration](configuration.md).
+- Token revocation and consent withdrawal send `Clear-Site-Data: "cache",
+  "storage"` by default. They preserve cookies; the application expires the
+  specific owner or preference cookies directly. `executionContexts` is opt-in.
+- `Sec-GPC: 1` is honored by default as an opt-out; optional preference and
+  analytics cookies are suppressed for that request, and the Preferences page
+  shows that the signal was received. Each honored signal is recorded in the
+  compliance audit log. `DNT: 1` is ignored unless `web.headers.honor_dnt` is
+  enabled.
+- Browser forms use double-submit CSRF tokens by default. Bearer-authenticated
+  requests, API and compatibility routes, WebSocket upgrades, and configured
+  frontend `server.csrf.exempt_paths` bypass token validation. The CSRF cookie
+  uses `SameSite=Strict`; `server.csrf.secure: auto` enables Secure on HTTPS.
+- Frontend POST, PUT, PATCH, and DELETE requests with
+  `Sec-Fetch-Site: cross-site` are rejected before CSRF token validation when
+  no Bearer token is supplied. Missing Fetch Metadata headers pass through for
+  older clients; API and compatibility routes are excluded.
 - Metrics endpoints are internal and use separate Bearer credentials for
   Prometheus, Grafana, and Loki. Tokens are generated into the private
   `secrets.yml` file. Restrict these paths to trusted monitoring clients at the
@@ -73,22 +100,100 @@ is available from its security contact URL
 ordinary abuse, DMCA, and privacy form. `/server/contact` is not linked
 elsewhere, is not indexed, and returns `404` when disabled by configuration.
 
-The form uses a simple CAPTCHA and a two-step submit/review/confirm flow. The
-first submit never delivers a message. Confirmed non-security reports are
-mailed to the configured role recipient, with the submitter's address kept in
-the message body rather than a mail header. Security report bodies and
-researcher contact details are encrypted with the server's configured AES-256
-key before database storage. Maintainer email, when SMTP and a recipient are
+The form defaults to a built-in CAPTCHA and a two-step submit/review/confirm
+flow. Operators may opt into reCAPTCHA v2 or hCaptcha. Each provider token is
+verified server-side, with provider failures rejected as retryable errors;
+provider secrets stay in `secrets.yml` and are never returned to clients.
+The form includes a built-in challenge inside `<noscript>`, and API clients get
+the same fallback in the form descriptor. Tor and I2P requests always use the
+built-in challenge. Built-in answers are stored only as hashes in the
+application database; challenges expire after ten minutes and are single-use.
+The first submit never delivers a message.
+Confirmed non-security reports are mailed to the configured role recipient,
+with the submitter's address in `Reply-To`. Security report bodies are encrypted
+with the project PGP key when configured and otherwise with the server's
+configured AES-256 key; researcher contact details use AES-256 encryption before
+database storage. Maintainer email, when SMTP and a recipient are
 configured, contains only encrypted report bytes; the report remains stored
 if notification delivery is unavailable. The acknowledgment contains only a
 tracking ID and status link. The status link reveals triage state only, is
 marked `no-store` and `no-referrer`, and its token can be used once per UTC
 day. Invalid security IDs are recorded in `security.log` with a short hash of
-the supplied value; the ID itself is not logged.
+the supplied value in the structured audit log; the ID itself is not logged.
+Security events are written to the configured security log.
 
 The public security pages are `/server/security/policy` and
 `/server/security/thanks`. Reports about source-code vulnerabilities should
 use GitHub private vulnerability reporting instead of public issues.
+
+### Operator workflow
+
+There is no browser-based report or key administration page. Operators use the
+`casman --maintenance` commands from the configured installation and must
+authorize them with the operator token or run as root:
+
+```bash
+casman --maintenance pgp generate
+casman --maintenance pgp publish
+casman --maintenance pgp rotate
+casman --maintenance pgp export public
+casman --maintenance security list
+casman --maintenance security show TRACKING_ID
+casman --maintenance security export TRACKING_ID --output report.asc
+casman --maintenance security update TRACKING_ID --status triaged --comment "Review started"
+casman --maintenance secret rotate installation_secret
+casman --maintenance secret rotate encryption_key
+```
+
+Configure `server.contact.security.email` before generating or rotating a key.
+Generation creates an OpenPGP keypair; the encrypted private key and public
+key are kept under `{config_dir}/security/`. The public key is served at
+`/.well-known/pgp-key.asc` and is advertised by `security.txt` when available.
+Rotation re-encrypts retained PGP-protected reports with the new key and keeps
+the retired key encrypted for in-flight messages. Import and delete operations
+are sensitive operations and require typed confirmation. Private-key export
+requires a reason and typed confirmation, writes a mode-`0600` file, and is
+limited to once per hour per operator. Back up the configuration directory and
+database together; losing the private key prevents decrypting PGP-encrypted
+reports.
+
+The report commands list metadata without exposing report bodies. `show`
+displays report metadata and the researcher's comment; `export` writes only the
+encrypted message. Update report status, comment, disclosure date, or severity
+with `--maintenance security update`; when SMTP and the encrypted contact are
+available, the researcher receives a status notice. These maintenance actions
+are recorded in `{log_dir}/audit.log`.
+
+Rotate the PGP private-key wrapping secret or the at-rest AES key with
+`casman --maintenance secret rotate installation_secret` or
+`casman --maintenance secret rotate encryption_key`. Both operations require
+operator authorization and typed confirmation. Installation-secret rotation
+re-encrypts the PGP private key and preserves seven days of validation for
+in-flight security-report links. Encryption-key rotation re-encrypts stored
+owner-token copies, AES-encrypted report bodies and contacts, DNS provider
+credentials, and SSL credential records; the previous key remains available
+for a 30-day migration grace period. PGP-encrypted report bodies are unchanged.
+The server resumes interrupted encryption-key migrations on startup.
+
+## Audit trail
+
+The server writes security and operational audit events to `{log_dir}/audit.log`
+as append-only JSON Lines. Entries carry ULID identifiers and a SHA-256 chain;
+`{log_dir}/audit.anchor` preserves the chain across daily rotation. On startup,
+the server verifies the active file and records a critical audit event when it
+detects a broken chain. With the current default `keep: none`, the closed file
+is deleted after the anchor is persisted. Read and filter the file locally,
+for example with `jq`; it is not exposed through a web route.
+
+PGP key and security-report maintenance events use the same writer. Keep the
+log directory private and include it in the deployment's operational
+monitoring. Use `casman --maintenance --help` for the complete command
+reference.
+
+Owner-token lifecycle events record their request source (`web`, `api`, or
+`mcp`), actor identity when available, and client IP. Initial owner-token
+issuance records an anonymous actor. Audit entries never contain the raw
+token value.
 
 ## Data and privacy
 
@@ -97,3 +202,12 @@ browser-side features; they do not require an account. The preferences page can
 reset its site cookies and browser storage. Server request logs and operational
 data are managed by the deployment. Review the deployment's log retention and
 backup settings before making the service available to users.
+
+Until consent is recorded, server-rendered public pages display a cookie
+banner. Its accept and decline forms work without JavaScript and post to
+`/server/consent`; preference and analytics cookies remain off until accepted.
+The server treats missing, malformed, or invalid consent cookies as no consent.
+Consent changes are recorded in the compliance audit log with the policy
+version and a masked client address. Declining optional categories clears
+browser cache and storage and expires withdrawn preference cookies without
+deleting the consent choice or owner credentials.

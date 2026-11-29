@@ -22,7 +22,11 @@ revision `2026-07-28` in both `MCP-Protocol-Version` and
 JSON-RPC method. Tool calls also send `Mcp-Name` matching `params.name`.
 Requests are stateless and return one JSON response. Cookies are not used for
 MCP authentication. See [API Reference](api.md#mcp-streamable-http) for the
-request contract and token-management exclusions.
+request contract and token-management exclusions. The public
+`/server/help/mcp` page shows the resolved endpoint, client
+configuration examples, and live tool list. Its project guidance is stored in
+`yaml.d/pages.yml` at `server.pages.help.mcp` and describes casman's catalog
+operations.
 
 ## Browser and discovery
 
@@ -41,6 +45,8 @@ request contract and token-management exclusions.
 - `/sitemap-pages.xml`, `/sitemap-sections.xml`, and
   `/sitemap-platforms.xml` remain available as focused sitemap views.
 - `/.well-known/security.txt` publishes vulnerability reporting information.
+- `/.well-known/pgp-key.asc` publishes the instance's OpenPGP security-report
+  encryption key when one is configured.
 - `/.well-known/llms.txt` and `/llms.txt` list live API operations with their
   OpenAPI summaries and request-specific API/MCP URLs for machine clients.
 - Feed and sitemap responses support `ETag`, `Last-Modified`, and conditional
@@ -50,8 +56,17 @@ request contract and token-management exclusions.
 
 Tor hidden-service startup is attempted automatically when a `tor` executable
 is available on `PATH`; its data directory, virtual port, and bootstrap timeout
-can be configured in `server.yml`. GeoIP is an optional risk signal and is not
-used as the sole basis for access decisions. See
+can be configured in `server.yml`. I2P serves an eepsite at an `http://` `.b32.i2p`
+address. `server.i2p.enabled` (or `I2P_ENABLED` / `--i2p`) opts in on a host or
+VM; it defaults on in an application container and off elsewhere. When enabled,
+casman manages a dedicated `i2pd` process if available, otherwise it can use a
+reachable SAM bridge. The destination key persists under `{data_dir}/i2p/site/`.
+The `.b32.i2p` address is shown in health and help when the service is running;
+autodiscovery advertises it only when `server.i2p.expose` is enabled. I2P
+addresses do not use HTTPS or HSTS. GeoIP support is enabled by default and
+downloads the ASN, country, and IPv4/IPv6 city databases from ip-location-db.
+Missing or stale data degrades GeoIP lookups without blocking normal requests.
+GeoIP is a risk signal and is never the sole basis for access decisions. See
 [Configuration](configuration.md).
 
 casman does not currently expose webhooks, OAuth/OIDC, federation, or native

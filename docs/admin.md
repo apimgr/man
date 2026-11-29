@@ -23,8 +23,7 @@ server configuration or create user accounts.
 
 - `/server/healthz` serves HTML to browsers and supports JSON or plain text
   through content negotiation; `/healthz` is the root alias.
-- `/api/v1/server/healthz` and `/api/healthz` return health data as JSON. The
-  versioned `/api/v1/healthz` route remains available for compatibility.
+- `/api/v1/server/healthz` and `/api/healthz` return health data as JSON.
 - `/api/v1/stats` returns embedded database statistics.
 - `/server/metrics` and `/metrics` serve Prometheus exposition. The
   `/server/metrics/{prometheus,grafana,loki}` paths, root aliases under
@@ -34,7 +33,25 @@ server configuration or create user accounts.
   structured HTTP request events with request headers, query strings, and
   bodies excluded and credential-like path values redacted. Prometheus also
   exports host-resource, scheduler, catalog-size, and man-page API request
-  metrics; the generated Grafana dashboard includes panels for those families.
+  metrics, plus Go runtime and garbage-collection totals when enabled; the
+  generated Grafana dashboard includes panels for those families.
+
+### Application logs
+
+`server.logs.level` defaults to `info` in production and `debug` in development
+or debug mode; an explicit value overrides that mode default. Application and
+error records use text or JSON in `server.log` and `error.log`. HTTP requests
+use Apache combined, Nginx common, JSON, or the configured custom template in
+`access.log`. Sensitive query fields, credential-shaped values, terminal
+controls, and ANSI sequences are redacted or removed before file output.
+Successful GET health checks are always suppressed; failed health checks are
+written to both access and error logs.
+
+Log rotation is built in. Each log can rotate by calendar interval, size, or
+both; `keep` accepts a count, an age such as `30d` or `12m`, `none`, or
+`forever`. Retained archives can be gzip-compressed. On Unix, `SIGUSR1` reopens
+log files after external rotation, `SIGUSR2` writes a safe status summary, and
+`SIGHUP` is ignored because configuration files reload automatically.
 
 ## Configuration and maintenance
 
@@ -42,3 +59,41 @@ See [Configuration](configuration.md) for server, database, TLS, metrics,
 backup, GeoIP, and Tor settings. Use the documented CLI flags and maintenance
 commands for operations; there is no browser-based administration or
 configuration restore page.
+
+Create a manual backup with `casman --maintenance backup [filename]`. Verify
+the newest full backup and any rolling incrementals, including each
+incremental's base, without restoring data with
+`casman --maintenance backup test`. Pass a file to verify only that archive:
+`casman --maintenance backup test backup-file.tar.gz`. Encrypted archives use
+`CASMAN_BACKUP_PASSWORD` or an interactive password prompt. The test command
+only reads archives and does not change live configuration or database files.
+Backups include configuration drop-ins and branding assets; the `secrets.yml`
+copy blanks the operator token and backup encryption password.
+
+### Security reports and OpenPGP keys
+
+Security reports and the instance's encryption keys are managed through the
+CLI. Maintenance commands require the operator token or root authorization.
+The common report workflow is:
+
+```bash
+casman --maintenance security list
+casman --maintenance security show TRACKING_ID
+casman --maintenance security export TRACKING_ID --output report.asc
+casman --maintenance security update TRACKING_ID --status triaged
+```
+
+Use `--status` to filter the list. `show` does not display the report body;
+`export` writes the encrypted report for decryption with the project key.
+Updates can also set `--comment`, `--disclosure-date YYYY-MM-DD`, and
+`--severity`. When SMTP is available, an update can send a status notice to the
+researcher.
+
+Manage the project OpenPGP key with `casman --maintenance pgp generate`,
+`publish`, `rotate`, `export public`, `export private PATH`, `import FILE`, or
+`delete`. Configure `server.contact.security.email` before generation or
+rotation. Import, delete, rotation, and private-key export require typed
+confirmation; private-key exports also require a reason and are rate-limited.
+The private key is encrypted in `{config_dir}/security/`. Keep that directory
+and the application database in the same protected backup set. See
+[Security](security.md#operator-workflow) for the reporting and key lifecycle.

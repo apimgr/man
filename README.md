@@ -1,18 +1,18 @@
 # casman
 
-[![Build](https://github.com/casapps/casman/actions/workflows/ci.yml/badge.svg)](https://github.com/casapps/casman/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/casapps/casman)](https://github.com/casapps/casman/releases)
-[![License](https://img.shields.io/github/license/casapps/casman)](LICENSE.md)
+[![Build](https://github.com/apimgr/man/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/man/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/apimgr/man)](https://github.com/apimgr/man/releases)
+[![License](https://img.shields.io/github/license/apimgr/man)](LICENSE.md)
 
 ## About
 
-casman is a self-contained man page application with an embedded collection from BSD, macOS, Linux, Void, and other Unix-like systems. It provides a responsive browser interface, read-only REST and GraphQL endpoints, and a terminal client.
+casman is a self-contained man page application with an embedded collection of license-reviewed manual pages. The current verified catalog contains 1,495 Linux man-pages 6.20 records, 3,138 FreeBSD 15.1 records, and two DragonFly BSD 6.4.2 records. It provides a responsive browser interface, read-only REST and GraphQL endpoints, and a terminal client.
 
 ## Features
 
-- **Embedded Man Pages** - A cross-platform collection compiled into the server binary
-- **Multi-Platform** - BSD (FreeBSD, OpenBSD, NetBSD), macOS, Linux, Void, Alpine, POSIX
-- **All Sections** - Sections 1-9, n (New/Tcl), x (X Window System)
+- **Embedded Man Pages** - The provenance- and license-verified catalog is compiled into the server binary
+- **Current Sources** - Linux man-pages, FreeBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
+- **Sections** - Browse sections and platform availability present in the current catalog
 - **Multiple Formats** - HTML, plain text, Markdown, JSON, raw source
 - **Search** - Full-text search with autocomplete and filters
 - **Compare** - Side-by-side comparison across platforms
@@ -25,7 +25,10 @@ casman is a self-contained man page application with an embedded collection from
 - **PWA Support** - Installable with versioned static assets and a synthesized offline fallback for eligible public pages
 - **Theme** - Dark by default, with light and system-following modes
 - **Guest Preferences** - Cookie-backed theme, language, and consent settings, with reset and cross-device sync
+- **Interface Locale Catalogues** - Built-in English, Spanish, French, German, Italian, and Arabic (`en`, `es`, `fr`, `de`, `it`, `ar`)
 - **Translations** - View exact translated man page rows when the database contains them
+- **API Interfaces** - Versioned REST, GraphQL, and authenticated MCP Streamable HTTP
+- **Security Reporting** - RFC 9116 security contacts, disclosure policy, and encrypted private reports
 - **API Documentation** - Server-rendered OpenAPI route list and GraphQL query form
 
 Rebuild the embedded SQLite catalog by running `scripts/build_catalog.sh` in
@@ -35,10 +38,10 @@ directories, normalizes catalog timestamps from `SOURCE_DATE_EPOCH` (default
 before replacing `src/server/data/manpages.db`. This reconstructs the database
 from the repository snapshot; it does not fetch or update upstream pages. Two
 consecutive builds of the current tracked snapshot produced byte-identical
-databases. The snapshot is not verified as a complete or latest-stable catalog
-because upstream source-version and license provenance is missing. A successful
-integrity check confirms the database is readable, not that its coverage or
-freshness is complete. See the [development guide](docs/development.md).
+databases. The active snapshot contains only pages with complete provenance
+and supported redistribution terms. It is intentionally a partial catalog:
+some IDEA.md source families remain unimported, and a successful integrity
+check does not establish coverage or freshness. See the [development guide](docs/development.md).
 Because trustworthy per-page source dates are unavailable, catalog timestamps
 use `SOURCE_DATE_EPOCH` for repeatable builds and default to `0` when unset.
 
@@ -46,13 +49,30 @@ The source versions, immutable references, archive checksums, license
 references, and unresolved coverage are recorded in
 [`scripts/catalog-sources.tsv`](scripts/catalog-sources.tsv). The downloader
 scripts consume this inventory; it pins Linux man-pages 6.20, FreeBSD 15.1,
-OpenBSD 8.0, and NetBSD 11.1, and uses immutable Apple OSS commits. Linux's
-SHA-256 is checked against the [signed upstream sums
-file](https://kernel.org/pub/linux/docs/man-pages/sha256sums.asc); BSD archives
-are checked against their published checksum files. Apple commits do not map
-to one macOS point release. The inventory also records IDEA.md sources that
-remain unlocked or unimported and license questions that still need review.
-These downloaders do not currently rebuild or refresh the tracked catalog.
+OpenBSD 8.0, NetBSD 11.1, GNU coreutils 9.11, util-linux 2.42.4, systemd 262.2,
+and DragonFly BSD 6.4.2, and uses immutable Apple OSS commits. The project
+source importer handles native roff pages for Linux man-pages, FreeBSD, GNU
+coreutils, util-linux, and DragonFly, and generates systemd's XML manuals with
+its pinned Meson `man` target. It records publisher, source version and revision, source URL, exact
+SPDX license, license basis, retrieval time, modifications, notice key, and
+upstream notice files. A page is imported only when its file contains an exact
+supported SPDX identifier, a canonical BSD-2-Clause or BSD-3-Clause notice is
+recognized, or a documented upstream default explicitly covers it; native roff
+pages also require every `.so` component to be present inside the pinned source
+and covered by the same license. Unknown, mixed, and compound expressions are
+skipped. GPL, LGPL, and GFDL
+works remain under their own licenses and are never relicensed as MIT.
+GNU coreutils pages and sidecars generated before this license gate remain in
+the working corpus but are excluded from the embedded database and are not
+license-approved. The importer does not run as part of
+`scripts/build_catalog.sh`: run it to refresh `src/data/man/`, then rebuild the
+database. Linux man-pages checks its archive against the [signed upstream sums
+file](https://kernel.org/pub/linux/docs/man-pages/sha256sums.asc), and the BSD
+archive scripts verify published checksums. Apple commits do not map to one
+macOS point release. IDEA.md sources that remain unlocked, unimported, or
+unresolved for licensing are listed in the manifest. See the
+[development guide](docs/development.md) for source import commands and
+dependencies.
 
 ## Production
 
@@ -61,7 +81,7 @@ These downloaders do not currently rebuild or refresh the tracked catalog.
 ```bash
 docker run -d \
   --name casman \
-  -p 64580:80 \
+  -p 172.17.0.1:64580:80 \
   -v ./volumes/config:/config:z \
   -v ./volumes/data:/data:z \
   ghcr.io/casapps/casman:latest
@@ -70,7 +90,7 @@ docker run -d \
 ### Docker Compose
 
 ```bash
-curl -O https://raw.githubusercontent.com/casapps/casman/main/docker/docker-compose.yml
+curl -O https://raw.githubusercontent.com/apimgr/man/main/docker/docker-compose.yml
 docker compose up -d
 ```
 
@@ -78,7 +98,7 @@ docker compose up -d
 
 ```bash
 # Download latest release
-curl -LO https://github.com/casapps/casman/releases/latest/download/casman-linux-amd64
+curl -LO https://github.com/apimgr/man/releases/latest/download/casman-linux-amd64
 chmod +x casman-linux-amd64
 sudo mv casman-linux-amd64 /usr/local/bin/casman
 
@@ -95,7 +115,7 @@ The `casman-cli` client provides terminal access to man pages.
 
 ```bash
 # View man page
-casman-cli man ls
+casman-cli man intro
 
 # Search
 casman-cli search "file permission"
@@ -143,14 +163,21 @@ The versioned API examples below use the default `/api/v1` prefix. Configure
 | `GET /compare/{name}` | Compare across platforms |
 | `GET /api/v1/*` | JSON API endpoints |
 | `GET /api/v1/server/metrics` | Prometheus metrics (service Bearer token required by default) |
+| `GET, POST /api/v1/server/graphql` | Read-only GraphQL query endpoint |
+| `POST /api/v1/server/mcp` | Bearer-authenticated MCP tools |
 | `GET /server/docs/swagger` | Server-rendered OpenAPI documentation |
 | `GET /server/docs/graphql` | GraphiQL; send GraphQL queries to `/api/v1/server/graphql` |
+| `GET /server/security` | Security contacts, disclosure policy, and report instructions |
+| `GET /server/contact` | Configured contact forms; security reports use a private link from `/server/security` |
 | `GET /server/preferences` | Edit browser theme, language, and consent settings |
 | `GET /server/preferences/sync` | Export or import browser preferences |
+| `GET /server/preferences/tokens` | Manage anonymous owner and linked API tokens (primary bearer token required) |
 
-Full API documentation: [`/server/docs/swagger`](http://localhost:64580/server/docs/swagger). The
-service has no admin web UI or user accounts; configure and maintain it through
-`server.yml` and the command line.
+Full references: [API](docs/api.md), [security](docs/security.md), and
+[administration](docs/admin.md). The live API description is available at
+`/server/docs/swagger` on a running instance. The service has no admin web UI or
+user accounts; configure and maintain it through `server.yml` and the command
+line.
 
 ---
 
@@ -173,7 +200,7 @@ make release
 # Run tests
 make test
 
-# Build the local container image, list targets, or remove build artifacts
+# Build and verify the local container image, list targets, or remove build artifacts
 make docker
 make help
 make clean
@@ -198,6 +225,10 @@ REQUIRE_OVERLAY=1 ./tests/incus.sh all
 The browser end-to-end harness runs the application and headless Chromium in
 an isolated Docker network. It pulls its configured Go and browser images
 before each run and is separate from `make test`.
+`make docker` checks the built image for the required runtime commands and
+waits for Tor health for up to its configured bootstrap timeout (180 seconds
+by default). On a runner without outbound network, `starting` or `unavailable`
+Tor status prints a skip; set `REQUIRE_OVERLAY=1` to require healthy Tor.
 
 `tests/run_tests.sh` runs the basic Docker tier. `tests/incus.sh` requires
 Docker and Incus. Its default `all` mode runs the full service lifecycle in a

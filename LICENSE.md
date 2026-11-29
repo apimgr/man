@@ -55,6 +55,58 @@ This software includes the following third-party libraries:
 
 Full license texts: https://spdx.org/licenses/
 
+### GeoIP database attribution
+
+| Database | Source | License |
+|----------|--------|---------|
+| ASN and country | iptoasn.com via sapics/ip-location-db | PDDL |
+| City | DB-IP via sapics/ip-location-db | CC BY 4.0 |
+
+<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>
+
+### Man-page catalog content
+
+Manual pages remain separate works under the exact license recorded in each
+page's `source_license` metadata. Each eligible record carries a
+`source_notice_id` that identifies the publisher, pinned version, source URL,
+SPDX license reference, retrieval date, and catalog modifications. The source
+license IDs and eligible records in the pinned Linux man-pages 6.20, FreeBSD
+15.1 source, and DragonFly BSD 6.4.2 imports are:
+
+| Publisher | Version | SPDX license | Records |
+|-----------|---------|--------------|---------|
+| Linux man-pages project | 6.20 | 0BSD | 1 |
+| Linux man-pages project | 6.20 | BSD-2-Clause | 1 |
+| Linux man-pages project | 6.20 | BSD-3-Clause | 11 |
+| Linux man-pages project | 6.20 | BSD-4-Clause-UC | 45 |
+| Linux man-pages project | 6.20 | GPL-1.0-or-later | 100 |
+| Linux man-pages project | 6.20 | GPL-2.0-only | 8 |
+| Linux man-pages project | 6.20 | GPL-2.0-or-later | 275 |
+| Linux man-pages project | 6.20 | GPL-3.0-or-later | 110 |
+| Linux man-pages project | 6.20 | Linux-man-pages-copyleft | 938 |
+| Linux man-pages project | 6.20 | Linux-man-pages-copyleft-2-para | 1 |
+| Linux man-pages project | 6.20 | Linux-man-pages-copyleft-var | 3 |
+| Linux man-pages project | 6.20 | MIT | 2 |
+| FreeBSD project | 15.1-RELEASE source snapshot | 0BSD | 4 |
+| FreeBSD project | 15.1-RELEASE source snapshot | BSD-2-Clause | 2,255 |
+| FreeBSD project | 15.1-RELEASE source snapshot | BSD-3-Clause | 866 |
+| FreeBSD project | 15.1-RELEASE source snapshot | ISC | 13 |
+| DragonFly BSD project | 6.4.2 | BSD-2-Clause | 2 |
+
+These independent works remain under their listed licenses and are not
+relicensed under this project's MIT license. Every catalog page retains its
+original source and copyright/author notices; its rendered view links to the
+raw source, publisher, exact source URL, version, revision, license, retrieval
+date, and modifications. `/server/about` lists each source/license notice
+actually referenced by the active catalog with its publisher, pinned source,
+license reference and basis, retrieval date, and modifications. The SPDX
+license texts are embedded in the server binary and displayed with each
+referenced notice on `/server/about`. The exact upstream notice files are
+preserved under `src/data/man/_sources/`; the embedded license text source and
+checksum are documented in `src/server/data/licenses/README.md`. Pages without
+established redistribution terms or complete provenance are excluded from the
+embedded database.
+
 ---
 
 ### BSD-3-Clause Notice
@@ -62,3 +114,55 @@ Full license texts: https://spdx.org/licenses/
 Neither the name of the copyright holder nor the names of its contributors
 may be used to endorse or promote products derived from this software
 without specific prior written permission.
+
+### Linux-man-pages-copyleft
+
+Copyright (c) <year>, <owner>.
+
+Permission is granted to make and distribute verbatim copies of this manual
+provided the copyright notice and this permission notice are preserved on all
+copies.
+
+Permission is granted to copy and distribute modified versions of this manual
+under the conditions for verbatim copying, provided that the entire resulting
+derived work is distributed under the terms of a permission notice identical
+to this one.
+
+Since the Linux kernel and libraries are constantly changing, this manual page
+may be incorrect or out-of-date. The author(s) assume no responsibility for
+errors or omissions, or for damages resulting from the use of the information
+contained herein. The author(s) may not have taken the same level of care in
+the production of this manual, which is licensed free of charge, as they might
+when working professionally. Formatted or processed versions of this manual,
+if unaccompanied by the source, must acknowledge the copyright and authors of
+this work.
+
+### Linux-man-pages-copyleft-var
+
+Permission is granted to make and distribute verbatim copies of this manual
+provided the copyright notice and this permission notice are preserved on all
+copies.
+
+Permission is granted to copy and distribute modified versions of this manual
+under the conditions for verbatim copying, provided that the entire resulting
+derived work is distributed under the terms of a permission notice identical
+to this one.
+
+Since the Linux kernel and libraries are constantly changing, this manual page
+may be incorrect or out-of-date. The author(s) assume no responsibility for
+errors or omissions, or for damages resulting from the use of the information
+contained herein.
+
+Formatted or processed versions of this manual, if unaccompanied by the source,
+must acknowledge the copyright and authors of this work.
+
+### Linux-man-pages-copyleft-2-para
+
+Permission is granted to make and distribute verbatim copies of this manual
+provided the copyright notice and this permission notice are preserved on all
+copies.
+
+Permission is granted to copy and distribute modified versions of this manual
+under the conditions for verbatim copying, provided that the entire resulting
+derived work is distributed under the terms of a permission notice identical
+to this one.

@@ -9,7 +9,7 @@
 ## Clone
 
 ```bash
-git clone https://github.com/casapps/casman
+git clone https://github.com/apimgr/man casman
 cd casman
 ```
 
@@ -28,24 +28,68 @@ normalizes catalog timestamps from `SOURCE_DATE_EPOCH` (default `0`), compacts
 the SQLite database with `VACUUM`, and then verifies its integrity. This
 normalizes timestamps and removes unused database pages. Two consecutive
 builds of the current tracked snapshot produced byte-identical databases. The
-command does not download or refresh upstream content. The snapshot is not
-verified as complete or latest stable because upstream source-version and
-license provenance is missing. The integrity check confirms that SQLite can
-read the generated database; it does not establish catalog coverage or
-freshness.
+command does not download or refresh upstream content. The active database
+contains 4,635 provenance- and license-verified rows: 1,495 from Linux
+man-pages 6.20, 3,138 from FreeBSD 15.1, and two from DragonFly BSD 6.4.2. It
+is a partial catalog;
+some IDEA.md source families remain unlocked, unimported, or under license
+review. The integrity check confirms that SQLite can read the generated
+database; it does not establish catalog coverage or freshness.
 No trustworthy per-page source dates are available, so catalog timestamps use
 `SOURCE_DATE_EPOCH` for repeatable builds and default to `0` when it is unset.
 
 The source inventory at `scripts/catalog-sources.tsv` is the downloader version
-and provenance record. It pins Linux man-pages 6.20,
-FreeBSD 15.1, OpenBSD 8.0, and NetBSD 11.1, and identifies Apple OSS inputs by
-immutable commit. Linux's SHA-256 is checked against the [signed upstream sums
+and provenance record. It pins Linux man-pages 6.20, FreeBSD 15.1, OpenBSD 8.0,
+NetBSD 11.1, GNU coreutils 9.11, util-linux 2.42.4, systemd 262.2, and
+DragonFly BSD 6.4.2, and identifies Apple OSS inputs by immutable commit. The
+project-source importer handles native roff manuals from Linux man-pages,
+FreeBSD, GNU coreutils, util-linux, and DragonFly, and generates systemd's XML
+manuals through the pinned source's Meson `man` target. Run it in a
+network-enabled Linux container
+with `curl`, `tar`, `jq`, `groff` or `mandoc`; systemd imports also require
+Meson and Ninja:
+
+```bash
+bash scripts/download_project_manpages.sh gnu_coreutils
+bash scripts/download_project_manpages.sh util_linux
+bash scripts/download_project_manpages.sh systemd
+bash scripts/download_project_manpages.sh dragonfly_bsd
+bash scripts/download_project_manpages.sh freebsd_src
+```
+
+The `linux_manpages`, `gnu_coreutils`, `util_linux`, `systemd`, and
+`dragonfly_bsd` family names can also be passed as the second argument to
+`scripts/download_all_manpages.sh`; use the project importer directly for
+`freebsd_src`. The importer writes native roff sources
+(and generated roff for systemd XML), per-page metadata sidecars, and upstream
+notices under `src/data/man/`; it does not update the database. Each imported
+page must have an exact supported SPDX identifier on its source file, a
+recognized canonical BSD-2-Clause or BSD-3-Clause notice, or a documented
+upstream default that explicitly covers that file. Unknown and compound
+license expressions are skipped and counted. Native roff imports also require
+every `.so` component to resolve inside the pinned source and carry the same
+established license; unresolved or mixed-license components are skipped. GPL,
+LGPL, and GFDL
+pages may remain independent works under their own terms when redistribution
+is permitted and all conditions and notices are retained. The importer records
+the publisher, origin, version, revision, license identifier and reference,
+retrieval time, modifications, and stable notice key. `/server/about` lists
+each notice referenced by records in the active database, along with its
+license text and provenance. A repository-wide
+license notice is preserved but is not treated as a page's license. GNU
+coreutils pages generated before this licensing gate remain pending curation;
+they must not enter a rebuilt catalog without proven page-level permission.
+Existing unrelated rows are not assigned guessed provenance. Rebuild the
+database only after any deliberate corpus refresh using the Go-container
+command above.
+
+Linux man-pages checks its archive against the [signed upstream sums
 file](https://kernel.org/pub/linux/docs/man-pages/sha256sums.asc); BSD archive
-checksums are checked against the upstream checksum files. The Apple commits
-are not mapped to one macOS point release. The manifest also marks the IDEA.md
-sources that remain unpinned, unimported, or unresolved for licensing. These
-downloaders are separate from the catalog rebuild: they do not refresh the tracked
-database or establish the provenance of its existing pages.
+checksums are checked against upstream checksum files. The Apple commits are
+not mapped to one macOS point release. The manifest also marks IDEA.md sources
+that remain unpinned, unimported, or unresolved for licensing. These source
+downloaders are separate from the catalog rebuild; only records that pass the
+provenance and license gate enter the active snapshot.
 
 ## Build
 
@@ -58,12 +102,19 @@ make build
 # Production binaries, source archive, and checksums (does not publish)
 make release
 
-# Build the local container image, run the complete gate, or inspect targets
+# Build and verify the local container image, run the complete gate, or inspect targets
 make docker
 make test
 make help
 make clean
 ```
+
+`make docker` checks the built image for `bash`, `curl`, `tor`, `i2pd`, and
+`tini`, then polls the JSON API health endpoint for Tor to become healthy
+within the configured bootstrap timeout (180 seconds by default). A runner
+without outbound network may report `starting` or `unavailable`; the check
+prints `SKIP: no outbound network` unless `REQUIRE_OVERLAY=1` requires Tor to
+be healthy.
 
 ## Run
 
