@@ -355,9 +355,9 @@ coverage before synchronizing the sitemap and user documentation.
   metadata at the store boundary; web/API/MCP source, actor identity, and
   client IP are carried through those handlers, and a regression checks
   anonymous API issuance. Remaining: apply audit directory/file group
-  ownership and system-mode permissions (the
-  early-config-only startup rule conflicts with the location of
-  `server.logs.audit.group`; logged in `/root/Projects/github/apimgr/TODO.API.md`);
+  ownership and system-mode permissions using AI.md's narrow early-config
+  peek; verify every required event family's source, actor, and client-IP
+  metadata;
   propagate request `source` and actor metadata into every other required event;
   apply IDEA-driven policy tightening; cover every AI.md event family with
   integration tests.
@@ -501,11 +501,10 @@ coverage before synchronizing the sitemap and user documentation.
   banner choices and preference controls; consent writes policy-version audit
   events with a masked client address. Tests cover the banner, cookie parsing,
   accepted state, route redirect, category defaults and preference saving.
-  The POST route and generic consent checkbox contract conflict with the AI.md
-  JavaScript example that intercepts the form and writes the cookie directly;
-  this is logged in `/root/Projects/github/apimgr/TODO.API.md`. Remaining:
+  JavaScript may fetch the same form POST as progressive enhancement, while
+  the server remains the only code that sets the consent cookie. Remaining:
   complete the granular consent-dialog contract and full preference acceptance
-  matrix. A JavaScript-disabled browser test now posts consent and verifies
+  matrix. A JavaScript-disabled browser test posts consent and verifies
   later banner suppression; the first run exposed an analytics default mismatch
   that has been corrected, and the complete suite must be rerun.
   Keep preferences browser-local
