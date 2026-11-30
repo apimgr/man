@@ -68,8 +68,24 @@ incremental's base, without restoring data with
 `casman --maintenance backup test backup-file.tar.gz`. Encrypted archives use
 `CASMAN_BACKUP_PASSWORD` or an interactive password prompt. The test command
 only reads archives and does not change live configuration or database files.
-Backups include configuration drop-ins and branding assets; the `secrets.yml`
-copy blanks the operator token and backup encryption password.
+Backups include configuration drop-ins, branding assets, referenced cache TLS
+files, external listener certificates, and local SQLite `app_secrets` rows.
+The `secrets.yml` copy blanks the operator token and backup encryption
+password. Add `--include-ssl` to include the complete SSL directory and
+`--include-data` to include all data files:
+
+```sh
+casman --maintenance backup --include-ssl --include-data
+```
+
+Restored external listener certificates are placed in the config SSL
+directory, and their `server.ssl` paths are updated. Restored private keys use
+mode `0600`.
+
+Restore requires the server service to be stopped and never starts it. After a
+successful restore, the CLI prints a start command when it detects a supported
+service definition; otherwise it reports that no supported service manager was
+detected.
 
 ### Security reports and OpenPGP keys
 

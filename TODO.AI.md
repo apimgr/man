@@ -559,6 +559,20 @@ coverage before synchronizing the sitemap and user documentation.
   product model. Relevant files: `src/server/server.go`, `src/server/handler/`,
   `src/server/store/`, `src/server/ownertoken/`, `src/server/template/`,
   `src/server/static/`.
+- [ ] Implement AI.md's remote libSQL/Turso database driver and shared storage
+  contract (PART 2, PART 10, and PART 14) before completing remote backup
+  behavior in PART 21. Configuration recognizes the `libsql`/`turso` aliases,
+  but `go.mod` has no libSQL driver and runtime storage opens only SQLite
+  files. Handlers, GraphQL, IP-block storage, security reports, and SSL
+  credentials consume concrete `*store.DB` handles, so this requires a shared
+  storage interface and conversion of those consumers, the `srv_` remote
+  schema mapping, remote secrets initialization, and the optional SQLite cache
+  synchronization contract. The backup manager needs remote secret callbacks
+  and remote restore seeding/key-preservation rules once this driver exists.
+  Relevant files: `src/server/store/`, `src/server/server.go`,
+  `src/server/handler/`, `src/server/securityreport/`, `src/ssl/`, and
+  `src/backup/`.
+
 - [ ] Complete AI.md PART 21 Backup & Restore. The backup manager now writes
   verified archives through temporary files, calculates the canonical
   `sha256` from sorted file-hash/path lines, snapshots SQLite databases and
@@ -567,11 +581,20 @@ coverage before synchronizing the sitemap and user documentation.
   caches/probes the backup directory, and enforces configured restore limits
   before modifying live files. Encrypted restore now rejects Argon2id archive
   parameters above AI.md's 65,536 KiB, 3-iteration, and 4-lane ceilings before
-  deriving a key, with boundary regression coverage. The backup also includes `yaml.d/` and
-  `assets/`, and stores `secrets.yml` with the operator token and backup
-  encryption password blanked. Remaining: export `app_secrets.json`, collect
-  referenced TLS files and optional SSL/data, apply the remote-database restore
-  rules, chown root-created files to the service identity, and complete restore
+  deriving a key, with boundary regression coverage. Backups include `yaml.d/`
+  and `assets/`, store `secrets.yml` with the operator token and backup
+  encryption password blanked, always collect referenced cache TLS files and
+  external listener certificates, and support `--include-ssl` and
+  `--include-data`; external certificate restore rewrites `server.ssl` paths
+  and protects the key as `0600`. Local SQLite backups now export every
+  `app_secrets` row to `app_secrets.json` and restore those rows after the
+  database archive is extracted. Restore now refuses when the service manager
+  reports an active service, logs a warning when the archive application version
+  differs, and prints a detected service start command after success (or reports
+  that no supported manager was detected). Admin documentation covers this
+  stopped-service behavior. Remaining: handle remote-database secret
+  export and restore, remote key-material mismatch rules, assign restored ownership to
+  the service identity, and complete restore
   compatibility/authorization and extraction acceptance behavior. The CLI now
   implements `--maintenance backup test [file]`: no file checks the newest
   full plus existing daily/hourly incrementals and each incremental's full
