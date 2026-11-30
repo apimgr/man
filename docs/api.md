@@ -36,6 +36,9 @@ bytes.
 | `/api/v1/search?q={term}` | GET | Search man pages |
 | `/api/v1/autocomplete?q={term}` | GET | Autocomplete suggestions |
 | `/api/v1/suggest?q={term}` | GET | Related page suggestions |
+| `/api/v1/browse?page={page}` | GET | Browse catalog entries with available filters |
+| `/api/v1/browse/{section}?page={page}` | GET | Browse a manual section |
+| `/api/v1/browse/os/{os}?page={page}` | GET | Browse an operating-system platform |
 | `/api/v1/export/formats` | GET | List supported export formats |
 
 ### System Endpoints
@@ -47,6 +50,9 @@ bytes.
 | `/api/healthz` | GET | Unversioned health API alias |
 | `/api/v1/server/auth/check` | GET | Validate a Bearer token and return its kind; requires `Authorization: Bearer` |
 | `/api/v1/stats` | GET | Database statistics |
+| `/api/v1/browse` | GET | Browse catalog entries with pagination and available filters |
+| `/api/v1/browse/{section}` | GET | Browse a manual section; accepts the optional `page` query parameter |
+| `/api/v1/browse/os/{os}` | GET | Browse a platform; accepts the optional `page` query parameter |
 | `/api/v1/sections` | GET | List sections |
 | `/api/v1/platforms` | GET | List platforms |
 | `/api/v1/languages` | GET | List language metadata |
@@ -76,6 +82,7 @@ bytes.
 | `/api/v1/server/security/policy` | GET | Public security disclosure policy |
 | `/api/v1/server/security/thanks` | GET | Public researcher acknowledgments |
 | `/api/v1/server/preferences` | GET, POST | Read or update guest theme, language, and validated `casman_pref_{key}` cookies |
+| `/api/v1/server/preferences/bookmarks` | GET | Describe browser-local bookmark storage and native import/export controls |
 | `/api/v1/server/preferences/sync` | GET | Export guest preferences as a URL and short code |
 | `/api/v1/server/preferences/sync/import` | GET | Import guest preferences from query parameters or a short code |
 | `/api/v1/server/preferences/tokens` | GET | List masked owner and linked token metadata; requires the primary bearer token |
@@ -233,8 +240,12 @@ query {
 The server renders the homepage, man pages, search results, browse pages,
 cross-platform comparisons, `whatis`/`apropos` lookups, and owner-token
 management at `/server/preferences/tokens`. Man pages also
-support `.txt`, `.md`, `.json`, `.raw`, `.pdf`, `.epub`, and `.shtml`
-(print-friendly HTML) suffixes. Bulk exports are available at
+support `.txt`, `.md`, `.json`, `.raw`, `.pdf`, `.epub`, `.mobi`, `.html`, and
+`.shtml` (print-friendly HTML) suffixes. MOBI output uses KF8 and requires a
+KF8-compatible reader. Downloadable formats return attachment filenames;
+`.html` downloads standalone HTML and `.shtml` renders inline for printing.
+Unsupported man page suffixes return `404`.
+Bulk exports are available at
 `/export/section/{section}.{format}` and
 `/export/platform/{platform}.{format}`. Stored translations are rendered at
 `/man/{lang}/{os}/{section}/{name}`.
@@ -290,6 +301,15 @@ Bearer header and ignore cookies. Token list responses stay masked, and explicit
 reveal responses are marked `no-store`. The separate
 `/server/preferences/sync` page exports a URL and code and accepts an import;
 its POST form is usable without JavaScript. The API mirrors are listed above.
+The `/server/preferences/bookmarks` page lists and manages browser-local
+bookmarks. JavaScript reads and writes the documented localStorage array and
+merges imports into this browser. Export uses a native GET form; JavaScript
+fills it from localStorage, while visitors without JavaScript can paste JSON.
+Submitting the form sends the JSON in the query and returns a normalized
+attachment; the server does not retain it. Import uses a native multipart POST
+form and returns a normalized attachment without JavaScript; JavaScript instead
+merges the validated records into localStorage. Transfer responses are not
+cached and set `Referrer-Policy: no-referrer`.
 The server also serves its embedded interface catalogue at
 `/locales/{lang}.json`; supported UI locales are English, Spanish, French,
 German, Italian, and Arabic. These locale files are separate from stored

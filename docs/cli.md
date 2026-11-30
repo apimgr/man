@@ -110,6 +110,16 @@ casman-cli stats
 | `77` | Authentication or permission failure |
 | `78` | CLI configuration error |
 
+## First-run setup and recovery
+
+`casman --maintenance setup` creates `server.yml` from defaults only when the
+SQLite database has no owners, API tokens, or backups and `server.yml` is
+missing. An existing configuration is never replaced. If the database already
+contains data, an unprivileged invocation stops without changing files; root
+can run the command for read-only recovery guidance. Restore the matching
+`server.yml` and `secrets.yml` from a trusted backup before restarting a
+recovered installation. This command does not run a web setup wizard.
+
 ## Configuration
 
 On Unix-like systems, the CLI uses `~/.config/casapps/casman/cli.yml`. On

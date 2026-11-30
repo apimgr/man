@@ -15,7 +15,8 @@ Security-report status pages use the private link sent to the reporter at
 `/server/security/report/{tracking_id}`; the link token is rate-limited to one
 view per UTC day and expires 30 days after the report is closed. Visitors can
 save browser-only display and consent preferences at `/server/preferences`,
-export or import them at `/server/preferences/sync`, and manage owner and
+export or import them at `/server/preferences/sync`, manage bookmarks at
+`/server/preferences/bookmarks`, and manage owner and
 linked API tokens at `/server/preferences/tokens`. These pages do not change
 server configuration or create user accounts.
 

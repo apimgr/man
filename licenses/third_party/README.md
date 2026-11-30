@@ -1,6 +1,6 @@
-# Preserved third-party NOTICE files
+# Preserved third-party notices and license files
 
-These are verbatim upstream NOTICE files returned by the license scan for the shipped Go packages. They are included alongside module attribution in the root `LICENSE.md`.
+These are verbatim upstream NOTICE files and supplemental license files for the shipped Go packages. They are included alongside module attribution in the root `LICENSE.md`.
 
 | Module | Version | File |
 |--------|---------|------|
@@ -18,3 +18,5 @@ These are verbatim upstream NOTICE files returned by the license scan for the sh
 | `google.golang.org/grpc` | `v1.83.2` | [`NOTICE.txt`](./google.golang.org/grpc/v1.83.2/NOTICE.txt) |
 | `gopkg.in/yaml.v2` | `v2.4.0` | [`NOTICE`](./gopkg.in/yaml.v2/v2.4.0/NOTICE) |
 | `gopkg.in/yaml.v3` | `v3.0.1` | [`NOTICE`](./gopkg.in/yaml.v3/v3.0.1/NOTICE) |
+| `modernc.org/libc` | `v1.67.6` | [`LICENSE-3RD-PARTY.md`](./modernc.org/libc/v1.67.6/LICENSE-3RD-PARTY.md) |
+| `modernc.org/memory` | `v1.11.0` | [`LICENSE-GO`](./modernc.org/memory/v1.11.0/LICENSE-GO), [`LICENSE-MMAP-GO`](./modernc.org/memory/v1.11.0/LICENSE-MMAP-GO) |

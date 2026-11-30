@@ -13,6 +13,25 @@ duplicate, or wrongly typed keys reset to defaults with a file and line
 warning. An unparseable file is ignored. Config files use mode `0600` and
 `yaml.d/` uses mode `0700`.
 
+### Audit log access
+
+System-mode deployments can grant one existing group read-only access to the
+compliance audit log through `yaml.d/logs.yml`:
+
+```yaml
+server:
+  logs:
+    audit:
+      group: auditors
+```
+
+Startup reads only this setting before dropping privileges. With a valid group,
+the log directory is `2750` and `audit.log` is `0640`; unrelated log files are
+not recursively changed. An unknown group leaves the audit log private and
+produces one warning. Without a group, system-mode audit files remain `0600`.
+User-mode deployments keep the log directory at `0700` and `audit.log` at
+`0600`.
+
 ## Interface languages
 
 The interface catalogue is embedded in both the server and CLI. Configure the
@@ -180,7 +199,7 @@ to false and enables the same behavior for `DNT: 1` when set to true.
 server:
   address: "[::]"
   port: "64580"
-  fqdn: localhost
+  fqdn: ""
   mode: production
   api_version: v1
   debug:
@@ -239,9 +258,52 @@ and CORS belong in `yaml.d/web.yml`; rate limits, tokens, and security settings
 belong in `yaml.d/security.yml`; report and help pages belong in
 `yaml.d/pages.yml`; and `web.*` LLM discovery options belong in
 `yaml.d/web.yml`. Maintenance, scheduler, server update, backup, restore, and
-top-level `cli` settings belong in `yaml.d/maintenance.yml`. Credentials
-belong in `secrets.yml`. Every file uses the same dotted YAML paths as the
-merged configuration.
+top-level `cli` settings belong in `yaml.d/maintenance.yml`. Notification
+settings belong in `yaml.d/notifications.yml`. The `server.fqdn` field is an
+operator reference value; public URL and email identity use the runtime FQDN
+resolver and never fall back to `localhost`. Credentials belong in
+`secrets.yml`. Every file uses the same dotted YAML paths as the merged
+configuration.
+
+## Email notifications
+
+Configure the SMTP relay and sender under `server.notifications.email` in
+`yaml.d/notifications.yml`. `SMTP_*` environment variables override matching
+file settings. The SMTP password is stored in `secrets.yml`; do not put it in
+the notification area file.
+
+```yaml
+server:
+  notifications:
+    email:
+      smtp:
+        host: ""
+        port: 587
+        username: ""
+        tls: auto
+      from:
+        name: ""
+        email: ""
+      reply_to: ""
+      events:
+        startup: false
+        shutdown: false
+        backup_complete: false
+        backup_failed: true
+        ssl_expiring: true
+        ssl_renewed: false
+        ssl_renewal_failed: true
+        security_alert: true
+        scheduler_error: true
+        update_available: false
+        update_installed: true
+        update_failed: true
+        update_staged: true
+```
+
+An empty SMTP host enables upstream autodetection. Email stays disabled when
+no relay is available or the runtime FQDN cannot be resolved. A configured
+relay is checked at startup and retried after notification settings reload.
 
 The maintenance area controls CLI release publication and the minimum client
 version accepted by the server:

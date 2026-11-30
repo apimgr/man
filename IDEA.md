@@ -59,6 +59,9 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 | GET | `/api/v1/stats` | Public | Catalog and usage statistics. |
 | GET | `/api/v1/sections` | Public | Section list and counts. |
 | GET | `/api/v1/platforms` | Public | Platform list and counts. |
+| GET | `/api/v1/browse` | Public | First page of the catalog with available section and platform filters. |
+| GET | `/api/v1/browse/{section}` | Public | Paginated catalog entries for one manual section. |
+| GET | `/api/v1/browse/os/{os}` | Public | Paginated catalog entries for one operating-system platform. |
 | GET | `/api/v1/languages` | Public | Stored language codes and page counts. |
 | GET | `/api/v1/popular` | Public | Popular catalog pages. |
 | GET | `/api/v1/man/{name}` | Public | Best matching page by name. |
@@ -79,6 +82,7 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 | GET, POST | `/api/v1/server/graphql` | Public | Read-only GraphQL query endpoint; POST accepts JSON or form data, GET accepts query parameters. |
 | GET | `/api/v1/server/security/policy` | Public | Public security disclosure policy. |
 | GET, POST | `/api/v1/server/preferences` | Public | Read or update browser preference values. |
+| GET | `/api/v1/server/preferences/bookmarks` | Public | Describe browser-local bookmark storage and its native import/export controls; saved records remain in the browser. |
 | GET | `/api/v1/server/preferences/sync` | Public | Export browser preferences as a URL and short code. |
 | GET | `/api/v1/server/preferences/sync/import` | Public | Import preferences from query values or a short code. |
 | GET | `/api/v1/server/preferences/tokens` | Primary bearer | List masked owner and linked token metadata. |
@@ -269,6 +273,9 @@ page:
 | `/api/v1/suggest?q={term}` | "Did you mean..." suggestions |
 | `/api/v1/sections` | List sections with counts |
 | `/api/v1/platforms` | List platforms/OS with counts |
+| `/api/v1/browse` | Browse catalog entries with pagination |
+| `/api/v1/browse/{section}` | Browse entries in a section |
+| `/api/v1/browse/os/{os}` | Browse entries for a platform |
 | `/api/v1/languages` | List available languages |
 | `/api/v1/popular` | Popular/trending pages |
 | `/api/v1/stats` | Database statistics |
@@ -1126,7 +1133,10 @@ Subscribe to updates for new and modified man pages.
 
 ### Page Rendering
 
-**Strategy: Combined toolchain** - use both mandoc and groff for parsing, pre-render all formats at build time, store in standardized internal format.
+The catalog preserves each eligible page's original source and stores prepared
+HTML, terminal text, and Markdown for consistent display. Requests do not rely
+on the visitor's local man-page tools. Standalone HTML, PDF, EPUB, and MOBI
+exports are generated when requested from the stored page content.
 
 ### Input Formats
 - **groff/troff**: Traditional man page format (Linux standard)
@@ -1153,19 +1163,28 @@ Source (groff/mdoc/md)
 | Extension | Format | Content-Type | Use Case |
 |-----------|--------|--------------|----------|
 | (none) | HTML | text/html | Web browser |
-| `.html` | HTML | text/html | Explicit HTML request |
+| `.html` | Standalone HTML download | text/html | Offline viewing |
+| `.shtml` | Print-friendly HTML | text/html | Inline browser printing |
 | `.txt` | Plain text | text/plain | Terminal, curl |
 | `.md` | Markdown | text/markdown | Documentation, copy-paste |
 | `.json` | JSON (metadata + content) | application/json | API integration |
 | `.raw` | Original source | text/plain | View raw groff/mdoc |
+| `.pdf` | PDF download | application/pdf | Printing and offline reading |
+| `.epub` | EPUB download | application/epub+zip | E-book readers |
+| `.mobi` | KF8 MOBI download | application/x-mobipocket-ebook | Compatible Kindle readers |
 
 ### URL Examples
 ```
 /man/ls              → HTML (default)
+/man/ls.html         → Standalone HTML download
+/man/ls.shtml        → Print-friendly HTML, displayed inline
 /man/ls.txt          → Plain text
 /man/ls.md           → Markdown
 /man/ls.json         → JSON with metadata
 /man/ls.raw          → Original groff source
+/man/ls.pdf          → PDF download
+/man/ls.epub         → EPUB download
+/man/ls.mobi         → KF8 MOBI download
 /man/1/ls.txt        → Section 1, plain text
 /man/freebsd/1/ls.md → FreeBSD section 1, markdown
 ```
@@ -1178,13 +1197,13 @@ Source (groff/mdoc/md)
 - Copy-to-clipboard for commands
 - Responsive tables
 
-### Build-Time Pre-Rendering
-All formats are pre-rendered during build:
-1. Parse source with mandoc/groff
-2. Convert to internal AST
-3. Generate HTML, TXT, MD from AST
-4. Compress and embed all formats
-5. No runtime rendering needed (fast serving)
+### Prepared Catalog Content and Exports
+Catalog ingestion prepares HTML, terminal text, and Markdown from the source
+page and stores those forms with the original source. The regular page view and
+text/Markdown/raw routes serve the corresponding stored form; JSON adds catalog
+metadata to the selected page. Standalone HTML, PDF, EPUB, and MOBI responses
+are generated on demand. Downloadable formats use attachment responses, while
+the print-friendly `.shtml` response stays inline.
 
 ### Build Process
 

@@ -39,10 +39,19 @@ coverage before synchronizing the sitemap and user documentation.
   configured count retention without treating the lock file as an archive.
   Focused Docker logging/config/server/store tests pass. Configured security
   formats now receive IP block, unblock, allowlist, and allowlist-removal audit
-  events; a regression verifies a configuration-driven event. Remaining:
-  verify delivery of every required security event family, apply audit
-  directory/file group ownership and system-mode permissions, verify every
-  remaining startup entry path, and complete the logging acceptance matrix.
+  events; a regression verifies a configuration-driven event. CLI audit tests
+  now cover installation-secret rotation, encryption-key rotation, private-key
+  export, local operator identity, and the typed reason; the confirmed
+  vulnerability-report flow also asserts its audit event and sanitized
+  metadata. Every required security event in AI.md's event table is now
+  exercised by a test. Production server startup routes through the CLI's
+  prepared startup plan; direct app and server root-start guards have tests.
+  Remaining: run the complete prescribed validation gate after the final
+  alignment changes.
+  Root-mode audit group ownership and `2750`/`0640` permissions are implemented
+  and pass focused Docker tests. AI.md's conflicting user-mode statements are
+  recorded in the API-template issue log; the detailed PART 11 system-mode-only
+  rule governs until the template is clarified.
   Required by AI.md PART 8, PART 12,
   PART 14, PART 23, and PART 25.
 
@@ -53,10 +62,9 @@ coverage before synchronizing the sitemap and user documentation.
   `server.yaml`, backs up and splits known sections from a legacy `server.yml`,
   writes the required header, and normalizes the legacy top-level database
   shape and canonical database URL. Migration now runs after the full merged
-  config load and keeps overrides from drop-ins that sort before a generated
-  area file effective; a focused regression covers that precedence. The
-  fixed-name migration versus later-sorting drop-in precedence conflict in
-  AI.md is recorded in the authorized template backlog. Config migration moves
+  config load and avoids materializing migrated paths already set by any
+  drop-in, preserving earlier- and later-sorting overrides as specified by the
+  updated AI.md; a focused regression covers that precedence. Config migration moves
   configured secret paths from
   server/area files into `secrets.yml` with existing secrets taking
   precedence. DNS credentials are encrypted as `enc:v1:` values and decrypted
@@ -91,8 +99,10 @@ coverage before synchronizing the sitemap and user documentation.
   Graceful HTTP timeout/listener replacement is implemented. Changes under
   `server.tor.*` now stop and recreate only the Tor child and its backend
   listener while the clearnet server remains available. Remaining work
-  includes the other hot categories (notifications, logging, security headers,
-  and ACME), and completing the documented custom image asset pipeline.
+  includes completing the documented custom image asset pipeline. Hot reload
+  now covers notifications, logging level, security headers, and ACME settings
+  as required by the current AI.md table; TLS listener settings still require
+  restart.
   Relevant files: `src/config/`, server startup/reload, and
   configuration docs. Required by AI.md PART 5 → “Drop-in Config Directory,”
   “Automatic Migration,” and “Area Files and Automatic Migration.”
@@ -162,26 +172,6 @@ coverage before synchronizing the sitemap and user documentation.
   `src/server/middleware.go`, `src/server/server.go`, `src/server/store/`,
   `src/cache/`, and `docs/`.
 
-- [ ] Complete PART 2 dependency-license attribution and automation. `LICENSE.md`
-  now lists all 263 third-party package rows reported by `go-licenses csv
-  ./src/...`, using resolved module versions and scanner license identifiers;
-  eight MPL-2.0 packages have no named copyright holder in their upstream
-  license files and are explicitly marked instead of guessing. Confirm those
-  holders from an authoritative source before replacing those entries.
-  The scan reports 264 rows including the project's own package and its
-  `modernc.org/mathutil@v1.7.1` override. `scripts/verify-licenses.sh` now
-  fails explicitly on unknown or `NOASSERTION` results. Mathutil's exact
-  v1.7.1 `LICENSE` was inspected and the
-  required `casjay` handle/date review is recorded in
-  `.github/license-overrides.txt`. `scripts/verify-licenses.sh` passed with
-  that override, and the full verifier passed again during this alignment.
-  All 14 NOTICE files returned by `go-licenses save` are
-  preserved under `licenses/third_party/` and mapped by module/version. The verifier now
-  runs in the lint job/stage for GitHub, GitLab, Gitea, Forgejo, and Jenkins;
-  the table was checked against the saved scan report. Hosted parity checks
-  remain. Relevant files: `LICENSE.md`,
-  `scripts/verify-licenses.sh`, `.github/license-overrides.txt`, `Makefile`,
-  and provider CI configurations.
 - [ ] Complete validation and parity review of the required five-provider CI/CD
   set. GitHub, GitLab, Gitea, Forgejo, and Jenkins configurations now exist;
   a local parity review found and fixed two gaps: GitLab coverage tests now run
@@ -250,7 +240,19 @@ coverage before synchronizing the sitemap and user documentation.
   content exclusion, and no-store/no-referrer headers; the store tests also
   cover token expiry 30 days after closure. Remaining: verify PGP behavior,
   keyserver retry/restart recovery, CLI command authorization and output, and
-  rotation failure recovery across the full documented failure matrix.
+  rotation failure recovery across the full documented failure matrix. The
+  shared SMTP sender now builds RFC 5322 multipart/alternative messages with
+  encoded headers and scoped private-relay certificate handling; implement the
+  full embedded/custom email-template inventory, including `maintenance_recovered`
+  and the `security_report_ack` default. Wire the complete
+  The `server.notifications.email` SMTP, sender, reply-to, and event settings
+  now load from config, validate malformed port/TLS values to defaults, honor
+  `SMTP_*` overrides, and hot-reload through the existing SMTP client. Sender
+  defaults use the runtime FQDN resolver; unresolved FQDNs stay empty and
+  disable email with a warning. Remaining work is to complete the embedded and
+  custom template inventory, connect configured event switches/recipients to
+  every notification producer, and verify SMTP negotiation and delivery
+  against the complete AI.md acceptance matrix.
   Relevant files:
   `src/server/handler/contact*.go`, `src/server/securityreport/`,
   `src/config/`, `src/smtp/`.
@@ -262,14 +264,24 @@ coverage before synchronizing the sitemap and user documentation.
   primary paths, and has scalar/model regression cases. OpenAPI operations now
   have concrete request and response models, explicit descriptions/messages/
   primary fields, parameter and body schemas, plus a completeness regression.
+  Shared HTTP client detection now distinguishes the versioned interactive CLI,
+  text browsers, and HTTP tools. API negotiation sends text to HTTP tools and
+  text browsers; frontend HTTP-tool requests convert rendered HTML to formatted
+  text while explicit Accept headers retain priority. The client now identifies
+  itself with the required versioned User-Agent. Regression tests cover these
+  client classes, frontend conversion, and client identification. Text browsers
+  receive script-free server-rendered HTML with their native forms retained;
+  page-by-page no-JavaScript acceptance remains to be completed.
   Recursive model schemas are bounded and covered for pointer, slice, and map
   cycles. Dynamic `{project_name}_pref_{key}` cookies now validate, import
   additively, appear in API reads, and round-trip through preference sync; the
   API guide documents this behavior. Remaining: schema metadata is still
   maintained separately from the single route contract required by AI.md;
   OpenAPI still needs to describe the dynamic preference fields, contact
-  requirements depend on report type and review step, and consistent error
-  and binary-route behavior still needs acceptance coverage.
+  requirements depend on report type and review step. Paired-page JSON routing
+  is not yet consistent across every frontend route. Consistent API error and
+  binary-route behavior still needs acceptance coverage beyond the new binary
+  error regression.
   Relevant files:
   `src/server/middleware.go`, `src/server/api_text.go`, `src/server/server.go`,
   `src/server/handler/`, `src/swagger/`, `src/graphql/`.
@@ -350,17 +362,18 @@ coverage before synchronizing the sitemap and user documentation.
   glob exemptions, Bearer/WebSocket bypasses, and hot reload. Sec-Fetch
   validation honors exemptions, checks iframe destinations against the
   configured frame-ancestor policy, and rejects `?0` on sensitive token
-  actions. Config and middleware tests cover these contracts. Remaining: apply
-  token create, rotate, update, and revoke events now accept request audit
-  metadata at the store boundary; web/API/MCP source, actor identity, and
-  client IP are carried through those handlers, and a regression checks
-  anonymous API issuance. Remaining: apply audit directory/file group
-  ownership and system-mode permissions using AI.md's narrow early-config
-  peek; verify every required event family's source, actor, and client-IP
-  metadata;
-  propagate request `source` and actor metadata into every other required event;
-  apply IDEA-driven policy tightening; cover every AI.md event family with
-  integration tests.
+  actions. Config and middleware tests cover these contracts. Token create,
+  rotate, update, and revoke events now accept request audit metadata at the
+  store boundary; web/API/MCP source, actor identity, and client IP are carried
+  through those handlers, and a regression checks anonymous API issuance.
+  Root-mode audit directory/file group ownership and `2750`/`0640` permissions
+  use AI.md's narrow early-config peek and pass focused tests. A producer audit
+  verified request-driven source, actor, and client-IP metadata across token,
+  contact/security, consent, and middleware events; autonomous scheduler,
+  configuration, startup/shutdown, and security-report failures use system
+  identity without client IP. Tor circuit IDs remain in `actor.ip` while
+  sensitive details stay sanitized. Remaining: apply IDEA-driven policy
+  tightening and cover every AI.md event family with integration tests.
   Audit access remains local-file-only as AI.md specifies. Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
@@ -380,8 +393,8 @@ coverage before synchronizing the sitemap and user documentation.
   terminal text is retained byte-for-byte as source while display, Markdown,
   and search content normalizes roff-style backspace overstrikes. The active
   database was rebuilt from eligible records only: 1,495 Linux rows,
-  3,138 FreeBSD rows, and two DragonFly rows, all with complete provenance and
-  bundled license text. The
+  3,138 FreeBSD rows, two DragonFly rows, 661 OpenBSD rows, and 1,478 NetBSD
+  rows, all with complete provenance and bundled license text. The
   former 18,414-row database had no source metadata and is preserved outside
   the repository as an unverified working artifact; it is not distributable.
   Old pre-gate GNU/util-linux generated files remain in the corpus for safe
@@ -389,10 +402,13 @@ coverage before synchronizing the sitemap and user documentation.
   successful database integrity check is not evidence of source coverage.
 
   Current source decisions and blockers:
-  * GNU coreutils 9.11 is pinned by the official archive checksum. The manual's
-    Texinfo license does not establish the license of separate help2man pages;
-    those need exact page-level terms. Existing 108 pages generated before
-    the gate lack that evidence and remain ineligible. References:
+  * GNU coreutils 9.12 is pinned to the latest signed stable release; the
+    official `.tar.xz` archive checksum matches its detached GPG signature.
+    The manual's Texinfo license does not establish the license of separate
+    help2man pages; those need exact page-level terms. Existing 108 pages
+    generated before the gate lack that evidence and remain ineligible.
+    References:
+    [coreutils 9.12 release](https://github.com/coreutils/coreutils/releases/tag/v9.12),
     [Coreutils manual](https://www.gnu.org/software/coreutils/manual/coreutils.html)
     and [GNU man-page licensing guidance](https://www.gnu.org/prep/standards/standards.html).
   * util-linux 2.42.4 is pinned and its `README.licensing` default covers code,
@@ -438,9 +454,20 @@ coverage before synchronizing the sitemap and user documentation.
     FreeBSD rows after preserving existing same-name corpus entries. It
     excluded 2,948 pages without established terms and 115 with unsupported or
     compound identifiers. The 3,155 imported source files include path
-    collisions with existing rows. OpenBSD 8.0 and NetBSD 11.1 inputs are
-    pinned but still need per-page license and notice evaluation; project-wide
+    collisions with existing rows. OpenBSD 8.0's signed SHA256 manifest and
+    archive checksum were verified. Its importer retained 661 eligible pages
+    (350 BSD-2-Clause and 311 BSD-3-Clause), each with raw roff source,
+    metadata, and preserved in-source notices. It excluded 2,206 pages without
+    established terms and 44 pages whose included roff components did not
+    establish compatible terms. The per-page import is partial; project-wide
     redistribution summaries do not establish blanket terms for every manual.
+    NetBSD 11.1's official SHA512 manifest and archive digest were verified.
+    The importer retained 1,777 eligible pages at their original archive paths
+    with metadata and license-bearing source notices. The database contains
+    1,478 unique NetBSD rows after 299 page-name/section collisions (2 0BSD,
+    1,014 BSD-2-Clause, and 462 BSD-3-Clause). It excluded 997 pages without
+    established terms and 1 with unsupported terms; no included-component
+    license mismatches were found. NetBSD source coverage remains partial.
   * Apple OSS packages use immutable commits, but their repositories lack a
     family-wide SPDX license; per-file terms and notices are unresolved, and
     package commits do not identify one macOS point release. `developer_cmds`
@@ -459,7 +486,8 @@ coverage before synchronizing the sitemap and user documentation.
 
   No source family has yet been verified as end-to-end complete with eligible
   page counts, preserved notices, and active database rows. The active
-  verified database has 4,635 rows across Linux, FreeBSD, and DragonFly.
+  verified database has 6,774 rows across Linux, FreeBSD, DragonFly, OpenBSD,
+  and NetBSD.
   Latest stable release
   evidence, immutable refs/checksums, licensing scope,
   and implementation status must remain in `scripts/catalog-sources.tsv`.
@@ -512,33 +540,6 @@ coverage before synchronizing the sitemap and user documentation.
   product model. Relevant files: `src/server/server.go`, `src/server/handler/`,
   `src/server/store/`, `src/server/ownertoken/`, `src/server/template/`,
   `src/server/static/`.
-- [ ] Complete required static discovery behavior. Sitemap and robots output
-  now apply the configured allow-minus-deny policy, and sitemap URLs include
-  section, platform, and catalog pages; the sitemap index and numbered chunk
-  handler are implemented. Sitemap priorities now follow page type (homepage
-  `1.0`, API docs `0.7`, public pages `0.8`, catalog resources `0.6`); the
-  focused sitemap tests pass. Feeds use catalog creation dates and exclude rows
-  without trustworthy creation times; sitemap catalog URLs include
-  `lastmod` only when the stored timestamp is trustworthy. Shared URL
-  construction now applies the trusted proxy and overlay-network rules to
-  feeds, sitemaps, and robots output. `.well-known/llms.txt` now uses the live
-  OpenAPI operation inventory for summaries, auth labels, parameter/response
-  details, and request-resolved API/MCP/documentation URLs; `web.llms` controls
-  endpoint details and validated custom sections. Discovery now consumes the
-  OpenAPI `Listed` metadata. It emits the required global requests-per-minute
-  limit plus the active read, write, health, and global-burst breakdown.
-  Discovery now derives auth labels and request/response schema details from
-  explicit OpenAPI operation contracts, and route reconciliation no longer
-  invents summaries or infers missing path parameters and responses. The
-  unversioned `/api/autodiscover` endpoint now publishes verified CLI release
-  metadata and gated overlay addresses, and the versioned binary route streams
-  checksum-verified files. Their OpenAPI contracts and focused Docker tests
-  pass. Remaining work: trustworthy modification dates for static page content
-  and complete verification of every discovery route/schema. The authentication guidance
-  links the owner-token issuance route and linked
-  MCP token setup; unconfigured contact addresses are omitted as required.
-  Relevant files: `src/server/server.go`, `src/server/handler/`.
-
 - [ ] Complete AI.md PART 21 Backup & Restore. The backup manager now writes
   verified archives through temporary files, calculates the canonical
   `sha256` from sorted file-hash/path lines, snapshots SQLite databases and
@@ -596,11 +597,14 @@ coverage before synchronizing the sitemap and user documentation.
   translated hub labels. The debug gallery now lists the catalog and feature
   fixtures, and the full size/state matrix renders the default and each documented size for
   buttons, controls, toggles, tiles, and badges; browser assertions exercise
-  their states across both themes and directions. The broader completion work
-  still includes exhaustive modal lifecycle, contrast checks, axe run, and the
-  required viewport/theme/direction layout matrix. Reconcile templates,
-  styles, Go palette, JavaScript hooks, and browser tests with PART 16 before
-  marking complete. App stylesheet paths live under `src/server/static/css/`;
+  their states across both themes and directions. The full Part 16 browser
+  review passed in the current tree on 2026-11-30: 28 page routes across
+  dark/light themes, English/Arabic, and all 14 documented viewports, with axe
+  WCAG 2.1 A/AA checks at the 375px mobile viewport. Remaining work includes
+  exhaustive modal lifecycle, component styling and contrast checks. Reconcile
+  templates, styles, Go palette, JavaScript hooks, and remaining component
+  behavior with PART 16 before marking complete. App stylesheet paths live
+  under `src/server/static/css/`;
   MkDocs theme stylesheet paths live under `docs/stylesheets/`. These paths
   serve distinct purposes and no AI.md contradiction was found. The latest full
   `make test` gate passes at 62.2% coverage, including vet, staticcheck,
@@ -632,13 +636,9 @@ coverage before synchronizing the sitemap and user documentation.
   registry tests cover public page rendering, and the template and handler
   package suites pass. The README feature list and configuration guide now
   document About, Privacy, and Terms content formats, language fallback,
-  sanitization, page placement, and API behavior. The remaining work is the responsive/theme/
-  direction/axe browser matrix. The full browser E2E suite passed on
-  2026-11-29; its
-  exhaustive accessibility and responsive acceptance matrix remains
-  outstanding. Page-heading, config, handler, and router regressions pass the
-  affected package tests; full browser accessibility and responsive acceptance
-  remains outstanding.
+  sanitization, page placement, and API behavior. Page-heading, config, handler,
+  and router regressions pass the affected package tests; the current browser
+  review matrix verifies responsive, theme, direction, and axe requirements.
 - [ ] Complete the required SEO metadata and validated verification-tag
   configuration. Server-rendered canonical, OpenGraph, Twitter, JSON-LD,
   custom meta, provider verification, and fail-closed robots metadata now use
@@ -675,8 +675,24 @@ coverage before synchronizing the sitemap and user documentation.
   synthesized fallback. Its fixture now seeds the server's configured
   `data/db/server.db` path, and the complete suite passes in Docker. A browser
   with JavaScript disabled now verifies direct text, Markdown, JSON, raw, PDF,
-  EPUB, and print-friendly links, their content types, and follows the print
-  route. Remaining: audit every
+  EPUB, MOBI, standalone HTML, and print-friendly links, content types, and native download versus
+  print-response headers, then follows the print route. Individual export
+  responses now set safe attachment filenames, while print-friendly HTML stays
+  inline; ordinary `/man/...` routes are separate from the downloadable `.html`
+  export. The focused browser check covers navigation and disposition behavior.
+  The home-page
+  install section now captures the browser-native PWA prompt and gives
+  translated Add to Home Screen instructions on supported iOS
+  devices. Its control stays in the page body and outside the fixed footer.
+  Browser E2E now covers and passes prompt acceptance, dismissal, installed
+  state, and the iOS instructions. MOBI downloads now produce a deterministic
+  KF8 book; support for older Kindle readers without KF8 still needs validation.
+  The bookmark manager now stores the IDEA.md array schema, migrates legacy
+  object data, renders a safe browser-local list, and merges validated imports.
+  Its native multipart import and JSON export forms work without JavaScript;
+  browser behavior is enhanced when JavaScript is enabled. Remaining: implement
+  the export choices and bulk operations defined in IDEA.md (export options,
+  SEE ALSO/all-platform bundles, and bookmarked-page bundles), then audit every
   export and print flow in the no-JS browser. Relevant
   files: `src/server/template/`, `src/server/static/`, `src/server/handler/`.
 - [ ] Synchronize API and GraphQL reference output with every implemented

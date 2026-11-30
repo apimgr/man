@@ -6,12 +6,12 @@
 
 ## About
 
-casman is a self-contained man page application with an embedded collection of license-reviewed manual pages. The current verified catalog contains 1,495 Linux man-pages 6.20 records, 3,138 FreeBSD 15.1 records, and two DragonFly BSD 6.4.2 records. It provides a responsive browser interface, read-only REST and GraphQL endpoints, and a terminal client.
+casman is a self-contained man page application with an embedded collection of 6,774 license-reviewed manual pages: 1,495 from Linux man-pages 6.20, 3,138 from FreeBSD 15.1, 661 from OpenBSD 8.0, 1,478 from NetBSD 11.1, and two from DragonFly BSD 6.4.2. It provides a responsive browser interface, read-only REST and GraphQL endpoints, and a terminal client.
 
 ## Features
 
 - **Embedded Man Pages** - The provenance- and license-verified catalog is compiled into the server binary
-- **Current Sources** - Linux man-pages, FreeBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
+- **Current Sources** - Linux man-pages, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
 - **Sections** - Browse sections and platform availability present in the current catalog
 - **Multiple Formats** - HTML, plain text, Markdown, JSON, raw source
 - **Search** - Full-text search with autocomplete and filters
@@ -20,7 +20,7 @@ casman is a self-contained man page application with an embedded collection of l
 - **Whatis/Apropos** - Traditional man page utilities
 - **Bookmarks** - Save favorites locally (no account required)
 - **History** - Track recently viewed pages
-- **Export** - Download as PDF, EPUB, or standalone HTML
+- **Export** - Download as PDF, EPUB, MOBI, or standalone HTML
 - **Update Feeds** - Atom and JSON feeds
 - **PWA Support** - Installable with versioned static assets and a synthesized offline fallback for eligible public pages
 - **Theme** - Dark by default, with light and system-following modes
@@ -53,11 +53,11 @@ references, and unresolved coverage are recorded in
 scripts consume this inventory; it pins Linux man-pages 6.20, FreeBSD 15.1,
 OpenBSD 8.0, NetBSD 11.1, GNU coreutils 9.11, util-linux 2.42.4, systemd 262.2,
 and DragonFly BSD 6.4.2, and uses immutable Apple OSS commits. The project
-source importer handles native roff pages for Linux man-pages, FreeBSD, GNU
-coreutils, util-linux, and DragonFly, and generates systemd's XML manuals with
+source importer handles native roff pages for Linux man-pages, FreeBSD,
+OpenBSD, NetBSD, GNU coreutils, util-linux, and DragonFly, and generates systemd's XML manuals with
 its pinned Meson `man` target. It records publisher, source version and revision, source URL, exact
 SPDX license, license basis, retrieval time, modifications, notice key, and
-upstream notice files. A page is imported only when its file contains an exact
+upstream notice files or in-page notices. A page is imported only when its file contains an exact
 supported SPDX identifier, a canonical BSD-2-Clause or BSD-3-Clause notice is
 recognized, or a documented upstream default explicitly covers it; native roff
 pages also require every `.so` component to be present inside the pinned source

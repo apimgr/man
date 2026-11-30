@@ -28,8 +28,9 @@ the SQLite database with `VACUUM`, and then verifies its integrity. This
 normalizes timestamps and removes unused database pages. Two consecutive
 builds of the current tracked snapshot produced byte-identical databases. The
 command does not download or refresh upstream content. The active database
-contains 4,635 provenance- and license-verified rows: 1,495 from Linux
-man-pages 6.20, 3,138 from FreeBSD 15.1, and two from DragonFly BSD 6.4.2. It
+contains 6,774 provenance- and license-verified rows: 1,495 from Linux
+man-pages 6.20, 3,138 from FreeBSD 15.1, 661 from OpenBSD 8.0, 1,478 from
+NetBSD 11.1, and two from DragonFly BSD 6.4.2. It
 is a partial catalog;
 some IDEA.md source families remain unlocked, unimported, or under license
 review. The integrity check confirms that SQLite can read the generated
@@ -42,7 +43,7 @@ and provenance record. It pins Linux man-pages 6.20, FreeBSD 15.1, OpenBSD 8.0,
 NetBSD 11.1, GNU coreutils 9.11, util-linux 2.42.4, systemd 262.2, and
 DragonFly BSD 6.4.2, and identifies Apple OSS inputs by immutable commit. The
 project-source importer handles native roff manuals from Linux man-pages,
-FreeBSD, GNU coreutils, util-linux, and DragonFly, and generates systemd's XML
+FreeBSD, OpenBSD, NetBSD, GNU coreutils, util-linux, and DragonFly, and generates systemd's XML
 manuals through the pinned source's Meson `man` target. Run it in a
 network-enabled Linux container
 with `curl`, `tar`, `jq`, `groff` or `mandoc`; systemd imports also require
@@ -54,12 +55,14 @@ bash scripts/download_project_manpages.sh util_linux
 bash scripts/download_project_manpages.sh systemd
 bash scripts/download_project_manpages.sh dragonfly_bsd
 bash scripts/download_project_manpages.sh freebsd_src
+bash scripts/download_project_manpages.sh openbsd_man
+bash scripts/download_project_manpages.sh netbsd_man
 ```
 
 The `linux_manpages`, `gnu_coreutils`, `util_linux`, `systemd`, and
 `dragonfly_bsd` family names can also be passed as the second argument to
 `scripts/download_all_manpages.sh`; use the project importer directly for
-`freebsd_src`. The importer writes native roff sources
+`freebsd_src`, `openbsd_man`, and `netbsd_man`. The importer writes native roff sources
 (and generated roff for systemd XML), per-page metadata sidecars, and upstream
 notices under `src/data/man/`; it does not update the database. Each imported
 page must have an exact supported SPDX identifier on its source file, a
