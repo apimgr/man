@@ -29,11 +29,13 @@ casman is a self-contained man page application with an embedded collection of l
 - **Translations** - View exact translated man page rows when the database contains them
 - **API Interfaces** - Versioned REST, GraphQL, and authenticated MCP Streamable HTTP
 - **Security Reporting** - RFC 9116 security contacts, disclosure policy, and encrypted private reports
+- **Operator Branding** - Localized, sanitized About and Privacy additions, configurable Terms, and shared header/footer content
 - **API Documentation** - Server-rendered OpenAPI route list and GraphQL query form
 
-Rebuild the embedded SQLite catalog by running `scripts/build_catalog.sh` in
-the Go toolchain container. The script imports the tracked, pre-rendered platform
-directories, normalizes catalog timestamps from `SOURCE_DATE_EPOCH` (default
+Rebuild the embedded SQLite catalog by running `scripts/build_catalog.sh` from
+the repository checkout with Docker available. The script builds and runs the
+loader inside the maintained Go toolchain container. It imports the tracked,
+pre-rendered platform directories, normalizes catalog timestamps from `SOURCE_DATE_EPOCH` (default
 `0`), compacts the SQLite database with `VACUUM`, and verifies its integrity
 before replacing `src/server/data/manpages.db`. This reconstructs the database
 from the repository snapshot; it does not fetch or update upstream pages. Two

@@ -368,6 +368,41 @@ elements. Scripts, forms, event handlers, inline styles, unsafe URLs, and the
 variables, including the project name and version. An empty or absent fragment
 uses the built-in page chrome without additional branding.
 
+`server.branding.content.about`, `privacy`, and `terms` customize the public
+information pages in `yaml.d/branding.yml`. About and Privacy content extends
+the built-in page; Privacy content appears after the rights and consent
+controls and before Contact. Terms content replaces the built-in terms. Each
+entry accepts `md` (the default), `html`, or `txt`; header and footer remain
+HTML-only. Markdown and HTML headings are shifted down two levels so the page
+keeps its heading hierarchy. Content is sanitized before rendering, supports
+the project name and version placeholders, and is limited to 256 KiB per
+localized body. Unsupported formats and oversized bodies are ignored, leaving
+the built-in content in place.
+
+Use one body string for every language or a language map. A map selects the
+resolved request language, then `default`, then the built-in content:
+
+```yaml
+server:
+  branding:
+    content:
+      about:
+        format: md
+        body:
+          default: "Operated by the Example team."
+          fr: "Géré par l'équipe Example."
+      privacy:
+        format: md
+        body: "Deployment contact: privacy@example.test"
+      terms:
+        format: md
+        body: "These terms apply to this deployment."
+```
+
+The About and Terms APIs return the selected source content and its format.
+The Privacy API returns structured deployment privacy facts; the HTML Privacy
+page includes the configured extension.
+
 `server.branding.logo`, `server.branding.favicon`, and
 `server.seo.og_image` accept a filename in `{config_dir}/assets/`, an HTTPS
 URL, or a bounded image data URI. Local files are limited to 2 MiB and must

@@ -6,60 +6,6 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## High (P1)
 
-- [ ] Finish PART 6 debug and application-mode compliance. Authenticated pprof,
-  expvar with command-line redaction, config/routes/cache/database/scheduler/
-  memory/goroutine diagnostics, and the deterministic themed 500 route are
-  wired behind the independent debug flag. `server.debug` now has typed
-  settings, defaults, validation, and `server.yml` persistence; debug config
-  output redacts credential fields and URLs. Mode aliases, debug mode, shell
-  completions, and authorized maintenance mode persistence are implemented.
-  Request logging now records bounded, type-aware sanitized bodies only when
-  `log_bodies` is enabled; query logging omits parameter values and redacts SQL
-  literals; cache keys are hashed and expirations emit eviction events. Focused
-  Docker tests cover body restoration, credential redaction, query metadata,
-  and cache hit/miss/expiration events. Remaining: complete the
-  `/debug/components` catalog and every state in both themes and directions,
-  with state-by-state gallery assertions. Browser E2E cases cover the
-  authenticated themed error page and component gallery in light/dark and
-  LTR/RTL; the wrapper exposes and asserts `data-theme` with `dir` for all
-  four combinations. The gallery and browser E2E test now expose and assert
-  keyboard-visible focus on button, link, input, toggle, checkbox, tile,
-  navigation, and hub-entry fixtures. Native modal opening, focus placement and
-  containment, backdrop appearance, Escape close, and focus return are now
-  exercised in browser E2E. Loading buttons now render a token-sized animated
-  spinner and the browser check verifies its size and the button's stable
-  minimum width. Full browser assertions now run for all four theme/direction
-  combinations and check rendered badge, alert, toast, control, link, button,
-  and tile states. The latest full E2E suite passes after the expanded matrix;
-  its server log contains no configuration-reload failure. A reload regression
-  exposed startup bookkeeping keys being applied as YAML paths; reload now
-  ignores paths absent from the serialized config while preserving them as
-  runtime metadata. The harness uses a shared sticky temporary directory for
-  runtime export scratch files and can wrap its Docker `go test` command with
-  the session test gate. The component gallery now asserts computed semantic
-  token styles for disabled/loading buttons, selected/disabled tiles, invalid/
-  disabled/read-only controls, off/on/disabled toggles, checked/indeterminate
-  checkboxes, radio states, badge/status/alert/toast/banner states, sorted and
-  empty/many tables, closing previews, and open modal/backdrop/popover surfaces;
-  interaction tests also compare button/tile hover, active and focus rings,
-  control hover/focus borders, and hub hover surfaces directly to resolved
-  semantic tokens. A CSS cascade defect from duplicate page-layer hub rules is
-  fixed by keeping shared hub styling in the component layer. The focused
-  four-theme/direction browser case passes. The gallery now renders every
-  required status-chip state and verifies semantic border, background, and
-  error-text tokens in each theme and direction. This exposed and fixed legacy
-  page-layer status colors overriding component tokens. Remaining: assert
-  computed styles for every remaining state in the exhaustive component matrix.
-  The gallery now includes focused, disabled-unchecked, and disabled-checked
-  radio states; the E2E matrix checks radio focus-ring and disabled opacity
-  styles across all four theme/direction combinations. Button-variant browser
-  checks now assert primary, secondary, danger, and ghost token colors. The
-  secondary button uses the documented card surface with the accessibility
-  rule's stronger outline; the conflicting border-token example is logged in
-  the parent `TODO.API.md`. Invalid and valid form-group fixtures now exercise
-  error/success variants; browser checks verify semantic borders, error text,
-  and each invalid control's association with its visible message.
-  Required by AI.md PART 6.
 - [ ] Finish PART 8 startup sequencing across every entry path. The CLI now
   freezes paths, prepares root-owned directories and private modes before the
   early config peek, daemonizes before binding, binds privileged HTTP sockets,
@@ -91,11 +37,12 @@ coverage before synchronizing the sitemap and user documentation.
   failed probes also reach `error.log`. Application archives support count and
   age retention with optional gzip compression, while audit archives honor
   configured count retention without treating the lock file as an archive.
-  Focused Docker logging/config/server/store tests pass. Remaining: route all
-  required security events through the configured security formats; apply
-  audit directory/file group ownership and system-mode permissions; verify
-  every remaining startup entry path and the complete logging acceptance
-  matrix.
+  Focused Docker logging/config/server/store tests pass. Configured security
+  formats now receive IP block, unblock, allowlist, and allowlist-removal audit
+  events; a regression verifies a configuration-driven event. Remaining:
+  verify delivery of every required security event family, apply audit
+  directory/file group ownership and system-mode permissions, verify every
+  remaining startup entry path, and complete the logging acceptance matrix.
   Required by AI.md PART 8, PART 12,
   PART 14, PART 23, and PART 25.
 
@@ -215,17 +162,24 @@ coverage before synchronizing the sitemap and user documentation.
   `src/server/middleware.go`, `src/server/server.go`, `src/server/store/`,
   `src/cache/`, and `docs/`.
 
-- [ ] Complete PART 2 dependency-license attribution and automation. The current
-  `LICENSE.md` dependency table has stale versions and omits shipped modules;
-  `go-licenses csv ./src/...` reports 264 third-party entries, including one
-  unclassified `modernc.org/mathutil@v1.7.1`. `scripts/verify-licenses.sh` now
-  fails explicitly on unknown or `NOASSERTION` results. Upstream identifies
-  mathutil as BSD-3-Clause and its exact module `LICENSE` was inspected, but
-  adding `.github/license-overrides.txt` still requires the maintainer's
-  handle/date attestation required by AI.md. Refresh the exhaustive module,
-  version, license, and copyright table; preserve all applicable Apache NOTICE
-  files; wire the verifier into every provider's required gate after the
-  reviewed override exists. Relevant files: `LICENSE.md`,
+- [ ] Complete PART 2 dependency-license attribution and automation. `LICENSE.md`
+  now lists all 263 third-party package rows reported by `go-licenses csv
+  ./src/...`, using resolved module versions and scanner license identifiers;
+  eight MPL-2.0 packages have no named copyright holder in their upstream
+  license files and are explicitly marked instead of guessing. Confirm those
+  holders from an authoritative source before replacing those entries.
+  The scan reports 264 rows including the project's own package and its
+  `modernc.org/mathutil@v1.7.1` override. `scripts/verify-licenses.sh` now
+  fails explicitly on unknown or `NOASSERTION` results. Mathutil's exact
+  v1.7.1 `LICENSE` was inspected and the
+  required `casjay` handle/date review is recorded in
+  `.github/license-overrides.txt`. `scripts/verify-licenses.sh` passed with
+  that override, and the full verifier passed again during this alignment.
+  All 14 NOTICE files returned by `go-licenses save` are
+  preserved under `licenses/third_party/` and mapped by module/version. The verifier now
+  runs in the lint job/stage for GitHub, GitLab, Gitea, Forgejo, and Jenkins;
+  the table was checked against the saved scan report. Hosted parity checks
+  remain. Relevant files: `LICENSE.md`,
   `scripts/verify-licenses.sh`, `.github/license-overrides.txt`, `Makefile`,
   and provider CI configurations.
 - [ ] Complete validation and parity review of the required five-provider CI/CD
@@ -291,9 +245,13 @@ coverage before synchronizing the sitemap and user documentation.
   full documented acceptance/failure matrix remains unverified. A cross-process
   lock now serializes final report submissions with PGP key mutations, and a
   running server reloads the active
-  public key after acquiring that lock. Remaining: verify PGP behavior, report
-  status links, rotation failure recovery, and the full documented failure
-  matrix. Relevant files:
+  public key after acquiring that lock. The researcher status route now has a
+  regression for the emailed one-use token, rendered triage state, private
+  content exclusion, and no-store/no-referrer headers; the store tests also
+  cover token expiry 30 days after closure. Remaining: verify PGP behavior,
+  keyserver retry/restart recovery, CLI command authorization and output, and
+  rotation failure recovery across the full documented failure matrix.
+  Relevant files:
   `src/server/handler/contact*.go`, `src/server/securityreport/`,
   `src/config/`, `src/smtp/`.
 - [ ] Implement the API text negotiation contract across every API route. The
@@ -418,7 +376,9 @@ coverage before synchronizing the sitemap and user documentation.
   those provenance fields; `/server/about` reports notice keys actually
   referenced by catalog rows and displays pinned source, full license text,
   license basis, retrieval date, and modifications. Per-page views retain a
-  raw-source link for original copyright and author notices. The active
+  raw-source link for original copyright and author notices. Pre-rendered
+  terminal text is retained byte-for-byte as source while display, Markdown,
+  and search content normalizes roff-style backspace overstrikes. The active
   database was rebuilt from eligible records only: 1,495 Linux rows,
   3,138 FreeBSD rows, and two DragonFly rows, all with complete provenance and
   bundled license text. The
@@ -668,11 +628,14 @@ coverage before synchronizing the sitemap and user documentation.
   selection, address exposure, and the complete configuration values.
   `/server/help` shows Tor and I2P access only for running services whose
   exposure option is true; HTML/API coverage and health-address privacy tests
-  pass in Docker. Remaining: consolidate the
-  page-specific About/Privacy/Terms handling and header/footer into the shared
-  request-resolved `operatorHTML` contract, render and verify every page/error
-  response from the live router, then complete the responsive/theme/direction/
-  axe browser matrix. The full browser E2E suite passed on 2026-11-29; its
+  pass in Docker. About, Privacy, Terms, and shared header/footer fragments now
+  use the request-resolved `operatorHTML` contract. The live server-page route
+  registry tests cover public page rendering, and the template and handler
+  package suites pass. The README feature list and configuration guide now
+  document About, Privacy, and Terms content formats, language fallback,
+  sanitization, page placement, and API behavior. The remaining work is the responsive/theme/
+  direction/axe browser matrix. The full browser E2E suite passed on
+  2026-11-29; its
   exhaustive accessibility and responsive acceptance matrix remains
   outstanding. Page-heading, config, handler, and router regressions pass the
   affected package tests; full browser accessibility and responsive acceptance

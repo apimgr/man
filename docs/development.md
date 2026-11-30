@@ -15,12 +15,11 @@ cd casman
 
 `src/server/data/manpages.db` must be a real SQLite database before building
 or running the application. Rebuild it from the tracked, pre-rendered platform
-directories by running the catalog script inside the Go toolchain container:
+directories by running the catalog script from the repository checkout; it
+starts the Go toolchain container itself:
 
 ```bash
-docker run --rm --name "casman-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \\
-  -v "$PWD:/workspace" -w /workspace casjaysdev/go:latest \\
-  bash scripts/build_catalog.sh
+bash scripts/build_catalog.sh
 ```
 
 This imports the repository's source snapshot,
