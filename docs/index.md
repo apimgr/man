@@ -1,6 +1,6 @@
 # CASMAN
 
-6,774 license-reviewed Linux, FreeBSD, OpenBSD, NetBSD, and DragonFly manual pages embedded in a single binary. Additional source families remain under review.
+6,847 license-reviewed Linux, systemd, FreeBSD, OpenBSD, NetBSD, and DragonFly manual pages embedded in a single binary. Additional source families remain under review.
 
 ## Quick Start
 
@@ -16,7 +16,7 @@ docker run --rm --name "casman-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \
 ## Features
 
 - **Embedded Man Pages** - The verified catalog is embedded in the binary; see the [development guide](development.md) for current source coverage and provenance gaps
-- **Current Sources** - Linux man-pages, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
+- **Current Sources** - Linux man-pages, systemd, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
 - **Sections** - Browse sections and platform availability present in the current catalog
 - **Multiple Formats** - HTML, plain text, Markdown, JSON, and preserved raw source
 - **Full-Text Search** - Search the embedded catalog with highlighting

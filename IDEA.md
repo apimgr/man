@@ -1,10 +1,10 @@
 ## Project description
 
-**casman** is a complete, self-contained man page application. Unlike traditional `man` commands that rely on locally installed pages, casman embeds ALL known man pages from multiple operating systems and distributions into a single binary.
+**casman** is a self-contained man page application with a growing catalog of license-reviewed pages from multiple operating systems and distributions. Unlike traditional `man` commands that rely on locally installed pages, casman embeds its eligible catalog in a single binary; coverage is partial and expands as source and redistribution terms are verified.
 
 Think `man.cgi` but:
-- All man pages built-in (no external dependencies)
-- Multi-platform coverage (BSD, macOS, Linux, Void, etc.)
+- Eligible catalog pages built-in (no runtime page-source dependency)
+- Multi-platform coverage across BSD, macOS, Linux, Void, and other systems
 - Modern web interface with search
 - API for programmatic access
 - Single static binary deployment
@@ -102,13 +102,15 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 
 The remote MCP Streamable HTTP endpoint exposes eligible API operations as
 tools, using the same Bearer credentials and token scope as REST. Catalog
-workflows use the registered `getSearch`, `getManName`, `getManSectionName`,
-`getCompareName`, and `getCompareSectionName` tools. A visitor can ask an
-assistant to find `ls(1)` entries for Linux and FreeBSD, retrieve a matching
-manual page, and compare stored platform versions. Search can be narrowed by
-section or platform and paged; page retrieval and comparison return only
-entries present in the embedded catalog. MCP exposes no separate resources or
-prompts. Operator-only tools remain limited to operator credentials.
+workflows use the registered `getBrowse`, `getBrowseSection`, `getBrowseOS`,
+`getSearch`, `getManName`, `getManSectionName`, `getCompareName`, and
+`getCompareSectionName` tools. A visitor can ask an assistant to browse a
+section or platform, find `ls(1)` entries for Linux and FreeBSD, retrieve a
+matching manual page, and compare stored platform versions. Search can be
+narrowed by section or platform and paged; page retrieval and comparison return
+only entries present in the embedded catalog. MCP exposes no separate
+resources or prompts. Operator-only tools remain limited to operator
+credentials.
 
 #### Core Features
 
@@ -145,7 +147,7 @@ prompts. Operator-only tools remain limited to operator credentials.
 
 ### Man Page Sources
 
-**Strategy: Combined approach** - aggregate from both online archives AND official source repositories for maximum coverage.
+**Strategy:** Prefer official source repositories and releases. Online archives may help locate or compare pages, but their presence does not grant redistribution rights; aggregated mirrors are not import sources without an explicit license grant.
 
 **Content licensing decision:** The owner selected a third-party manual-page corpus and permits bundling individual pages only when the exact page-level license terms permit copying, modification, packaging, and redistribution. Every bundled page must retain its own license, source provenance, and required notices; unknown terms are excluded. This decision does not treat attribution as permission or relicense third-party pages under the project's MIT license.
 
@@ -175,7 +177,7 @@ prompts. Operator-only tools remain limited to operator credentials.
 | **Void Linux** | github.com/void-linux | Void-specific pages |
 | **Alpine** | gitlab.alpinelinux.org | Alpine/musl pages |
 
-#### Coverage by Platform
+#### Intended Coverage by Platform
 | Platform | Sources |
 |----------|---------|
 | **Linux** | man-pages, GNU, util-linux, systemd, distro packages |
@@ -249,7 +251,7 @@ page:
 | `/search?q={term}` | Search results |
 | `/browse` | Browse all pages |
 | `/browse/{section}` | Browse by section |
-| `/browse/{os}` | Browse by OS |
+| `/browse/os/{os}` | Browse by OS |
 | `/compare/{name}` | Compare page across platforms |
 | `/compare/{section}/{name}` | Compare within section |
 | `/whatis/{name}` | One-line description |
@@ -832,7 +834,7 @@ Download man pages in various formats for offline use.
 |--------|-----------|----------|
 | PDF | .pdf | Print, archive |
 | EPUB | .epub | E-readers (Kindle, Kobo) |
-| MOBI | .mobi | Older Kindle devices |
+| MOBI | .mobi | Kindle readers that support KF8 |
 | Single HTML | .html | Offline browser viewing |
 
 ### Export URL Structure

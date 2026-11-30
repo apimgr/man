@@ -98,9 +98,12 @@ coverage before synchronizing the sitemap and user documentation.
   and strict MkDocs build passed after the current lifecycle changes.
   Graceful HTTP timeout/listener replacement is implemented. Changes under
   `server.tor.*` now stop and recreate only the Tor child and its backend
-  listener while the clearnet server remains available. Remaining work
-  includes completing the documented custom image asset pipeline. Hot reload
-  now covers notifications, logging level, security headers, and ACME settings
+  listener while the clearnet server remains available. Branding assets now
+  validate local, data-URI, and HTTPS inputs; sanitize and rasterize permitted
+  SVG; cache resized logo, favicon, and OpenGraph variants; load local files
+  privately; and participate in backup and asset hot-reload revisions. The
+  image pipeline is covered by focused tests and configuration documentation.
+  Hot reload now covers notifications, logging level, security headers, and ACME settings
   as required by the current AI.md table; TLS listener settings still require
   restart.
   Relevant files: `src/config/`, server startup/reload, and
@@ -147,9 +150,16 @@ coverage before synchronizing the sitemap and user documentation.
   checksums before discovery and rechecks them before download;
   `cli.binary_download.require_auth` gates downloads with a valid Bearer token.
   The route contracts, config decoding, checksum rejection, and auth gate pass
-  focused Docker tests. Remaining: implement the client's check/prompt/forced
-  update/re-exec flow, binary replacement and rollback, remaining documented
-  CLI config settings and precedence, and full CLI/TUI/GUI acceptance.
+  focused Docker tests. The client now checks the configured server on each
+  start, compares stable/beta/devel versions by their declared formats,
+  prompts in interactive runs, honors non-interactive `update.auto` consent,
+  enforces the server minimum, downloads over HTTPS, verifies the published
+  digest, uses the shared platform replacement and restart implementation, and
+  records local update audit events. `--update check` and `--update yes` are
+  implemented and documented. Remaining: complete the endpoint/install
+  acceptance tests, audit and cover updater rollback and permission failures,
+  finish remaining CLI config settings and precedence, and full CLI/TUI/GUI
+  acceptance.
 - [ ] Implement the complete `server.rate_limit` configuration and enforcement
   from PART 12. Read/write limits use per-IP or hashed Bearer-token buckets;
   health and strict token-action windows, the per-IP global burst ceiling,
@@ -279,7 +289,10 @@ coverage before synchronizing the sitemap and user documentation.
   maintained separately from the single route contract required by AI.md;
   OpenAPI still needs to describe the dynamic preference fields, contact
   requirements depend on report type and review step. Paired-page JSON routing
-  is not yet consistent across every frontend route. Consistent API error and
+  is not yet consistent across every frontend route. The browse hub, section,
+  and OS pages now map to matching paginated REST endpoints, and the GraphQL
+  `browse` query exposes the same catalog result shape; focused routing, schema,
+  and GraphQL tests cover these pairs. Consistent API error and
   binary-route behavior still needs acceptance coverage beyond the new binary
   error regression.
   Relevant files:
@@ -392,8 +405,9 @@ coverage before synchronizing the sitemap and user documentation.
   raw-source link for original copyright and author notices. Pre-rendered
   terminal text is retained byte-for-byte as source while display, Markdown,
   and search content normalizes roff-style backspace overstrikes. The active
-  database was rebuilt from eligible records only: 1,495 Linux rows,
-  3,138 FreeBSD rows, two DragonFly rows, 661 OpenBSD rows, and 1,478 NetBSD
+  database was rebuilt from eligible records only: 1,495 Linux man-pages rows,
+  73 systemd rows, 3,138 FreeBSD rows, two DragonFly rows, 661 OpenBSD rows,
+  and 1,478 NetBSD
   rows, all with complete provenance and bundled license text. The
   former 18,414-row database had no source metadata and is preserved outside
   the repository as an unverified working artifact; it is not distributable.
@@ -418,11 +432,16 @@ coverage before synchronizing the sitemap and user documentation.
     carry the same established license as its parent and rejects unresolved,
     mixed-license, or out-of-archive includes. See the
     [pinned licensing policy](https://github.com/util-linux/util-linux/blob/v2.42.4/README.licensing).
-  * systemd 262.2 is pinned to an immutable release commit. Its documented
-    LGPL-2.1-or-later source default can cover unmarked manual XML, but manuals
-    with separate MIT-0 example components are excluded unless every component
-    is represented by exact metadata and notices. Eligible page count remains
-    unverified. See the [pinned systemd license policy](https://github.com/systemd/systemd/blob/63511d7283d7d0e2a2fc28075481afaf1a7be8f5/LICENSES/README.md).
+  * systemd 262.2 is pinned to an immutable release commit and verified as the
+    latest stable upstream release. The pinned Meson man target generated 1,177
+    candidates; the importer retained 73 LGPL-2.1-or-later pages with exact
+    source XML and provenance, excluded 1,103 pages with unrepresented MIT-0
+    example or included components, and excluded one synthetic index without
+    an original source file. The imported pages are in the rebuilt,
+    integrity-checked database, and their license text is embedded and shown
+    with source attribution. The family remains partial until the excluded
+    component terms can be represented accurately. See the
+    [pinned systemd license policy](https://github.com/systemd/systemd/blob/63511d7283d7d0e2a2fc28075481afaf1a7be8f5/LICENSES/README.md).
   * DragonFly BSD 6.4.2 is pinned to its release commit. The primary importer
     preserved source notices and imported two pages with exact per-file SPDX
     licenses; repository COPYRIGHT does not prove a blanket manual license,
@@ -486,8 +505,8 @@ coverage before synchronizing the sitemap and user documentation.
 
   No source family has yet been verified as end-to-end complete with eligible
   page counts, preserved notices, and active database rows. The active
-  verified database has 6,774 rows across Linux, FreeBSD, DragonFly, OpenBSD,
-  and NetBSD.
+  verified database has 6,847 rows across Linux man-pages, systemd, FreeBSD,
+  DragonFly, OpenBSD, and NetBSD.
   Latest stable release
   evidence, immutable refs/checksums, licensing scope,
   and implementation status must remain in `scripts/catalog-sources.tsv`.
@@ -546,7 +565,9 @@ coverage before synchronizing the sitemap and user documentation.
   runs `PRAGMA integrity_check`, supports daily and hourly cumulative
   incrementals, applies exclusive retention categories and size pruning,
   caches/probes the backup directory, and enforces configured restore limits
-  before modifying live files. The backup also includes `yaml.d/` and
+  before modifying live files. Encrypted restore now rejects Argon2id archive
+  parameters above AI.md's 65,536 KiB, 3-iteration, and 4-lane ceilings before
+  deriving a key, with boundary regression coverage. The backup also includes `yaml.d/` and
   `assets/`, and stores `secrets.yml` with the operator token and backup
   encryption password blanked. Remaining: export `app_secrets.json`, collect
   referenced TLS files and optional SSL/data, apply the remote-database restore
@@ -680,13 +701,16 @@ coverage before synchronizing the sitemap and user documentation.
   responses now set safe attachment filenames, while print-friendly HTML stays
   inline; ordinary `/man/...` routes are separate from the downloadable `.html`
   export. The focused browser check covers navigation and disposition behavior.
+  Terminal text conversion now splits overlong words in tables and clamps cell
+  padding, preventing a panic on long catalog titles; the `/browse` smoke test
+  passes with the full test gate.
   The home-page
   install section now captures the browser-native PWA prompt and gives
   translated Add to Home Screen instructions on supported iOS
   devices. Its control stays in the page body and outside the fixed footer.
   Browser E2E now covers and passes prompt acceptance, dismissal, installed
-  state, and the iOS instructions. MOBI downloads now produce a deterministic
-  KF8 book; support for older Kindle readers without KF8 still needs validation.
+  state, and the iOS instructions. MOBI downloads produce a deterministic KF8
+  book, matching the documented reader support.
   The bookmark manager now stores the IDEA.md array schema, migrates legacy
   object data, renders a safe browser-local list, and merges validated imports.
   Its native multipart import and JSON export forms work without JavaScript;

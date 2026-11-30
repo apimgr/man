@@ -13,3 +13,9 @@ also exist in the retained Linux man-pages 6.20 source notices under
 <https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/ISC.txt>,
 retrieved 2026-11-29. Its SHA-256 is
 `b5b79c2aaa2751bee13e3b5c020419dd9d7364f91f99c4bf5bbc839828bafda6`.
+
+`LGPL-2.1-or-later.txt` is the unchanged license text retained from the pinned
+systemd 262.2 source at
+<https://github.com/systemd/systemd/blob/63511d7283d7d0e2a2fc28075481afaf1a7be8f5/LICENSE.LGPL2.1>,
+retrieved 2026-11-30. Its SHA-256 is
+`6d9bb3b7fc818a8facc4cc296060a0883fef8710d6498f86165335846e82ee9d`.

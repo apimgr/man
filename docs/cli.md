@@ -151,6 +151,22 @@ config directory. A profile with no extension resolves to `.yml` unless an
 existing `.yml` or `.yaml` file is found. Use `--config prod.yaml` to select a
 specific YAML file.
 
+The CLI checks its configured server's autodiscovery data at each invocation.
+Interactive runs prompt when an update is available. Non-interactive runs
+install silently only when `update.auto: true`; set that option to consent to
+automatic replacement. `casman-cli --update check` checks without installing,
+and `casman-cli --update yes` installs without prompting. A server-enforced
+minimum version blocks other requests until the CLI is updated. Updates are
+downloaded over HTTPS, checked against the published SHA-256, and replace the
+currently running binary atomically. The server must have operator-provisioned
+CLI release files in its configured distribution directory.
+
+```yaml
+update:
+  auto: false
+  check_interval: per_invocation
+```
+
 The CLI's `server` section supports `primary`, `api_version` (default `v1`;
 match the server's configured API version),
 `timeout` (default `30s`), `retry` (default `3`), and `retry_delay` (default

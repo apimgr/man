@@ -326,8 +326,9 @@ Manual pages remain separate works under the exact license recorded in each
 page's `source_license` metadata. Each eligible record carries a
 `source_notice_id` that identifies the publisher, pinned version, source URL,
 SPDX license reference, retrieval date, and catalog modifications. The source
-license IDs and eligible records in the pinned Linux man-pages 6.20, FreeBSD
-15.1 source, DragonFly BSD 6.4.2, OpenBSD 8.0, and NetBSD 11.1 imports are:
+license IDs and eligible records in the pinned Linux man-pages 6.20, systemd
+262.2, FreeBSD 15.1 source, DragonFly BSD 6.4.2, OpenBSD 8.0, and NetBSD 11.1
+imports are:
 
 | Publisher | Version | SPDX license | Records |
 |-----------|---------|--------------|---------|
@@ -343,6 +344,7 @@ license IDs and eligible records in the pinned Linux man-pages 6.20, FreeBSD
 | Linux man-pages project | 6.20 | Linux-man-pages-copyleft-2-para | 1 |
 | Linux man-pages project | 6.20 | Linux-man-pages-copyleft-var | 3 |
 | Linux man-pages project | 6.20 | MIT | 2 |
+| systemd project | 262.2 | LGPL-2.1-or-later | 73 |
 | FreeBSD project | 15.1-RELEASE source snapshot | 0BSD | 4 |
 | FreeBSD project | 15.1-RELEASE source snapshot | BSD-2-Clause | 2,255 |
 | FreeBSD project | 15.1-RELEASE source snapshot | BSD-3-Clause | 866 |

@@ -144,6 +144,8 @@ are not available as MCP tools. Create a separate linked credential for each
 client on the running instance's `/server/preferences/tokens` page. The server
 currently returns a single JSON response per request and has no session state.
 
+Catalog tools include `getBrowse`, `getBrowseSection`, and `getBrowseOS` for
+paginated catalog listings, alongside search, page retrieval, and comparison.
 `GET /api/v1/server/help/mcp` returns the resolved MCP endpoint URL, direct
 aliases, Bearer authentication scheme, live tool names and descriptions visible
 to a standard token, and the project guidance Markdown shown on
@@ -202,6 +204,7 @@ The schema is read-only and exposes these query fields:
 | `serverPage` | `path: String!` | Public server-page content and sections |
 | `manPage` | `name: String!`, optional `section`, `platform`, and `language` | Man-page formats, timestamps, references, and source URL, revision, and license metadata |
 | `search` | `query: String!`, optional `section`, `platform`, `page` (default `1`), `limit` (default `20`) | Search metadata and matching pages |
+| `browse` | optional `section`, `platform`, and `page` (default `1`) | Paginated catalog summaries and available section/platform filters |
 | `sections` | — | Catalog sections and counts |
 | `platforms` | — | Catalog platforms and counts |
 | `languages` | — | Stored language coverage and page counts |
@@ -219,7 +222,8 @@ The schema is read-only and exposes these query fields:
 
 ```graphql
 query {
-  manpage(name: "ls", section: "1") {
+  browse(section: "1", platform: "linux", page: 1)
+  manPage(name: "ls", section: "1") {
     name
     section
     title

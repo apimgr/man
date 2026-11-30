@@ -28,9 +28,9 @@ the SQLite database with `VACUUM`, and then verifies its integrity. This
 normalizes timestamps and removes unused database pages. Two consecutive
 builds of the current tracked snapshot produced byte-identical databases. The
 command does not download or refresh upstream content. The active database
-contains 6,774 provenance- and license-verified rows: 1,495 from Linux
-man-pages 6.20, 3,138 from FreeBSD 15.1, 661 from OpenBSD 8.0, 1,478 from
-NetBSD 11.1, and two from DragonFly BSD 6.4.2. It
+contains 6,847 provenance- and license-verified rows: 1,495 from Linux
+man-pages 6.20, 73 from systemd 262.2, 3,138 from FreeBSD 15.1, 661 from
+OpenBSD 8.0, 1,478 from NetBSD 11.1, and two from DragonFly BSD 6.4.2. It
 is a partial catalog;
 some IDEA.md source families remain unlocked, unimported, or under license
 review. The integrity check confirms that SQLite can read the generated
@@ -40,11 +40,11 @@ No trustworthy per-page source dates are available, so catalog timestamps use
 
 The source inventory at `scripts/catalog-sources.tsv` is the downloader version
 and provenance record. It pins Linux man-pages 6.20, FreeBSD 15.1, OpenBSD 8.0,
-NetBSD 11.1, GNU coreutils 9.11, util-linux 2.42.4, systemd 262.2, and
+NetBSD 11.1, GNU coreutils 9.12, util-linux 2.42.4, systemd 262.2, and
 DragonFly BSD 6.4.2, and identifies Apple OSS inputs by immutable commit. The
 project-source importer handles native roff manuals from Linux man-pages,
 FreeBSD, OpenBSD, NetBSD, GNU coreutils, util-linux, and DragonFly, and generates systemd's XML
-manuals through the pinned source's Meson `man` target. Run it in a
+manuals through the pinned source's Meson `./man/man` target. Run it in a
 network-enabled Linux container
 with `curl`, `tar`, `jq`, `groff` or `mandoc`; systemd imports also require
 Meson and Ninja:
@@ -64,8 +64,10 @@ The `linux_manpages`, `gnu_coreutils`, `util_linux`, `systemd`, and
 `scripts/download_all_manpages.sh`; use the project importer directly for
 `freebsd_src`, `openbsd_man`, and `netbsd_man`. The importer writes native roff sources
 (and generated roff for systemd XML), per-page metadata sidecars, and upstream
-notices under `src/data/man/`; it does not update the database. Each imported
-page must have an exact supported SPDX identifier on its source file, a
+notices under `src/data/man/`; it does not update the database. The generated
+`systemd.index.7` page has no original XML source, so the importer intentionally
+skips it and reports it separately from unresolved source mappings. Each
+imported page must have an exact supported SPDX identifier on its source file, a
 recognized canonical BSD-2-Clause or BSD-3-Clause notice, or a documented
 upstream default that explicitly covers that file. Unknown and compound
 license expressions are skipped and counted. Native roff imports also require
