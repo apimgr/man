@@ -33,8 +33,9 @@ man-pages 6.20, 73 from systemd 262.2, 3,138 from FreeBSD 15.1, 661 from
 OpenBSD 8.0, 1,478 from NetBSD 11.1, and two from DragonFly BSD 6.4.2. It
 is a partial catalog;
 some IDEA.md source families remain unlocked, unimported, or under license
-review. The integrity check confirms that SQLite can read the generated
-database; it does not establish catalog coverage or freshness.
+review. `scripts/loader --verify-only` checks SQLite integrity, every page's
+complete provenance and preserved source, and bundled license text. It does
+not establish catalog coverage or freshness.
 No trustworthy per-page source dates are available, so catalog timestamps use
 `SOURCE_DATE_EPOCH` for repeatable builds and default to `0` when it is unset.
 

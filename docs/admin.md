@@ -85,7 +85,12 @@ mode `0600`.
 Restore requires the server service to be stopped and never starts it. After a
 successful restore, the CLI prints a start command when it detects a supported
 service definition; otherwise it reports that no supported service manager was
-detected.
+detected. An empty first-run database permits restoration, root can restore
+after typing the archive confirmation, and the service account must provide the
+operator token before that confirmation. Other accounts cannot authorize a
+restore with the token.
+Root restores also reapply the service account's runtime directory ownership
+and required private permissions before reporting success.
 
 ### Security reports and OpenPGP keys
 

@@ -18,7 +18,8 @@ API responses are JSON by default. Append `.txt` to an API route or send
 is absent or `*/*` receive text. Text objects use an `OK:` line followed by
 `key: value` fields, lists identify the item count, and errors use
 `ERROR: CODE: message`. Binary responses retain their original media type and
-bytes.
+bytes for normal requests, including `Accept: text/plain`; binary routes do not
+have a `.txt` representation and return `404 NOT_FOUND` for that suffix.
 
 ### Man Page Endpoints
 

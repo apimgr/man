@@ -119,12 +119,16 @@ coverage before synchronizing the sitemap and user documentation.
   CLI reference documents these settings. Remaining work includes the rest of
   the documented config sections and flag/environment precedence, config
   path/profile edge cases, accessibility and
-  GUI coverage, and complete CLI documentation. Output format and pager
-  preferences now honor CLI flags, environment variables, and `cli.yml`;
-  JSON, YAML, plain, table, and CSV serializers are implemented. Color
+  GUI coverage, and complete CLI documentation. Output format now uses the
+  AI.md-defined `--output` flag and `table`, `json`, or
+  `plain` values; unsupported `--format`, `--quiet`, `--verbose`, `--pager`, and
+  `--no-pager` flags have been removed. Pager, quiet, and verbose remain
+  configurable through `cli.yml` and their environment variables, as specified.
+  CLI help, shell completions,
+  serializers, tests, and `docs/cli.md` now use this same contract. Color
   preferences honor `--color`, `output.color`, `NO_COLOR`, and
-  `TERM=dumb`; quiet and verbose preferences honor flags, environment values,
-  and `cli.yml`. Table headings receive color, quiet mode omits nonessential
+  `TERM=dumb`; quiet and verbose preferences honor environment values and
+  `cli.yml`. Table headings receive color, quiet mode omits nonessential
   search/man-page framing, and verbose mode reports the request server on
   stderr. TUI theme, mouse, and Unicode settings now configure the Bubble Tea
   interface; its command menu covers all eight commands exposed by `--help`
@@ -207,8 +211,8 @@ coverage before synchronizing the sitemap and user documentation.
   the GUI CLI compile gate with project-scoped temp output. The updated
   workflows pass YAML parsing, actionlint with only the required
   `ubuntu-26.04` label warning ignored, and the workflow pin policy. Remaining:
-  review each provider's full
-  build/test, security, release, and coverage behavior, then confirm on the
+  review each provider's full build/test, security, release, and coverage
+  behavior, then confirm on the
   respective hosted/self-hosted runners. Keep provider-specific limitations
   documented and resolve any drift.
 - [ ] Finish verification of the AI.md contact and security-report flows.
@@ -252,10 +256,8 @@ coverage before synchronizing the sitemap and user documentation.
   keyserver retry/restart recovery, CLI command authorization and output, and
   rotation failure recovery across the full documented failure matrix. The
   shared SMTP sender now builds RFC 5322 multipart/alternative messages with
-  encoded headers and scoped private-relay certificate handling; implement the
-  full embedded/custom email-template inventory, including `maintenance_recovered`
-  and the `security_report_ack` default. Wire the complete
-  The `server.notifications.email` SMTP, sender, reply-to, and event settings
+  encoded headers and scoped private-relay certificate handling. The
+  `server.notifications.email` SMTP, sender, reply-to, and event settings
   now load from config, validate malformed port/TLS values to defaults, honor
   `SMTP_*` overrides, and hot-reload through the existing SMTP client. Sender
   defaults use the runtime FQDN resolver; unresolved FQDNs stay empty and
@@ -285,16 +287,22 @@ coverage before synchronizing the sitemap and user documentation.
   Recursive model schemas are bounded and covered for pointer, slice, and map
   cycles. Dynamic `{project_name}_pref_{key}` cookies now validate, import
   additively, appear in API reads, and round-trip through preference sync; the
-  API guide documents this behavior. Remaining: schema metadata is still
-  maintained separately from the single route contract required by AI.md;
-  OpenAPI still needs to describe the dynamic preference fields, contact
+  API guide documents this behavior. OpenAPI schemas describe dynamic
+  preference keys in both request and response models, with a regression for
+  the shared response contract. Remaining: schema metadata is still maintained
+  separately from the single route contract required by AI.md; contact
   requirements depend on report type and review step. Paired-page JSON routing
   is not yet consistent across every frontend route. The browse hub, section,
   and OS pages now map to matching paginated REST endpoints, and the GraphQL
   `browse` query exposes the same catalog result shape; focused routing, schema,
-  and GraphQL tests cover these pairs. Consistent API error and
-  binary-route behavior still needs acceptance coverage beyond the new binary
-  error regression.
+  and GraphQL tests cover these pairs. JSON error responses from handler helpers
+  now normalize to the canonical envelope, request IDs remain in headers, and
+  the PART 13 bare-health-response exception is preserved; tests cover unknown
+  API routes, unavailable database errors, health, and browser-report
+  validation. Consistency across all API middleware/handler paths and
+  full binary-route acceptance remain open. Focused regressions cover binary
+  success passthrough, text-negotiated binary errors, and `.txt` rejection for
+  binary routes.
   Relevant files:
   `src/server/middleware.go`, `src/server/api_text.go`, `src/server/server.go`,
   `src/server/handler/`, `src/swagger/`, `src/graphql/`.
@@ -311,8 +319,8 @@ coverage before synchronizing the sitemap and user documentation.
   MCP-allowed, operator-only, response-model, and primary-field attributes;
   operator-token visibility is enforced for tool listing and calls. API
   operations now carry concrete request/response schemas and descriptions, with
-  contract-completeness coverage. Dynamic preference cookies now import and
-  round-trip correctly, but the OpenAPI schema does not yet describe them.
+  contract-completeness coverage. Dynamic preference cookie keys now have
+  request and response schemas in OpenAPI, with shared route-contract tests.
   Contact inputs vary by report type and review step, and OpenAPI metadata
   still lives outside the required shared route value; route
   MCP calls through the same API authorization, rate-limit, and audit path with
@@ -413,7 +421,9 @@ coverage before synchronizing the sitemap and user documentation.
   the repository as an unverified working artifact; it is not distributable.
   Old pre-gate GNU/util-linux generated files remain in the corpus for safe
   curation; rows carrying `NOASSERTION` must not enter the new database. A
-  successful database integrity check is not evidence of source coverage.
+  `scripts/loader --verify-only` now rejects rows without complete provenance,
+  preserved source, or bundled license text; passing that check is not evidence
+  of full source-family coverage or freshness.
 
   Current source decisions and blockers:
   * GNU coreutils 9.12 is pinned to the latest signed stable release; the
@@ -592,9 +602,18 @@ coverage before synchronizing the sitemap and user documentation.
   reports an active service, logs a warning when the archive application version
   differs, and prints a detected service start command after success (or reports
   that no supported manager was detected). Admin documentation covers this
-  stopped-service behavior. Remaining: handle remote-database secret
-  export and restore, remote key-material mismatch rules, assign restored ownership to
-  the service identity, and complete restore
+  stopped-service behavior. Restore authorization now follows the first-run,
+  root, and service-account contract: only the service account can use an
+  operator token, a random user cannot authorize restore with a valid token,
+  and the token is checked once before typed confirmation. Restore rejects
+  non-regular tar entries, duplicate
+  manifests, unsupported archive roots, and invalid deletion paths before
+  extracting any files. It now validates `app_secrets.json` structure and
+  timestamps during archive preflight; a regression confirms malformed secret
+  data cannot modify live configuration. Root restores now reapply runtime
+  service-account ownership and required permissions after restoring files and
+  reconciling the operator token. Remaining: handle remote-database secret
+  export and restore, remote key-material mismatch rules, and complete restore
   compatibility/authorization and extraction acceptance behavior. The CLI now
   implements `--maintenance backup test [file]`: no file checks the newest
   full plus existing daily/hourly incrementals and each incremental's full
@@ -724,6 +743,9 @@ coverage before synchronizing the sitemap and user documentation.
   responses now set safe attachment filenames, while print-friendly HTML stays
   inline; ordinary `/man/...` routes are separate from the downloadable `.html`
   export. The focused browser check covers navigation and disposition behavior.
+  Server-rendered copy and bookmark controls now start hidden and become visible
+  only after the script attaches their handlers; shared page-shell tests enforce
+  that no-JavaScript behavior.
   Terminal text conversion now splits overlong words in tables and clamps cell
   padding, preventing a panic on long catalog titles; the `/browse` smoke test
   passes with the full test gate.

@@ -56,13 +56,9 @@ casman-cli stats
 | `--config PATH` | Select a config file or profile |
 | `--debug` | Enable debug logging |
 | `--lang CODE` | Select a supported output language or `auto` |
-| `--format FORMAT` | `table`, `json`, `yaml`, `plain`, or `csv` output |
+| `--output FORMAT` | `table`, `json`, or `plain` output |
 | `--limit NUMBER` | Maximum search results (default: `20`) |
 | `--color auto\|yes\|no` | Color table headings; automatic mode respects `NO_COLOR`, `TERM=dumb`, and terminal detection |
-| `--quiet[=BOOL]` | Suppress nonessential man headers and search summaries/snippets |
-| `--verbose[=BOOL]` | Print the request server URL to stderr |
-| `--pager` | Always use a pager |
-| `--no-pager` | Never use a pager |
 | `-h, --help` | Show help |
 | `-v, --version` | Show version |
 
@@ -79,7 +75,7 @@ casman-cli stats
 | `CASMAN_LANG` | Output language or `auto` |
 | `CASMAN_TOKEN` | Default API token |
 | `CASMAN_TOKEN_FILE` | Read the API token from a file |
-| `CASMAN_OUTPUT_FORMAT` | Output format (`table`, `json`, `yaml`, `plain`, `csv`) |
+| `CASMAN_OUTPUT_FORMAT` | Output format (`table`, `json`, `plain`) |
 | `CASMAN_LIMIT` | Default maximum search results (positive integer; default `20`) |
 | `CASMAN_OUTPUT_COLOR` | Color preference (`auto`, `yes`, `no`) |
 | `CASMAN_OUTPUT_QUIET` | Suppress nonessential output (truthy/falsey values) |
@@ -180,11 +176,15 @@ environment and config values. `CASMAN_TOKEN` takes precedence over
 The `output` section supports `format` (default `table`), `color` (default
 `auto`), `pager` (default `auto`), `quiet` (default `false`), and `verbose`
 (default `false`). Paging is enabled in automatic mode only for an interactive
-terminal and when `TERM` is not `dumb`. Format, pager, quiet, and verbose use
-flag > environment > config precedence. Color uses flag > `CASMAN_OUTPUT_COLOR`
+terminal and when `TERM` is not `dumb`. Output format uses flag > environment
+> config precedence. Pager, quiet, and verbose use environment > config
+precedence. Color uses flag > `CASMAN_OUTPUT_COLOR`
 > config > terminal auto-detection; any nonempty `NO_COLOR` or `TERM=dumb`
-disables automatic color, while an explicit `yes` forces it. Color is applied to table headings;
-JSON, YAML, CSV, and plain output remain free of ANSI escapes.
+disables automatic color, while an explicit `yes` forces it. Color is applied
+to table headings; JSON and plain output remain free of ANSI escapes.
+`--output` is the only output-format flag. Quiet and verbose are configured
+through `output.quiet` and `output.verbose`, or their matching environment
+variables.
 `defaults.output` is also accepted as a fallback for the documented flag-default
 setting when `output.format` is unset.
 
