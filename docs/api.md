@@ -351,9 +351,8 @@ token, available report types, and public security and abuse contact links. Its
 is stored as a hash in the application database for ten minutes and consumed
 once. Third-party providers include a simple `fallback` challenge for clients
 that cannot complete a widget; submit either `captcha_response` (or the
-provider's native response field) or the fallback's `captcha_id` and `captcha`
-answer. Supply a `type` query value to get
-the fields for an abuse, DMCA, or privacy form. Submit the fields with
+provider's native response field) or the fallback's `captcha_id` and `captcha_answer`.
+Supply a `type` query value to get the fields for an abuse, DMCA, or privacy form. Submit the fields with
 `step=submit` to receive a review token; repeat the fields with
 `step=confirm`, that token, and `confirmed=true` to deliver the report.
 Security submissions require a valid `security_id` from the instance's
