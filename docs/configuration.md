@@ -316,6 +316,32 @@ Each `events` value controls delivery of that event's email. Operator
 notifications use `server.contact.admin.email`; an empty address or unavailable
 SMTP relay means no notification email is sent.
 
+Database and disk checks have their own settings and are enabled by default.
+The database task probes the write and read handles every minute and sends a
+notice after three consecutive failures, then at most once every 24 hours
+until recovery. The disk task checks the filesystems holding the data, log,
+and backup directories every five minutes; it sends one notice per volume at
+85% use and repeats at most every 24 hours. Disk recovery is recorded when use
+falls five percentage points below the configured threshold. These checks can
+be adjusted in the same area file:
+
+```yaml
+server:
+  notifications:
+    database_error:
+      enabled: true
+      failures: 3
+      repeat: 24h
+    disk_low:
+      enabled: true
+      threshold_percent: 85
+      repeat: 24h
+```
+
+Their cadence is configured under `server.scheduler.tasks.database_check` and
+`server.scheduler.tasks.disk_check` in `yaml.d/maintenance.yml`; defaults are
+`@every 1m` and `@every 5m`, respectively.
+
 Email templates are embedded and can be overridden with files in
 `{config_dir}/template/email/`. Name each override `{template}.txt`; for
 example, `backup_failed.txt`. Valid overrides are loaded when each message is
@@ -329,22 +355,41 @@ Built-in template names are `security_alert`, `security_report_ack`,
 `disk_low`, `database_error`, `update_available`, `update_installed`,
 `update_failed`, `update_staged`, `maintenance_recovered`, and `test`.
 
+Embedded defaults are translated into `server.i18n.default_language` before
+rendering, with English used when a translation is unavailable. A valid
+operator-authored override is sent verbatim and is not translated.
+Server notification defaults include the application name, resolved FQDN, and
+application URL where applicable. Security alerts include the event, source IP,
+and details; SSL renewal failures include days until expiry and the next
+scheduled retry.
+
 An empty SMTP host enables upstream autodetection. Email stays disabled when
 no relay is available or the runtime FQDN cannot be resolved. A configured
 relay is checked at startup and retried after notification settings reload.
 
-The maintenance area controls CLI release publication and the minimum client
-version accepted by the server:
+The maintenance area controls the server release channel, scheduled update
+policy, CLI release publication, and the minimum client version accepted by
+the server:
 
 ```yaml
 server:
   update:
+    branch: stable
+    auto_install: false
+    defer_days: 0
     cli_min_version: ""
 cli:
   binary_download:
     dir: "{data_dir}/cli"
     require_auth: false
 ```
+
+`branch` accepts `stable`, `beta`, or `devel` (`daily`, `rolling`, `dev`, and
+`development` are normalized to `devel`). Scheduled checks only install when
+`auto_install` is true; `defer_days` delays stable and beta releases from
+scheduled checks and ranges from 0 to 365. Manual update checks and installs
+ignore the defer window. A normal user account receives an update notice
+without automatic replacement.
 
 With debug enabled, request logs include sanitized request metadata. Request
 and response bodies are omitted unless `server.debug.log_bodies` is true; then

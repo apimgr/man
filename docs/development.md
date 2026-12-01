@@ -28,9 +28,10 @@ the SQLite database with `VACUUM`, and then verifies its integrity. This
 normalizes timestamps and removes unused database pages. Two consecutive
 builds of the current tracked snapshot produced byte-identical databases. The
 command does not download or refresh upstream content. The active database
-contains 6,847 provenance- and license-verified rows: 1,495 from Linux
-man-pages 6.20, 73 from systemd 262.2, 3,138 from FreeBSD 15.1, 661 from
-OpenBSD 8.0, 1,478 from NetBSD 11.1, and two from DragonFly BSD 6.4.2. It
+contains 6,955 provenance- and license-verified rows: 1,495 from Linux
+man-pages 6.20, 108 from GNU coreutils 9.12, 73 from systemd 262.2, 3,138
+from FreeBSD 15.1, 661 from OpenBSD 8.0, 1,478 from NetBSD 11.1, and two from
+DragonFly BSD 6.4.2. It
 is a partial catalog;
 some IDEA.md source families remain unlocked, unimported, or under license
 review. `scripts/loader --verify-only` checks SQLite integrity, every page's

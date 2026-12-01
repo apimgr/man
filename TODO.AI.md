@@ -46,8 +46,9 @@ coverage before synchronizing the sitemap and user documentation.
   metadata. Every required security event in AI.md's event table is now
   exercised by a test. Production server startup routes through the CLI's
   prepared startup plan; direct app and server root-start guards have tests.
-  Remaining: run the complete prescribed validation gate after the final
-  alignment changes.
+  The complete prescribed Docker `make test` gate now passes at 63.3%
+  coverage, including staticcheck, govulncheck, shell checks, and binary/API/
+  Tor/I2P validation. Rerun it after the remaining alignment changes.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
   and pass focused Docker tests. AI.md's conflicting user-mode statements are
   recorded in the API-template issue log; the detailed PART 11 system-mode-only
@@ -163,10 +164,13 @@ coverage before synchronizing the sitemap and user documentation.
   implemented and documented. Loopback HTTP is allowed for autodiscovery in
   local development, while binary downloads remain HTTPS-only; both behaviors
   have regression coverage and the CLI guide documents the distinction.
-  Remaining: complete the endpoint/install
-  acceptance tests, audit and cover updater rollback and permission failures,
-  finish remaining CLI config settings and precedence, and full CLI/TUI/GUI
-  acceptance.
+  Remaining: complete the endpoint/install acceptance tests, audit install
+  permission failures, finish remaining CLI config settings and precedence, and
+  complete CLI/TUI/GUI acceptance. The separate server-side PART 22 updater is
+  still absent: implement persisted `update_check` results, release staging,
+  privileged restart-time verification/replacement, protected rollback
+  snapshots and `--update rollback`, event notifications, and failure recovery
+  before claiming server update support.
 - [ ] Complete validation and parity review of the required five-provider CI/CD
   set. GitHub, GitLab, Gitea, Forgejo, and Jenkins configurations now exist;
   a local parity review found and fixed two gaps: GitLab coverage tests now run
@@ -263,11 +267,26 @@ coverage before synchronizing the sitemap and user documentation.
   the full inventory, reports every invalid override, and exits `65`; the real
   test-send command checks SMTP, supports `--to`, uses the configured Reply-To
   fallback, and audits successful delivery. CLI and admin docs describe both
-  modes.
-  Remaining work is to define and detect the persisted maintenance-recovery
-  transition, connect update, security, database, and disk-space notification
-  producers, and verify SMTP negotiation and
-  delivery against the complete AI.md acceptance matrix.
+  modes. All 19 embedded email defaults now use server-resolved translation
+  keys in all six interface languages; the dispatcher, test-send path, and
+  preview localize embedded defaults while valid operator-authored overrides
+  remain verbatim. Cross-locale template rendering and override-preservation
+  regressions pass. Notification defaults now include resolved app/FQDN/URL
+  identity; security alerts carry event, source IP, and detail fields, and SSL
+  renewal failures carry certificate expiry and the next daily retry; scheduler
+  failures include their next scheduled run. Researcher
+  status URLs remain the final link in acknowledgements. Configuration docs
+  describe these defaults; provider delivery and producer coverage remains open.
+  Database and disk-space notification producers now run as configurable
+  scheduler checks: read/write database probes use separate two-second
+  deadlines, threshold and repeat notices are deduplicated, recovery resets
+  state, and disk volumes are deduplicated with the required recovery margin.
+  Defaults, validation, hot reload, localized embedded messages, and focused
+  monitor/config/server tests are in place; the configuration guide describes
+  the thresholds and schedules. Remaining: define and detect the persisted
+  maintenance-recovery transition, connect update and security notification
+  producers, and verify SMTP negotiation and delivery against the complete
+  AI.md acceptance matrix.
   Relevant files:
   `src/server/handler/contact*.go`, `src/server/securityreport/`,
   `src/config/`, `src/smtp/`.
@@ -370,9 +389,11 @@ coverage before synchronizing the sitemap and user documentation.
   tool visibility, and shared HTML/API output. Transport tests now also cover
   protocol and method header mismatches, body/header protocol mismatch,
   tool-name mismatch, unknown methods, JSON media type for browser `Accept`,
-  and ignored legacy session IDs. Remaining: complete the MCP acceptance matrix
-  and verify audit metadata on every dispatched operation. Do not mark this
-  complete until then.
+  and ignored legacy session IDs. A real-router acceptance regression now
+  covers all three aliases: missing-token rejection, authenticated `tools/list`,
+  JSON responses, and ignored legacy session IDs. Remaining: complete the MCP
+  acceptance matrix and verify audit metadata on every dispatched operation.
+  Do not mark this complete until then.
   Relevant files: `src/server/`, `src/config/`, `src/swagger/`, `src/graphql/`,
   `src/server/template/`, `src/client/`.
 - [ ] Implement the PART 11 audit-log contract. The current SQLite `audit_log`
@@ -852,6 +873,15 @@ coverage before synchronizing the sitemap and user documentation.
   languages and distinguish interface catalogues from stored man-page
   translations. README, configuration, CLI, and translator documentation now
   list the same six supported interface languages.
+  Embedded email defaults now have subject/body keys in all six locale files;
+  notification dispatch, CLI test sends, and previews resolve them before
+  rendering, while valid operator overrides stay verbatim. Cross-locale key
+  presence and rendering regressions cover all 19 defaults. Notification
+  defaults include the app name, resolved FQDN and URL; security alerts include
+  event/IP/details, SSL notices identify the certificate domain separately
+  from the server host and include expiry/renewal dates, and scheduler errors
+  include the next run. Remaining i18n and accessibility acceptance work is
+  still open below.
   Locale files now define reference-time layouts, localized day periods, and
   digit sets in all six languages. Shared formatters use `golang.org/x/text`
   for numbers, percentages, and currencies; request timestamps use `TZ` with
