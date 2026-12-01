@@ -54,6 +54,7 @@ casman-cli stats
 | `--token TOKEN` | API token |
 | `--token-file FILE` | Read an API token from a file for this invocation |
 | `--config PATH` | Select a config file or profile |
+| `--update COMMAND` | Check for CLI updates (`check`) or install one (`yes`) |
 | `--debug` | Enable debug logging |
 | `--lang CODE` | Select a supported output language or `auto` |
 | `--output FORMAT` | `table`, `json`, or `plain` output |
@@ -126,8 +127,10 @@ When absent, the CLI writes a complete config with the documented defaults.
 The `display.mode` setting accepts `auto`, `gui`, or `tui`. Automatic mode
 prefers the optional native GUI on a supported local display, then the TUI on
 an interactive terminal. The standard static CLI build does not contain GUI
-code and uses the TUI when a terminal is available. A forced mode reports an
-error when its required display or terminal is unavailable. Build the optional
+code and uses the TUI when a terminal is available. With `tui.enabled: true`,
+a forced mode reports an error when its required display or terminal is
+unavailable. Setting it to `false` forces command mode even when
+`display.mode` is `gui` or `tui`. Build the optional
 desktop client separately with `-tags gui`; its runtime graphics loader makes
 it platform specific and it is not the static CLI artifact.
 The standard Makefile targets build the server and static client; optional GUI
@@ -137,10 +140,20 @@ left under the caller's control. The CLI preserves other YAML sections when it
 updates a server or token value.
 
 Server selection is `--server`, `CASMAN_SERVER_PRIMARY`, `server.primary` in
-the config file, then the compiled official site when one is configured. If no
-server is available, the CLI prints setup instructions. Token selection is
+the config file. Public-site metadata is never used as a server address. If no
+server is available, an interactive display or full terminal opens setup, and
+a dumb or narrow terminal uses sequential prompts with hidden token input.
+Non-interactive use prints setup instructions. Token selection is
 `--token`, `--token-file`, `CASMAN_TOKEN`, `CASMAN_TOKEN_FILE`,
 `auth.token_file`, then `auth.token`.
+An explicit `--token` remains local to the current run unless the selected
+server confirms it with `GET /api/v1/server/auth/check` and the configured
+token is empty or the server confirms that token is invalid with `401`.
+Timeouts and other indeterminate responses never replace a stored token.
+An invalid `--server` value is ignored with a warning, and normal environment
+and config resolution continues. A valid flag overrides the
+resolved server for that invocation; it is saved only when the configured
+server is empty or invalid.
 
 `--config` accepts an absolute path or a profile name relative to the default
 config directory. `~` and `~/...` expand under the current user's home. A
@@ -192,8 +205,6 @@ to table headings; JSON and plain output remain free of ANSI escapes.
 `--output` is the only output-format flag. Quiet and verbose are configured
 through `output.quiet` and `output.verbose`, or their matching environment
 variables.
-`defaults.output` is also accepted as a fallback for the documented flag-default
-setting when `output.format` is unset.
 
 Search results use `defaults.limit` (default `20`). `--limit NUMBER` overrides
 it for the command, and `CASMAN_LIMIT` overrides the config value. The CLI
@@ -203,7 +214,10 @@ The `tui` section supports `enabled` (default `true`), `theme` (`dark`,
 `light`, or `system`), `mouse` (default `true`), and `unicode` (default
 `true`). The matching environment variables are `CASMAN_TUI_ENABLED`,
 `CASMAN_TUI_THEME`, `CASMAN_TUI_MOUSE`, and `CASMAN_TUI_UNICODE`. Setting
-`tui.enabled: false` disables automatic TUI launch.
+`tui.enabled: false` disables both GUI and TUI modes and keeps the client in
+command mode, even when `display.mode: gui` or `display.mode: tui` is configured.
+If first-run setup is needed on an interactive terminal, the client uses
+line-oriented prompts instead of the full-screen TUI wizard.
 
 The `cache` section supports `enabled` (default `true`), `ttl` (default
 `5m`), and `max_size` (default `100MB`). Successful GET responses are cached
@@ -217,8 +231,9 @@ The `logging` section supports `level` (default `warn`), `file` (default
 `weekly,50MB`), and `keep` (default `none`). Rotation happens when either the
 schedule or size limit is reached. The default removes the rotated log
 immediately; configure a file count, age such as `4w`, or `forever` to retain
-archives. Relative log paths resolve beside the selected config file. Logs are
-plain text, directories use mode `0700`, and files use mode `0600`.
+archives. Relative log paths resolve beside the selected config file. `~` and
+home-relative paths expand using the platform's path separators. Logs are plain
+text, directories use mode `0700`, and files use mode `0600`.
 
 `--debug`, `CASMAN_DEBUG`, and the top-level `debug` setting enable debug
 logging. `--lang` takes precedence over `CASMAN_LANG`, which takes precedence
@@ -235,7 +250,10 @@ the static build opens the TUI in an interactive terminal. If no server is
 configured, the selected interface first opens its setup form. Enter a server
 URL and optionally an owner token; the CLI checks server reachability and
 validates the token before saving initial values. A failed check leaves the
-config unchanged.
+config unchanged. The TUI and narrow-terminal setup prompt whether to save to
+the selected config (default yes) and whether to also set the server as the
+default config (default no). The GUI saves the validated connection to its
+selected config.
 
 In a non-interactive shell, configure a server explicitly with `--server` or
 `CASMAN_SERVER_PRIMARY`. If the CLI starts without a command and no server is

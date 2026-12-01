@@ -61,6 +61,18 @@ backup, GeoIP, and Tor settings. Use the documented CLI flags and maintenance
 commands for operations; there is no browser-based administration or
 configuration restore page.
 
+When a SQLite schema migration fails, the server keeps read operations and
+health checks available while retrying the migration. Write requests receive
+`503 Service Unavailable`; the health response reports maintenance status.
+Retries use `server.maintenance.self_healing.retry_interval` (default `30s`)
+and stop at `max_attempts` when it is positive (`0` means unlimited). When the
+cap is reached, health reports exhausted retries and the audit log records
+`server.self_healing_exhausted`; resolve the cause and restart the server.
+Maintenance transition events are recorded when a request observes a state
+change.
+See [API maintenance responses](api.md#maintenance-responses) for response
+headers and protocol-specific error bodies.
+
 ### Server self-updates
 
 Check for an update without installing it, install the newest release on the
@@ -81,7 +93,14 @@ automatic install; its supervisor restarts the process to apply it. Windows
 services only notify and require a manual update from an elevated prompt.
 Manual updates never escalate privileges and require an owned, writable user
 installation or an elevated administrator prompt. The verified prior binary
-remains in the protected rollback slot until a later update replaces it.
+remains in the protected rollback slot until a later update replaces it. For a
+system install, the snapshot and metadata sit beside the executable as
+`{binary}.previous` and `{binary}.previous.json`, with owner-only permissions;
+they are not stored under the service data directory. A user-owned install
+stores its snapshot under `{config_dir}/update/rollback/` with a private
+directory and file. On Windows, user rollback storage is restricted by ACL to
+the owning account, SYSTEM, and Administrators. `--update rollback` verifies
+the saved metadata and digest before replacing the installed binary.
 
 `--status` shows the last successful update check from local persisted state.
 It reports `unknown` when the result is older than 48 hours or belongs to a

@@ -193,7 +193,9 @@ reference.
 Owner-token lifecycle events record their request source (`web`, `api`, or
 `mcp`), actor identity when available, and client IP. Initial owner-token
 issuance records an anonymous actor. Audit entries never contain the raw
-token value.
+token value. System-generated events omit the actor IP and ID; local CLI
+events identify the operator and `cli` source without inventing a network
+address.
 
 ## Data and privacy
 

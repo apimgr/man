@@ -25,6 +25,8 @@ resource_label_plural: man pages
 
 casman is a read-only public catalog of Unix and operating-system manual pages. It provides browser browsing and search, man-page format views, cross-platform comparisons, local bookmarks and history, exact stored translations, export, and public read APIs. The catalog is embedded and available without a runtime connection to a page source. The product does not provide user accounts, page editing, arbitrary uploads, or an administration dashboard.
 
+The `/server/preferences/bookmarks` page is titled “Bookmarks”; it explains the browser-local bookmark list and its import and export data.
+
 ### Roles & permissions
 
 - Visitors can read public catalog pages, search and browse, compare pages, export content, and manage their own browser-only preferences, bookmarks, and history.
@@ -34,7 +36,7 @@ casman is a read-only public catalog of Unix and operating-system manual pages. 
 
 ### Data model & sensitivity
 
-A catalog page is identified by its name, section, platform, and language. It may include distro and source-version metadata, title, synopsis, description, raw source, rendered HTML/text/Markdown, cross-references, and update time. Catalog pages and their metadata are public. Page-view data is operational input for aggregate popularity and statistics. Bookmarks, history, theme, language, and consent choices belong to the visitor's browser and are not account records. Operator configuration, credentials, logs, and backups are private deployment data.
+A catalog page is identified by its name, section, platform, and language. This durable public entity is the registered `manpage` content resource for GeoIP restrictions; its canonical ID is `manpage:` followed by the unpadded base64url encoding of those four identity fields joined by NUL bytes. It may include distro and source-version metadata, title, synopsis, description, raw source, rendered HTML/text/Markdown, cross-references, and update time. Catalog pages and their metadata are public. Page-view data is operational input for aggregate popularity and statistics. Bookmarks, history, theme, language, and consent choices belong to the visitor's browser and are not account records. Operator configuration, credentials, logs, and backups are private deployment data.
 
 ### Trust boundaries & external services
 
@@ -961,7 +963,7 @@ Optimized CSS for printing man pages.
   }
 
   /* Code blocks */
-  pre, code, .synopsis {
+  pre, code, .manpage-synopsis {
     font-family: "Courier New", monospace;
     font-size: 10pt;
     page-break-inside: avoid;
@@ -1242,3 +1244,30 @@ the print-friendly `.shtml` response stays inline.
 - Page editing through web UI
 - Custom page uploads
 - Real-time page fetching from external sources
+
+### UI components
+
+| Component | Block and elements | Variants | States |
+|-----------|--------------------|----------|--------|
+| Search results | `.search-results`, `.search-result`, `.search-result-title`, `.search-result-platform`, `.search-result-description`, `.search-result-snippet`, `.results-count` | none | none |
+| Search autocomplete | `.autocomplete-dropdown`, `.autocomplete-section`, `.autocomplete-item`, `.autocomplete-platform`, `.autocomplete-search-all` | none | `[hidden]`, `:hover`, `:focus-visible` |
+| Manual page | `.manpage`, `.manpage-header`, `.manpage-subtitle`, `.manpage-meta`, `.manpage-platform`, `.manpage-version`, `.manpage-other-platforms`, `.manpage-attribution`, `.manpage-synopsis`, `.manpage-content`, `.manpage-see-also`, `.manpage-see-also-link`, `.tldr-card`, `.tldr-summary`, `.tldr-one-liner`, `.tldr-examples`, `.tldr-options` | none | `[open]` |
+| Whatis and apropos | `.lookup-intro`, `.lookup-form`, `.lookup-results`, `.lookup-result`, `.lookup-result-link`, `.lookup-result-platform` | none | none |
+| Comparison | `.compare-grid`, `.compare-card`, `.compare-card-header`, `.compare-card-title`, `.compare-synopsis`, `.compare-options`, `.compare-option`, `.compare-legend`, `.legend-dot`, `.legend-common`, `.legend-specific`, `.legend-missing` | none | `[data-compare-state]` |
+| Dialog lifecycle preview | `.modal-preview` | none | `[data-gallery-state="closing"]` |
+| TLDR summary | `.tldr-card`, `.tldr-one-liner`, `.tldr-examples`, `.tldr-options` | none | `[open]` |
+| Browser bookmarks | `.bookmark-btn`, `.bookmark-tags` | none | `[aria-pressed]` |
+| Table of contents | `.toc-sidebar`, `.toc-list`, `.toc-item`, `.toc-link`, `.toc-toggle` | none | `[aria-expanded]`, `[aria-current]` |
+| Code and clipboard controls | `.code-block`, `.code-content`, `.copy-btn`, `.clipboard-fallback`, `.copy-link` | none | `:hover`, `:focus-visible`, `:disabled` |
+| Update notice | `.update-banner`, `.update-banner-message` | none | `[hidden]` |
+| Stale translation notice | `.i18n-stale-banner` | none | none |
+| Preference notice | `.preference-notice` | none | none |
+| What-is tooltip | `.whatis-tooltip` | none | `[hidden]`, `[popover]` |
+| Selectable values | `.selectable-value` | none | `[aria-selected]` |
+| Cookie management control | `.cookie-manage` | none | `:hover`, `:focus-visible` |
+| Header brand mark | `.site-brand-mark` | none | none |
+| Icon theme control | `.theme-icon` | none | none |
+| Status icon | `.status-icon` | none | none |
+| Search filters | `.search-filters` | none | none |
+| Lookup form | `.lookup-form` | none | none |
+| Cluster node list | `.node-list`, `.node-item` | none | none |

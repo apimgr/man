@@ -50,6 +50,17 @@ the canonical API error. Browser Reporting API rate limits return an empty
 `429` response. Text-negotiated API errors use the `ERROR: CODE: message`
 format.
 
+### Maintenance responses
+
+When a database schema migration is degraded, write requests receive `503`
+with `error: "MAINTENANCE"`, a `details.reason` of
+`database_schema_migration`, and `details.self_healing: true`. Responses include
+`Retry-After: 30`, `X-Maintenance-Mode: true`, and
+`X-Maintenance-Reason: database_schema_migration`. Reads and health checks
+remain available during migration retries. GraphQL reports the maintenance
+code in `errors[].extensions`; MCP returns a JSON-RPC error with the same
+details in its `data` field.
+
 ### Man Page Endpoints
 
 | Endpoint | Method | Description |
@@ -76,6 +87,7 @@ format.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/autodiscover` | GET | Unversioned discovery document with verified CLI release hashes and opt-in overlay addresses |
+| `/api/v1/homepage` | GET | Localized homepage title, description, and validated sections rendered at `/`; uses the same resolved language as the HTML page |
 | `/api/v1/server/healthz` | GET | Canonical versioned health API |
 | `/api/healthz` | GET | Unversioned health API alias |
 | `/api/v1/server/auth/check` | GET | Validate a Bearer token and return its kind; requires `Authorization: Bearer` |
@@ -111,6 +123,8 @@ format.
 | `/api/v1/server/security` | GET | Dynamic RFC 9116 contacts, expiry, PGP availability, policy, thanks, and report URLs |
 | `/api/v1/server/security/policy` | GET | Public security disclosure policy |
 | `/api/v1/server/security/thanks` | GET | Public researcher acknowledgments |
+
+The homepage endpoint returns `{"ok":true,"data":{"title":"...","description":"...","sections":[]}}` when IDEA.md does not define structured homepage sections. The root page renders this same localized title, description, and section model alongside the live catalog search, popular pages, and browse data.
 | `/api/v1/server/preferences` | GET, POST | Read or update guest theme, language, and validated `casman_pref_{key}` cookies |
 | `/api/v1/server/preferences/bookmarks` | GET | Describe browser-local bookmark storage and native multipart import; browser export is generated locally after an explicit action |
 | `/api/v1/server/preferences/sync` | GET | Export guest preferences as a URL and short code |
@@ -123,13 +137,14 @@ format.
 | `/api/v1/server/preferences/tokens/{id}` | PATCH, DELETE | Update or revoke a linked token; requires the primary bearer token |
 | `/api/v1/server/preferences/tokens/{id}/reveal` | POST | Reveal a linked token; requires the primary bearer token |
 | `/api/v1/server/preferences/tokens/{id}/rotate` | POST | Rotate a linked token; requires the primary bearer token |
-| `/api/v1` | GET | API service information and endpoint links; `/api/v1/` redirects here |
+| `/api/v1` | GET | Discovery-only API root; returns the same discovery envelope as `/api/autodiscover`; `/api/v1/` redirects here |
 
-`GET /api/autodiscover` returns the standard `{"ok":true,"data":{...}}`
-envelope. The data includes the server name and version, `api.current_version`,
-the request origin followed by configured public origins, and `cli_versions`
-entries containing a release version and a recomputed SHA-256 checksum. Empty
-or invalid CLI release directories produce an empty `cli_versions` object.
+`GET /api/autodiscover` and `GET /api/v1` return the same standard
+`{"ok":true,"data":{...}}` discovery envelope. The data includes the server
+name and version, `api.current_version`, the request origin followed by
+configured public origins, and `cli_versions` entries containing a release
+version and a recomputed SHA-256 checksum. Empty or invalid CLI release
+directories produce an empty `cli_versions` object.
 `cli_min_version` is omitted when unset. The `onion` and `i2p` fields are
 omitted unless the service is running and its matching `server.*.expose` option
 is true. Overlay requests receive an empty `urls` list.
@@ -219,6 +234,7 @@ The schema is read-only and exposes these query fields:
 |-------|-----------|--------|
 | `version` | — | Server version string |
 | `apiInfo` | — | API service information and route links |
+| `homepage` | — | Localized homepage response with title, description, and sections |
 | `health` | — | Public health response |
 | `serverAbout` | — | Public service information |
 | `serverPrivacy` | — | Public privacy and data-use information |
@@ -316,11 +332,10 @@ Bulk exports are available at
 `/rss.xml` is RSS 2.0, and `/feed.json` is JSON Feed; per-platform and
 per-section Atom feeds are also available.
 
-The health JSON always reports `features.geoip` as the string `active`;
-database availability is reported only by enabled checks: `geoip_asn`, `geoip_country`,
-`geoip_city_ipv4`, and `geoip_city_ipv6`. Each check is `ok` or `degraded`; a
-missing or stale database degrades overall health while GeoIP remains fail-open.
-When GeoIP is disabled, its checks are omitted.
+The health JSON always reports `features.geoip` as the string `active` and
+reports `geoip_asn`, `geoip_country`, `geoip_city_ipv4`, and `geoip_city_ipv6`
+checks. Each check is `ok` or `degraded`; a missing or stale database degrades
+overall health while GeoIP remains fail-open. GeoIP has no disabled state.
 When Redis or Valkey is unavailable and persistent rate-limit counters are
 serving requests, `checks.cache` remains `ok` and `features.cache.fallback` is
 `true`; without that fallback, cache failure degrades health.

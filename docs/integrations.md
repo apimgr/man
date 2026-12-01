@@ -66,8 +66,8 @@ casman manages a dedicated `i2pd` process if available, otherwise it can use a
 reachable SAM bridge. The destination key persists under `{data_dir}/i2p/site/`.
 The `.b32.i2p` address is shown in health and help when the service is running;
 autodiscovery advertises it only when `server.i2p.expose` is enabled. I2P
-addresses do not use HTTPS or HSTS. GeoIP support is enabled by default and
-downloads the ASN, country, and IPv4/IPv6 city databases from ip-location-db.
+addresses do not use HTTPS or HSTS. GeoIP is always active and downloads the
+ASN, country, and IPv4/IPv6 city databases from ip-location-db.
 Missing or stale data degrades GeoIP lookups without blocking normal requests.
 GeoIP is a risk signal and is never the sole basis for access decisions. See
 [Configuration](configuration.md).

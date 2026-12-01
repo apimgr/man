@@ -61,11 +61,18 @@ bash scripts/download_project_manpages.sh openbsd_man
 bash scripts/download_project_manpages.sh netbsd_man
 ```
 
-The `linux_manpages`, `gnu_coreutils`, `util_linux`, `systemd`, and
-`dragonfly_bsd` family names can also be passed as the second argument to
-`scripts/download_all_manpages.sh`; use the project importer directly for
-`freebsd_src`, `openbsd_man`, and `netbsd_man`. The importer writes native roff sources
-(and generated roff for systemd XML), per-page metadata sidecars, and upstream
+The `linux_manpages`, `gnu_coreutils`, `util_linux`, `systemd`, `dragonfly_bsd`,
+`freebsd_src`, `openbsd_man`, and `netbsd_man` family names can be passed to
+`scripts/download_project_manpages.sh`. `scripts/download_all_manpages.sh`
+accepts an optional output directory and family name; the BSD family aliases
+are `freebsd`, `openbsd`, and `netbsd`. The platform-specific BSD downloaders
+are compatibility entry points to that license-aware importer; they do not
+scrape installed or binary package manuals. Debian, Ubuntu, Alpine, and Apple
+families fail closed until pinned, page-level licensing importers are complete.
+Sources without a pinned, page-level licensing path are rejected with an
+actionable error instead of being imported without provenance. The importer
+writes native roff sources (and generated roff for systemd XML), per-page
+metadata sidecars, and upstream
 notices under `src/data/man/`; it does not update the database. The generated
 `systemd.index.7` page has no original XML source, so the importer intentionally
 skips it and reports it separately from unresolved source mappings. Each

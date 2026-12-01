@@ -10,8 +10,55 @@ Configuration merges built-in defaults, `server.yml`, byte-wise sorted
 `yaml.d/*.yml` and `yaml.d/*.yaml` drop-ins, then `secrets.yml`. Maps merge
 recursively; a later scalar or list replaces the earlier value. Null,
 duplicate, or wrongly typed keys reset to defaults with a file and line
-warning. An unparseable file is ignored. Config files use mode `0600` and
-`yaml.d/` uses mode `0700`.
+warning. An unparseable file keeps its last known good contents during reload;
+when no good copy exists, it is ignored and the error is logged. Files are
+loaded in byte-wise filename order, with later values winning. The startup log
+lists loaded drop-ins, and debug logging identifies overridden keys without
+logging secret values. Config files use mode `0600` and `yaml.d/` uses mode
+`0700`.
+
+### File ownership and migration
+
+`server.yml` holds this node's settings: `server.port`, `server.address`,
+`server.fqdn`, `server.mode`, `server.api_version`, `server.baseurl`,
+`server.pidfile`, `server.daemonize`, `server.debug.*`, `server.database`,
+`server.cache`, `server.ssl`, and `server.trusted_proxies`. Other settings
+belong in area files under `yaml.d/`:
+
+| File | Settings |
+|------|----------|
+| `branding.yml` | `server.branding`, `server.seo`, `web.ui` |
+| `web.yml` | `web.*` except `web.ui`; CORS, CSRF, URL detection, compression, health checks, and i18n |
+| `pages.yml` | `server.pages` |
+| `contact.yml` | `server.contact` |
+| `privacy.yml` | `server.privacy`, `server.compliance`, `server.tracking` |
+| `security.yml` | `server.security`, rate limits, GeoIP, limits, tokens, and `data.*` |
+| `logs.yml` | `server.logs` |
+| `metrics.yml` | `server.metrics` |
+| `notifications.yml` | `server.notifications` |
+| `tor.yml` | `server.tor` |
+| `i2p.yml` | `server.i2p` |
+| `maintenance.yml` | Maintenance, scheduler, update, backup, restore, import, and top-level `cli` settings |
+| `app.yml` | Other project-defined settings |
+| `secrets.yml` | Credentials only |
+
+An existing `server.yaml` is renamed to `server.yml` on startup. After the
+full configuration is loaded, legacy settings still in `server.yml` are
+split into their area files and credentials are moved to `secrets.yml`.
+Migration backs up the original as `server.yml.bak`, writes area files
+atomically, and removes source values only after confirming the merged value
+is preserved. A drop-in that already defines a moved setting remains
+authoritative and is not shadowed by a generated area file. If the config
+directory is read-only, migration is skipped with a warning and the merged
+configuration remains active. The server writes only node settings back to
+`server.yml`, with its standard header; secrets and shared settings are not
+written there.
+
+The loader accepts only regular YAML files directly in `yaml.d/`; a symlink is
+followed only if its resolved target remains inside that directory. Hidden
+files, backup files, other extensions, and subdirectories are ignored. The
+watcher observes `server.yml`, `yaml.d/`, `secrets.yml`, and `assets/`; changes
+are re-merged, and malformed files retain their last good content.
 
 ### Audit log access
 
@@ -106,7 +153,8 @@ server:
   pages:
     contact:
       enabled: true
-      captcha: hcaptcha # simple, recaptcha, or hcaptcha
+      # Accepted values: simple, recaptcha, or hcaptcha.
+      captcha: hcaptcha
       captcha_site_key: "provider-site-key"
 ```
 
@@ -373,6 +421,13 @@ the server:
 
 ```yaml
 server:
+  maintenance:
+    self_healing:
+      retry_interval: 30s
+      max_attempts: 0
+    notify:
+      on_enter: true
+      on_exit: true
   update:
     branch: stable
     auto_install: false
@@ -383,6 +438,12 @@ cli:
     dir: "{data_dir}/cli"
     require_auth: false
 ```
+
+Database schema-migration recovery retries every `retry_interval` (a positive
+Go duration; default `30s`). `max_attempts: 0` retries forever. A positive cap
+stops retries after that many failed attempts; health then reports
+`exhausted: true` and an operator must resolve the cause and restart the server.
+Changes to the retry interval and cap apply when configuration reloads.
 
 `branch` accepts `stable`, `beta`, or `devel` (`daily`, `rolling`, `dev`, and
 `development` are normalized to `devel`). Scheduled checks only install when
@@ -674,12 +735,21 @@ casman --port 8080 --mode development --debug
 ## Optional features
 
 The server configuration also supports metrics, GeoIP, backup, Tor, and I2P
-settings. GeoIP is enabled by default and starts with country blocking disabled.
+settings. GeoIP is always active and starts with country blocking disabled.
 Its ASN, country, and IPv4/IPv6 city databases are downloaded from ip-location-db
 into `{data_dir}/security/geoip` and refreshed by the weekly scheduler. Missing,
 stale, or invalid data degrades GeoIP only; it does not prevent startup or block
-requests. GeoIP country rules can reject requests but never replace
-authentication or authorization. The server also attempts Tor startup when the
+requests. `server.geoip.unknown_behavior` and `server.geoip.tor_behavior` each
+default to `allow` and can be set to `deny`; these policies are independent of
+the known-country allow/deny lists. Empty `presets` and
+`content_restrictions` maps are operator-authored, with no bundled country
+lists. Content IDs use `manpage:` plus the unpadded base64url encoding of the
+page name, section, platform, and language joined with NUL bytes. Restrictions
+filter matching pages across listings, full-page responses, exports, feeds, and
+sitemaps; visible totals and section, platform, and language counts exclude
+restricted rows. They cannot grant access. GeoIP country rules can reject
+requests but never replace authentication or authorization. The
+server also attempts Tor startup when the
 `tor` executable is available on `PATH`. I2P is enabled by default in an
 application container and disabled on a host or VM; set `server.i2p.enabled`,
 `I2P_ENABLED`, or `--i2p` to change it. When enabled, casman manages an
