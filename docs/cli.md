@@ -86,8 +86,8 @@ casman-cli stats
 | `CASMAN_CACHE_MAX_SIZE` | Maximum cache size in bytes, KB, MB, or GB |
 | `CASMAN_LOGGING_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) |
 | `CASMAN_LOGGING_FILE` | Log file path |
-| `CASMAN_LOGGING_MAX_SIZE` | Maximum log file size in bytes, KB, MB, or GB |
-| `CASMAN_LOGGING_MAX_FILES` | Number of rotated log files to retain |
+| `CASMAN_LOGGING_ROTATE` | Rotation schedule (`daily`, `weekly`, `monthly`, or `yearly`) with an optional size limit, such as `weekly,50MB` |
+| `CASMAN_LOGGING_KEEP` | Rotated-log retention (`none`, a file count, an age such as `4w`, or `forever`) |
 | `CASMAN_TUI_ENABLED` | Enable or disable automatic TUI mode |
 | `CASMAN_TUI_THEME` | TUI theme (`dark`, `light`, `system`) |
 | `CASMAN_TUI_MOUSE` | Enable or disable mouse input |
@@ -143,14 +143,19 @@ server is available, the CLI prints setup instructions. Token selection is
 `auth.token_file`, then `auth.token`.
 
 `--config` accepts an absolute path or a profile name relative to the default
-config directory. A profile with no extension resolves to `.yml` unless an
-existing `.yml` or `.yaml` file is found. Use `--config prod.yaml` to select a
-specific YAML file.
+config directory. `~` and `~/...` expand under the current user's home. A
+profile with no extension resolves to `.yml` unless an existing `.yml` or
+`.yaml` file is found, in that order. A supplied extension selects that exact
+path. A missing selected file is created as `.yml` when a valid server or
+token flag is saved; other missing config files produce a read error when
+loaded.
 
 The CLI checks its configured server's autodiscovery data at each invocation.
 Interactive runs prompt when an update is available. Non-interactive runs
 install silently only when `update.auto: true`; set that option to consent to
-automatic replacement. `casman-cli --update check` checks without installing,
+automatic replacement. `CASMAN_UPDATE_AUTO` overrides that setting and accepts
+the same shared truthy/falsey values as other configuration booleans.
+`casman-cli --update check` checks without installing,
 and `casman-cli --update yes` installs without prompting. A server-enforced
 minimum version blocks other requests until the CLI is updated. Updates are
 downloaded over HTTPS, checked against the published SHA-256, and replace the
@@ -208,11 +213,12 @@ use mode `0600` and the directory uses mode `0700` on Unix. Health and token
 checks bypass the response cache.
 
 The `logging` section supports `level` (default `warn`), `file` (default
-`~/.local/log/casapps/casman/cli.log` on Unix-like systems), `max_size`
-(default `10MB`), and `max_files` (default `5`). Relative log paths resolve
-beside the selected config file. Logs are plain text, directories use mode
-`0700`, files use mode `0600`, and rotation retains the configured number of
-numbered backups.
+`~/.local/log/casapps/casman/cli.log` on Unix-like systems), `rotate` (default
+`weekly,50MB`), and `keep` (default `none`). Rotation happens when either the
+schedule or size limit is reached. The default removes the rotated log
+immediately; configure a file count, age such as `4w`, or `forever` to retain
+archives. Relative log paths resolve beside the selected config file. Logs are
+plain text, directories use mode `0700`, and files use mode `0600`.
 
 `--debug`, `CASMAN_DEBUG`, and the top-level `debug` setting enable debug
 logging. `--lang` takes precedence over `CASMAN_LANG`, which takes precedence

@@ -20,6 +20,9 @@ is absent or `*/*` receive text. Text objects use an `OK:` line followed by
 `ERROR: CODE: message`. Binary responses retain their original media type and
 bytes for normal requests, including `Accept: text/plain`; binary routes do not
 have a `.txt` representation and return `404 NOT_FOUND` for that suffix.
+An explicit `Accept` value other than `application/json` or `text/plain` keeps
+the API JSON default instead of triggering HTTP-tool detection; text browsers
+continue to receive the plain-text API representation.
 
 ### Error Responses
 
@@ -276,6 +279,34 @@ support `.txt`, `.md`, `.json`, `.raw`, `.pdf`, `.epub`, `.mobi`, `.html`, and
 KF8-compatible reader. Downloadable formats return attachment filenames;
 `.html` downloads standalone HTML and `.shtml` renders inline for printing.
 Unsupported man page suffixes return `404`.
+
+### Browser form actions
+
+These server-rendered actions use same-origin protections and the applicable
+CSRF token. The primary-token forms use the HttpOnly browser credential; API
+token routes require a Bearer header and ignore cookies.
+
+| Method | Route | Purpose |
+|--------|-------|---------|
+| POST | `/server/ccpa` | Save or revoke the CCPA opt-out choice |
+| POST | `/server/consent` | Save cookie-consent choices |
+| POST | `/server/contact` | Submit and confirm a contact or abuse report |
+| POST | `/server/preferences` | Save display preferences and reset optional cookies |
+| POST | `/server/preferences/bookmarks/import` | Import a bookmark file |
+| POST | `/server/preferences/sync` | Import preferences from a URL or short code |
+| GET | `/server/preferences/sync/import` | Open the preference import confirmation |
+| POST | `/server/preferences/token/reveal` | Reveal the primary owner token |
+| POST | `/server/preferences/token/rotate` | Rotate the primary owner token |
+| POST | `/server/preferences/token/revoke` | Revoke the primary owner token |
+| POST | `/server/preferences/token/restore` | Restore a recoverable primary token |
+| POST | `/server/preferences/token/forget` | Permanently forget a revoked token |
+| POST | `/server/preferences/token/create` | Create a primary owner token |
+| POST | `/server/preferences/tokens` | Create a linked owner token |
+| POST | `/server/preferences/tokens/{id}/reveal` | Reveal a linked token |
+| POST | `/server/preferences/tokens/{id}/rotate` | Rotate a linked token |
+| POST | `/server/preferences/tokens/{id}/update` | Update linked-token metadata |
+| POST | `/server/preferences/tokens/{id}/revoke` | Revoke a linked token |
+
 Bulk exports are available at
 `/export/section/{section}.{format}` and
 `/export/platform/{platform}.{format}`. Stored translations are rendered at

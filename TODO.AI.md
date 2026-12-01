@@ -52,7 +52,13 @@ coverage before synchronizing the sitemap and user documentation.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
   and pass focused Docker tests. AI.md's conflicting user-mode statements are
   recorded in the API-template issue log; the detailed PART 11 system-mode-only
-  rule governs until the template is clarified.
+  rule governs until the template is clarified. Darwin startup now creates or
+  reuses the canonical account even when the prior underscore account exists,
+  migrates only paths owned by that legacy UID/GID across config, data, logs,
+  and cache once, records the migration, and warns the operator to remove the
+  old account manually. The migration is covered by a filesystem test and the
+  service test package cross-compiles for Darwin, FreeBSD, and Windows; native
+  Darwin and FreeBSD runtime behavior still requires platform execution.
   Required by AI.md PART 8, PART 12,
   PART 14, PART 23, and PART 25.
 
@@ -119,7 +125,8 @@ coverage before synchronizing the sitemap and user documentation.
   command runner and TUI; the
   CLI reference documents these settings. Remaining work includes the rest of
   the documented config sections and flag/environment precedence, config
-  path/profile edge cases, accessibility and
+  path/profile edge cases (including Windows `~\` expansion, now fixed and
+  tested), accessibility and
   GUI coverage, and complete CLI documentation. Output format now uses the
   AI.md-defined `--output` flag and `table`, `json`, or
   `plain` values; unsupported `--format`, `--quiet`, `--verbose`, `--pager`, and
@@ -136,10 +143,14 @@ coverage before synchronizing the sitemap and user documentation.
   with man-page, search, whatis, apropos, statistics, section, platform, and
   health views. Response caching now honors `cache.enabled`, `cache.ttl`, and
   `cache.max_size`, scopes entries by server and token, and keeps private files
-  under the user cache directory. The logger now honors its configured level,
-  path, size cap, and retention count, writes plain text to private user-scoped
-  files, and records command failures without credentials. New config files
-  contain documented defaults.
+  under the user cache directory. The logger now honors its configured level
+  and path, uses AI.md's `weekly,50MB` rotation and `keep: none` defaults,
+  validates daily/weekly/monthly/yearly and size-based rotation, retains
+  archives by count or age when configured, and writes private plain-text
+  logs. Rotation state persists across restarts. New config files contain the
+  documented defaults. `update.auto` and `CASMAN_UPDATE_AUTO` now use the
+  shared configuration truthy/falsey parser, with the environment value taking
+  precedence and CLI documentation matching the behavior.
   Interactive first-run setup now prompts for a server and
   optional owner token in Bubble Tea, checks reachability/authentication,
   preserves existing valid values, and saves the initial config only after
@@ -164,13 +175,21 @@ coverage before synchronizing the sitemap and user documentation.
   implemented and documented. Loopback HTTP is allowed for autodiscovery in
   local development, while binary downloads remain HTTPS-only; both behaviors
   have regression coverage and the CLI guide documents the distinction.
-  Remaining: complete the endpoint/install acceptance tests, audit install
-  permission failures, finish remaining CLI config settings and precedence, and
-  complete CLI/TUI/GUI acceptance. The separate server-side PART 22 updater is
-  still absent: implement persisted `update_check` results, release staging,
-  privileged restart-time verification/replacement, protected rollback
-  snapshots and `--update rollback`, event notifications, and failure recovery
-  before claiming server update support.
+  HTTPS install acceptance now verifies the checksum before replacement,
+  checks the installed bytes and restart handoff, preserves the old binary on
+  checksum or permission failure, and checks the actionable permission error.
+  Remaining: finish other CLI config settings and precedence, complete
+  CLI/TUI/GUI acceptance, and audit the install path across supported OSes.
+  The server-side PART 22 updater now has
+  release-channel selection, persisted scheduled/manual check results,
+  privileged Unix startup verification and replacement, protected rollback
+  snapshots, manual update and rollback commands, operator notifications,
+  failure recording, and local-only `--status` reporting. The Windows manual
+  update/rollback path now has release verification and owner/ACL checks and
+  cross-compiles. Still required: behavioral lifecycle tests for successful
+  install, failed replacement, rollback preservation, stale status and the
+  Windows path; verify Windows rollback-slot ACL behavior on Windows; and run
+  the complete prescribed test, lint, build and documentation gates.
 - [ ] Complete validation and parity review of the required five-provider CI/CD
   set. GitHub, GitLab, Gitea, Forgejo, and Jenkins configurations now exist;
   a local parity review found and fixed two gaps: GitLab coverage tests now run
@@ -835,10 +854,12 @@ coverage before synchronizing the sitemap and user documentation.
   a complete route/schema and browser/integration documentation reconciliation.
   The explicit versioned Prometheus service path is now documented alongside
   the Prometheus alias; metrics paths remain internal and are excluded from
-  OpenAPI and discovery. A regression now requires every canonical OpenAPI
-  operation plus the required aliases and public API-doc routes to appear in
-  `docs/api.md`. Full live-route, schema, and browser/integration documentation
-  reconciliation remains.
+  OpenAPI and discovery. The API-doc regression now requires each canonical
+  OpenAPI operation's method and path, plus the required aliases and public
+  API-doc routes. The browser reference now documents and checks method/path
+  coverage for consent, CCPA, contact, bookmark, preference-sync, and
+  owner-token form actions. Remaining: complete live-route, schema, and
+  browser/integration documentation reconciliation.
   This pass removed ReadTheDocs-invalid root-relative links, corrected Docker
   quick-start binding examples, documented the verified security-report and
   OpenPGP operator commands in `docs/security.md` and `docs/admin.md`, and

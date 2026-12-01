@@ -61,6 +61,33 @@ backup, GeoIP, and Tor settings. Use the documented CLI flags and maintenance
 commands for operations; there is no browser-based administration or
 configuration restore page.
 
+### Server self-updates
+
+Check for an update without installing it, install the newest release on the
+configured channel, switch channels, or restore the saved rollback binary:
+
+```sh
+casman --update check
+casman --update yes
+casman --update branch beta
+casman --update rollback
+```
+
+The channel is stored in `yaml.d/maintenance.yml`. Scheduled checks run daily
+at 06:00 and honor `server.update.defer_days`; manual checks and installs
+always use the newest eligible channel release. Automatic installation is
+disabled by default. On Unix, only a server that started as root can stage an
+automatic install; its supervisor restarts the process to apply it. Windows
+services only notify and require a manual update from an elevated prompt.
+Manual updates never escalate privileges and require an owned, writable user
+installation or an elevated administrator prompt. The verified prior binary
+remains in the protected rollback slot until a later update replaces it.
+
+`--status` shows the last successful update check from local persisted state.
+It reports `unknown` when the result is older than 48 hours or belongs to a
+different running version. Update status does not change the health result or
+its exit code.
+
 Create a manual backup with `casman --maintenance backup [filename]`. Verify
 the newest full backup and any rolling incrementals, including each
 incremental's base, without restoring data with
