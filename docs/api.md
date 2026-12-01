@@ -21,6 +21,32 @@ is absent or `*/*` receive text. Text objects use an `OK:` line followed by
 bytes for normal requests, including `Accept: text/plain`; binary routes do not
 have a `.txt` representation and return `404 NOT_FOUND` for that suffix.
 
+### Error Responses
+
+JSON API errors use `ok: false`, an uppercase machine-readable `error` code, a
+safe `message`, and optional structured `details`. The HTTP status carries the
+status; it is not repeated in the body. The request ID is returned in the
+`X-Request-ID` response header, not as a JSON field. Rate-limit responses use
+the `Retry-After` header.
+
+```json
+{
+  "ok": false,
+  "error": "VALIDATION_FAILED",
+  "message": "The limit must be a positive integer",
+  "details": {
+    "limit": "must be a positive integer"
+  }
+}
+```
+
+Health endpoints return their bare health object. GraphQL uses its GraphQL
+error map; authentication and rate-limit failures use the canonical API error.
+MCP uses JSON-RPC errors for parsed requests; an unparseable MCP request uses
+the canonical API error. Browser Reporting API rate limits return an empty
+`429` response. Text-negotiated API errors use the `ERROR: CODE: message`
+format.
+
 ### Man Page Endpoints
 
 | Endpoint | Method | Description |
@@ -83,7 +109,7 @@ have a `.txt` representation and return `404 NOT_FOUND` for that suffix.
 | `/api/v1/server/security/policy` | GET | Public security disclosure policy |
 | `/api/v1/server/security/thanks` | GET | Public researcher acknowledgments |
 | `/api/v1/server/preferences` | GET, POST | Read or update guest theme, language, and validated `casman_pref_{key}` cookies |
-| `/api/v1/server/preferences/bookmarks` | GET | Describe browser-local bookmark storage and native import/export controls |
+| `/api/v1/server/preferences/bookmarks` | GET | Describe browser-local bookmark storage and native multipart import; browser export is generated locally after an explicit action |
 | `/api/v1/server/preferences/sync` | GET | Export guest preferences as a URL and short code |
 | `/api/v1/server/preferences/sync/import` | GET | Import guest preferences from query parameters or a short code |
 | `/api/v1/server/preferences/tokens` | GET | List masked owner and linked token metadata; requires the primary bearer token |
@@ -259,10 +285,14 @@ Bulk exports are available at
 `/rss.xml` is RSS 2.0, and `/feed.json` is JSON Feed; per-platform and
 per-section Atom feeds are also available.
 
-The health JSON exposes enabled GeoIP checks as `geoip_asn`, `geoip_country`,
+The health JSON always reports `features.geoip` as the string `active`;
+database availability is reported only by enabled checks: `geoip_asn`, `geoip_country`,
 `geoip_city_ipv4`, and `geoip_city_ipv6`. Each check is `ok` or `degraded`; a
 missing or stale database degrades overall health while GeoIP remains fail-open.
 When GeoIP is disabled, its checks are omitted.
+When Redis or Valkey is unavailable and persistent rate-limit counters are
+serving requests, `checks.cache` remains `ok` and `features.cache.fallback` is
+`true`; without that fallback, cache failure degrades health.
 
 Public information pages are available under `/server/about`, `/server/dpo`,
 `/server/help`, `/server/privacy`, `/server/terms`, `/server/security`,
@@ -308,17 +338,19 @@ reveal responses are marked `no-store`. The separate
 its POST form is usable without JavaScript. The API mirrors are listed above.
 The `/server/preferences/bookmarks` page lists and manages browser-local
 bookmarks. JavaScript reads and writes the documented localStorage array and
-merges imports into this browser. Export uses a native GET form; JavaScript
-fills it from localStorage, while visitors without JavaScript can paste JSON.
-Submitting the form sends the JSON in the query and returns a normalized
-attachment; the server does not retain it. Import uses a native multipart POST
-form and returns a normalized attachment without JavaScript; JavaScript instead
-merges the validated records into localStorage. Transfer responses are not
-cached and set `Referrer-Policy: no-referrer`.
+merges validated imports into this browser. Export is available only after
+JavaScript attaches its handler and the visitor explicitly selects Export; the
+file is generated in the browser and bookmark data is never sent in a request,
+URL, log, or server response. Import uses a native multipart POST form. Without
+JavaScript, the server validates the selected file and returns a normalized
+attachment; with JavaScript, the validated records are merged into localStorage.
+Import responses are not cached and set `Referrer-Policy: no-referrer`.
 The server also serves its embedded interface catalogue at
 `/locales/{lang}.json`; supported UI locales are English, Spanish, French,
 German, Italian, and Arabic. These locale files are separate from stored
-man-page translations returned by `/api/v1/languages`.
+man-page translations returned by `/api/v1/languages`. Locale JSON also
+includes the date, time, day-period, and digit formatting data used by the
+server-rendered interface.
 
 ### Owner Tokens
 

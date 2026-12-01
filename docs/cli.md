@@ -155,7 +155,9 @@ and `casman-cli --update yes` installs without prompting. A server-enforced
 minimum version blocks other requests until the CLI is updated. Updates are
 downloaded over HTTPS, checked against the published SHA-256, and replace the
 currently running binary atomically. The server must have operator-provisioned
-CLI release files in its configured distribution directory.
+CLI release files in its configured distribution directory. Local development
+servers at `localhost` or a loopback IP may use HTTP for update discovery, but
+installing a binary update always requires HTTPS.
 
 ```yaml
 update:

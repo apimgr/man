@@ -15,6 +15,18 @@ being reconciled across pages, API responses, CLI, email, and accessibility
 messages, so the presence of a locale file does not mean every interface path
 is fully translated yet.
 
+### Locale formatting data
+
+Each locale file includes `format.date`, `format.time`, and
+`format.datetime` Go reference-time layouts, plus localized `format.am`,
+`format.pm`, and ten `format.digits`. Keep these keys in every locale and use
+the locale conventions for ordering, day periods, and numerals. Server-facing
+timestamps use the configured `TZ` IANA timezone, defaulting to
+`America/New_York`; Tor requests always use UTC to avoid revealing the
+operator's timezone. Numbers, percentages, and currencies use the shared
+CLDR-aware formatter. Do not bake localized digits or punctuation into message
+strings.
+
 The web interface lists languages enabled by `server.i18n.available_languages`.
 The CLI selects its output language with `--lang`, `CASMAN_LANG`, or
 `defaults.lang` in `cli.yml`; `auto` follows `LANG`. See the

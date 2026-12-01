@@ -160,32 +160,13 @@ coverage before synchronizing the sitemap and user documentation.
   enforces the server minimum, downloads over HTTPS, verifies the published
   digest, uses the shared platform replacement and restart implementation, and
   records local update audit events. `--update check` and `--update yes` are
-  implemented and documented. Remaining: complete the endpoint/install
+  implemented and documented. Loopback HTTP is allowed for autodiscovery in
+  local development, while binary downloads remain HTTPS-only; both behaviors
+  have regression coverage and the CLI guide documents the distinction.
+  Remaining: complete the endpoint/install
   acceptance tests, audit and cover updater rollback and permission failures,
   finish remaining CLI config settings and precedence, and full CLI/TUI/GUI
   acceptance.
-- [ ] Implement the complete `server.rate_limit` configuration and enforcement
-  from PART 12. Read/write limits use per-IP or hashed Bearer-token buckets;
-  health and strict token-action windows, the per-IP global burst ceiling,
-  and invalid-Bearer failure lockout are configured and enforced. API 429
-  responses include the documented error envelope and `Retry-After`; lockout
-  uses the same 429 response until the sliding failure count drops below its
-  limit. SQLite stores atomic current/previous fixed-window counters and
-  applies the documented weighted sliding-window calculation; counters survive
-  process restarts. Defaults, validation, route classification, owner
-  bucketing, global ceilings, and lockout have focused tests. `server.cache`
-  now supports none, memory, Valkey, and Redis backends; URL and TLS/CA/client
-  certificate configuration, pools/timeouts, generic cache operations,
-  health/metrics, and atomic Redis sliding counters are wired. Successful
-  Redis counter operations also persist a SQLite shadow, so cache loss and
-  restart do not discard rate-limit history; cache errors use the persistent
-  store before the in-process fallback. A live Valkey integration test verifies
-  shared Lua counters, strict lockout checks, and continued denial after the
-  cache is flushed. Remaining work is the full endpoint/failover acceptance
-  matrix. Relevant files: `src/config/`,
-  `src/server/middleware.go`, `src/server/server.go`, `src/server/store/`,
-  `src/cache/`, and `docs/`.
-
 - [ ] Complete validation and parity review of the required five-provider CI/CD
   set. GitHub, GitLab, Gitea, Forgejo, and Jenkins configurations now exist;
   a local parity review found and fixed two gaps: GitLab coverage tests now run
@@ -252,19 +233,41 @@ coverage before synchronizing the sitemap and user documentation.
   public key after acquiring that lock. The researcher status route now has a
   regression for the emailed one-use token, rendered triage state, private
   content exclusion, and no-store/no-referrer headers; the store tests also
-  cover token expiry 30 days after closure. Remaining: verify PGP behavior,
+  cover token expiry 30 days after closure. Reports now store the canonical
+  researcher locale, and acknowledgement/status embedded templates use the
+  stored or submitted locale; status notices send only the tracking ID and
+  status after an actual status transition. Overrides remain literal and
+  hot-reloaded. Remaining: verify PGP behavior,
   keyserver retry/restart recovery, CLI command authorization and output, and
   rotation failure recovery across the full documented failure matrix. The
   shared SMTP sender now builds RFC 5322 multipart/alternative messages with
   encoded headers and scoped private-relay certificate handling. The
   `server.notifications.email` SMTP, sender, reply-to, and event settings
   now load from config, validate malformed port/TLS values to defaults, honor
-  `SMTP_*` overrides, and hot-reload through the existing SMTP client. Sender
+  `SMTP_*` overrides, and hot-reload through the SMTP client and notifier. The
+  notifier now passes the active `reply_to` value into RFC 5322 message
+  construction for every recipient; regression coverage checks updates between
+  sends. Sender
   defaults use the runtime FQDN resolver; unresolved FQDNs stay empty and
-  disable email with a warning. Remaining work is to complete the embedded and
-  custom template inventory, connect configured event switches/recipients to
-  every notification producer, and verify SMTP negotiation and delivery
-  against the complete AI.md acceptance matrix.
+  disable email with a warning. Existing backup, SSL-expiry, SSL-renewal, and
+  scheduler-failure notifications now consult the configured per-event switch
+  and resolve the current admin recipient on dispatch; a focused notifier
+  regression covers disabled and hot-reloaded event switches. The 19-template
+  embedded inventory now lives under `src/server/template/email/`, validates
+  the `{variable}` format, falls back from invalid overrides to embedded
+  defaults, and reloads valid overrides on each send. Existing backup, SSL,
+  scheduler, startup, and shutdown notifications use it, with the latter two
+  honoring their event switches and resolving recipients at dispatch time.
+  Shutdown mail is sent after graceful HTTP draining and is suppressed for
+  serve errors. `--maintenance email test --dry-run` now validates and previews
+  the full inventory, reports every invalid override, and exits `65`; the real
+  test-send command checks SMTP, supports `--to`, uses the configured Reply-To
+  fallback, and audits successful delivery. CLI and admin docs describe both
+  modes.
+  Remaining work is to define and detect the persisted maintenance-recovery
+  transition, connect update, security, database, and disk-space notification
+  producers, and verify SMTP negotiation and
+  delivery against the complete AI.md acceptance matrix.
   Relevant files:
   `src/server/handler/contact*.go`, `src/server/securityreport/`,
   `src/config/`, `src/smtp/`.
@@ -282,8 +285,11 @@ coverage before synchronizing the sitemap and user documentation.
   text while explicit Accept headers retain priority. The client now identifies
   itself with the required versioned User-Agent. Regression tests cover these
   client classes, frontend conversion, and client identification. Text browsers
-  receive script-free server-rendered HTML with their native forms retained;
-  page-by-page no-JavaScript acceptance remains to be completed.
+  receive script-free server-rendered HTML with their native forms retained.
+  E2E now checks every public server page with a Lynx user agent for the
+  no-JavaScript marker, HTML response, and absence of scripts, JavaScript URLs,
+  and inline event handlers. Page-by-page form submission and feature
+  interaction acceptance remains to be completed.
   Recursive model schemas are bounded and covered for pointer, slice, and map
   cycles. Dynamic `{project_name}_pref_{key}` cookies now validate, import
   additively, appear in API reads, and round-trip through preference sync; the
@@ -299,7 +305,14 @@ coverage before synchronizing the sitemap and user documentation.
   now normalize to the canonical envelope, request IDs remain in headers, and
   the PART 13 bare-health-response exception is preserved; tests cover unknown
   API routes, unavailable database errors, health, and browser-report
-  validation. Consistency across all API middleware/handler paths and
+  validation. Middleware rejections now use canonical API envelopes, GraphQL
+  error maps, or MCP errors according to the AI.md protocol exception; API 405
+  responses include an `Allow` header. Focused tests cover oversized bodies,
+  path traversal, blocked IPs, maintenance mode, and route-specific errors.
+  Contact API validation, CAPTCHA outage, rate-limit, and review errors now keep
+  fresh retry tokens and CAPTCHA descriptors inside canonical `details`; focused
+  tests verify the error envelope has no ad-hoc top-level fields.
+  Consistency across all API handler paths and
   full binary-route acceptance remain open. Focused regressions cover binary
   success passthrough, text-negotiated binary errors, and `.txt` rejection for
   binary routes.
@@ -395,6 +408,9 @@ coverage before synchronizing the sitemap and user documentation.
   identity without client IP. Tor circuit IDs remain in `actor.ip` while
   sensitive details stay sanitized. Remaining: apply IDEA-driven policy
   tightening and cover every AI.md event family with integration tests.
+  The scheduler suppresses its generic failure event for daily and hourly
+  backup tasks, whose backup manager already records `backup.failed`; tests
+  cover both task names.
   Audit access remains local-file-only as AI.md specifies. Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
@@ -414,8 +430,8 @@ coverage before synchronizing the sitemap and user documentation.
   terminal text is retained byte-for-byte as source while display, Markdown,
   and search content normalizes roff-style backspace overstrikes. The active
   database was rebuilt from eligible records only: 1,495 Linux man-pages rows,
-  73 systemd rows, 3,138 FreeBSD rows, two DragonFly rows, 661 OpenBSD rows,
-  and 1,478 NetBSD
+  108 GNU coreutils rows, 73 systemd rows, 3,138 FreeBSD rows, two DragonFly
+  rows, 661 OpenBSD rows, and 1,478 NetBSD
   rows, all with complete provenance and bundled license text. The
   former 18,414-row database had no source metadata and is preserved outside
   the repository as an unverified working artifact; it is not distributable.
@@ -428,9 +444,11 @@ coverage before synchronizing the sitemap and user documentation.
   Current source decisions and blockers:
   * GNU coreutils 9.12 is pinned to the latest signed stable release; the
     official `.tar.xz` archive checksum matches its detached GPG signature.
-    The manual's Texinfo license does not establish the license of separate
-    help2man pages; those need exact page-level terms. Existing 108 pages
-    generated before the gate lack that evidence and remain ineligible.
+    Each of the 108 help2man pages carries an explicit GPLv3-or-later statement.
+    The importer records that page-level license basis, preserves upstream
+    sources and attribution metadata, and includes all 108 verified rows in the
+    embedded database. The previous 9.11 pages without exact license evidence
+    remain under `_sources/gnu_coreutils/unverified/` and excluded.
     References:
     [coreutils 9.12 release](https://github.com/coreutils/coreutils/releases/tag/v9.12),
     [Coreutils manual](https://www.gnu.org/software/coreutils/manual/coreutils.html)
@@ -499,24 +517,31 @@ coverage before synchronizing the sitemap and user documentation.
     license mismatches were found. NetBSD source coverage remains partial.
   * Apple OSS packages use immutable commits, but their repositories lack a
     family-wide SPDX license; per-file terms and notices are unresolved, and
-    package commits do not identify one macOS point release. `developer_cmds`
-    has no tagged release and remains excluded.
+    package commits do not identify one macOS point release. `developer_cmds` now has its latest upstream tag pinned, but per-file
+    license and notice review remains unresolved, so it stays excluded.
   * Ubuntu 26.10, Debian 13.8, and Alpine 3.24.4 are the latest stable
     release inputs confirmed by their upstream release pages. Their package
     sets still require immutable snapshots, exact package versions,
-    source-package copyright metadata, and per-file license evaluation. Void
-    is rolling and needs immutable repository and package revisions. None has
-    a complete importer yet. Upstream evidence: [Ubuntu releases](https://wiki.ubuntu.com/Releases),
+    source-package copyright metadata, and per-file license evaluation. The
+    Alpine 3.24-stable aports tree is now pinned to commit
+    `e45fa001e34b089f289562905536e6a371323c10`, with its archive digest in the
+    source manifest. Void remains rolling; its current package-template tree
+    is pinned to commit `8f4fa614461590f066db7482a5e3fc2bc111e449`, with the
+    archive digest recorded, but package revisions and license evaluation are
+    still unresolved. These snapshots do not yet have source-package importers.
+    Upstream evidence: [Ubuntu releases](https://wiki.ubuntu.com/Releases),
     [Debian releases](https://www.debian.org/releases/),
-    [Alpine releases](https://www.alpinelinux.org/releases/).
+    [Alpine releases](https://www.alpinelinux.org/releases/),
+    [pinned Alpine package sources](https://gitlab.alpinelinux.org/alpine/aports/-/commit/e45fa001e34b089f289562905536e6a371323c10),
+    [pinned Void package sources](https://github.com/void-linux/void-packages/commit/8f4fa614461590f066db7482a5e3fc2bc111e449).
   * Die.net and Mankier are aggregating mirrors with mixed origins and no
     standalone redistribution grant; do not scrape them. POSIX/IEEE material
     has unresolved redistribution permission and remains excluded.
 
   No source family has yet been verified as end-to-end complete with eligible
   page counts, preserved notices, and active database rows. The active
-  verified database has 6,847 rows across Linux man-pages, systemd, FreeBSD,
-  DragonFly, OpenBSD, and NetBSD.
+  verified database has 6,955 rows across Linux man-pages, GNU coreutils,
+  systemd, FreeBSD, DragonFly, OpenBSD, and NetBSD.
   Latest stable release
   evidence, immutable refs/checksums, licensing scope,
   and implementation status must remain in `scripts/catalog-sources.tsv`.
@@ -545,7 +570,7 @@ coverage before synchronizing the sitemap and user documentation.
   migrated. Scope cannot be changed after creation, and read-only credentials
   cannot list or call write tools over MCP. The migration, handler, and MCP
   regressions pass; scope labels are translated in all six locales. The full
-  `make test` gate passes at 62.2% coverage; the latest complete gate also
+  `make test` gate passes at 63.3% coverage; the latest complete gate also
   includes staticcheck, `go vet`, and a separate zero-issue golangci-lint run.
   When `server.privacy.data.sold` is true, privacy and preferences pages now
   expose the CCPA opt-out control; `/server/ccpa` shares the same CSRF-protected
@@ -569,16 +594,20 @@ coverage before synchronizing the sitemap and user documentation.
   product model. Relevant files: `src/server/server.go`, `src/server/handler/`,
   `src/server/store/`, `src/server/ownertoken/`, `src/server/template/`,
   `src/server/static/`.
-- [ ] Implement AI.md's remote libSQL/Turso database driver and shared storage
-  contract (PART 2, PART 10, and PART 14) before completing remote backup
-  behavior in PART 21. Configuration recognizes the `libsql`/`turso` aliases,
-  but `go.mod` has no libSQL driver and runtime storage opens only SQLite
-  files. Handlers, GraphQL, IP-block storage, security reports, and SSL
-  credentials consume concrete `*store.DB` handles, so this requires a shared
-  storage interface and conversion of those consumers, the `srv_` remote
-  schema mapping, remote secrets initialization, and the optional SQLite cache
-  synchronization contract. The backup manager needs remote secret callbacks
-  and remote restore seeding/key-preservation rules once this driver exists.
+- [ ] Complete AI.md's remote libSQL/Turso storage and cache contract
+  (PART 2, PART 10, and PART 14), then finish its integration with PART 21.
+  Runtime storage now opens remote libSQL with configured pools, maps
+  application tables/indexes into the shared `srv_` namespace, and supports
+  remote application-secret export and restore callbacks. Remaining: implement
+  optional SQLite cache synchronization and connection health/retry behavior.
+  SQLite archive seeding now stages the backup privately, checks that every
+  remote `srv_` table is empty, creates missing schema and indexes, and copies
+  rows in foreign-key order; tests cover the shared namespace and parent-first
+  insertion. Remote key material is compared with live `app_secrets` before file
+  extraction; mismatches are logged as `restore.key_material_kept` and archived
+  `pgp.*` files are skipped. The sqld integration test remains unverified
+  because the bundled client requires HTTPS while the upstream sqld test image
+  exposes plain HTTP.
   Relevant files: `src/server/store/`, `src/server/server.go`,
   `src/server/handler/`, `src/server/securityreport/`, `src/ssl/`, and
   `src/backup/`.
@@ -612,9 +641,12 @@ coverage before synchronizing the sitemap and user documentation.
   timestamps during archive preflight; a regression confirms malformed secret
   data cannot modify live configuration. Root restores now reapply runtime
   service-account ownership and required permissions after restoring files and
-  reconciling the operator token. Remaining: handle remote-database secret
-  export and restore, remote key-material mismatch rules, and complete restore
-  compatibility/authorization and extraction acceptance behavior. The CLI now
+  reconciling the operator token. Remaining: complete restore
+  compatibility/authorization and extraction acceptance behavior. Remote
+  key-mismatch handling compares the archived installation secret and PGP
+  fingerprint with live remote rows, emits one `restore.key_material_kept`
+  warning, and skips archived `pgp.*` files; unit tests cover comparison and
+  file preservation. The CLI now
   implements `--maintenance backup test [file]`: no file checks the newest
   full plus existing daily/hourly incrementals and each incremental's full
   base; an explicit file checks only that archive. Encrypted tests use the
@@ -670,13 +702,19 @@ coverage before synchronizing the sitemap and user documentation.
   under `src/server/static/css/`;
   MkDocs theme stylesheet paths live under `docs/stylesheets/`. These paths
   serve distinct purposes and no AI.md contradiction was found. The latest full
-  `make test` gate passes at 62.2% coverage, including vet, staticcheck,
+  `make test` gate passes at 63.3% coverage, including vet, staticcheck,
   govulncheck, shell lint, server/client debug builds, and the Docker binary,
   API, Tor, and I2P checks. `tests/docker.sh` now uses the shared Go caches and
   keeps its binaries under the project-scoped OS temp directory. Earlier gate
   attempts exhausted shared disk before this cache and artifact-path fix.
-  Focused tests for the image pipeline and page registry pass. The browser E2E
-  suite passes, and strict MkDocs builds after the latest documentation sync.
+  Focused tests for the image pipeline and page registry pass. The contact
+  page's descriptor loop now uses the request language correctly, and bookmark
+  tags wrap at narrow viewports. Focused SSR, text-browser, and contact-form
+  E2E regressions pass; the full PART 16 browser review matrix passes after the
+  responsive change. The full browser E2E suite passed on 2026-11-30,
+  including the no-JavaScript server-page route check and Part 16 browser
+  review matrix; rerun it after remaining alignment changes. Strict MkDocs
+  builds after the latest documentation sync.
   Page-shell tests now exercise every built-in server-page content route,
   every standard HTTP error status, header ordering, internal links, table
   wrappers, and accessible column headers. Optional localized header branding
@@ -758,8 +796,10 @@ coverage before synchronizing the sitemap and user documentation.
   book, matching the documented reader support.
   The bookmark manager now stores the IDEA.md array schema, migrates legacy
   object data, renders a safe browser-local list, and merges validated imports.
-  Its native multipart import and JSON export forms work without JavaScript;
-  browser behavior is enhanced when JavaScript is enabled. Remaining: implement
+  Import uses a native multipart form without JavaScript. Export is available
+  after an explicit action when JavaScript is enabled, generates a local file,
+  and never sends bookmark data to the server. Browser E2E coverage verifies
+  both behaviors. Remaining: implement
   the export choices and bulk operations defined in IDEA.md (export options,
   SEE ALSO/all-platform bundles, and bookmarked-page bundles), then audit every
   export and print flow in the no-JS browser. Relevant
@@ -812,12 +852,21 @@ coverage before synchronizing the sitemap and user documentation.
   languages and distinguish interface catalogues from stored man-page
   translations. README, configuration, CLI, and translator documentation now
   list the same six supported interface languages.
+  Locale files now define reference-time layouts, localized day periods, and
+  digit sets in all six languages. Shared formatters use `golang.org/x/text`
+  for numbers, percentages, and currencies; request timestamps use `TZ` with
+  a deterministic default and trusted Tor requests use UTC. Focused tests cover
+  English, German, Arabic, explicit zones, invalid-zone fallback, and all
+  locale format metadata. Health-page timestamps and maintenance times use the
+  shared locale formatter while retaining canonical ISO values in
+  machine-readable fields. Translation, API, and configuration docs describe
+  the formatting contract.
   Remaining: apply the server's resolved CLI language to human-facing output;
   translate and audit every human-facing server, client, API, GraphQL, and
   email string; wire language selection through all
-  binary and API response paths; implement and verify the required locale-aware
-  date/number formatting; and complete WCAG, RTL, keyboard, screen-reader,
-  and accessibility-tool acceptance checks. No accessibility audit is claimed
-  complete.
+  binary and API response paths; integrate the locale formatters across every
+  user-facing timestamp and number output; and complete WCAG, RTL, keyboard,
+  screen-reader, and accessibility-tool acceptance checks. No accessibility
+  audit is claimed complete.
   Relevant files: `src/common/i18n/`, `src/server/`, `src/client/`,
   `src/graphql/`, `src/config/`, `docs/`, `README.md`.

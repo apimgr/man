@@ -52,6 +52,12 @@ Unsupported explicit `?lang=` values silently use English. The CLI language is
 selected separately with `--lang`, `CASMAN_LANG`, or `defaults.lang` in
 `cli.yml`; its `auto` mode reads `LANG`.
 
+Server-rendered timestamps use the process `TZ` environment variable as an
+IANA timezone, defaulting to `America/New_York` when unset or invalid. Requests
+served through the trusted Tor listener always receive UTC timestamps. Locale
+date, time, number, percentage, and currency formatting comes from the
+embedded language catalogue and CLDR formatting data.
+
 On first startup, project-specific MCP guidance is written to
 `yaml.d/pages.yml` as `server.pages.help.mcp`. It documents casman's real search,
 page retrieval, and comparison tools. Edit that Markdown to extend the guidance;
@@ -214,6 +220,11 @@ server:
   database:
     driver: sqlite
     url: "{data_dir}/db/server.db"
+    pool:
+      max_open: 25
+      max_idle: 5
+      max_lifetime: 5m
+      max_idle_time: 1m
   cache:
     type: memory
     url: ""
@@ -300,6 +311,23 @@ server:
         update_failed: true
         update_staged: true
 ```
+
+Each `events` value controls delivery of that event's email. Operator
+notifications use `server.contact.admin.email`; an empty address or unavailable
+SMTP relay means no notification email is sent.
+
+Email templates are embedded and can be overridden with files in
+`{config_dir}/template/email/`. Name each override `{template}.txt`; for
+example, `backup_failed.txt`. Valid overrides are loaded when each message is
+sent, so edits apply without restarting the server. An invalid override is
+ignored and the embedded default is used. Templates use `Subject: ...`, a
+`---` separator, and `{variable}` placeholders.
+
+Built-in template names are `security_alert`, `security_report_ack`,
+`security_report_status`, `backup_complete`, `backup_failed`, `ssl_expiring`,
+`ssl_renewed`, `ssl_renewal_failed`, `scheduler_error`, `startup`, `shutdown`,
+`disk_low`, `database_error`, `update_available`, `update_installed`,
+`update_failed`, `update_staged`, `maintenance_recovered`, and `test`.
 
 An empty SMTP host enables upstream autodetection. Email stays disabled when
 no relay is available or the runtime FQDN cannot be resolved. A configured
@@ -566,6 +594,14 @@ select a driver. `APPLICATION_NAME` and `APPLICATION_TAGLINE` seed the branding
 area file only on first run. `PORT` and `LISTEN` are read at every startup and
 take precedence over saved port and address values unless their CLI flags are
 set.
+
+SQLite is the default database. For a remote libSQL/Turso database, set
+`server.database.driver: libsql` and provide a `libsql://` URL with its
+`authToken` query parameter, or an `https://` URL with
+`server.database.token` in `secrets.yml`. The `turso` driver name is an alias.
+Connection-pool settings apply to both drivers; invalid values use the defaults
+shown above. Local database files are created under `{data_dir}/db/` with
+owner-only permissions.
 
 Other supported process settings include:
 

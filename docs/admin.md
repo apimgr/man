@@ -78,6 +78,14 @@ password. Add `--include-ssl` to include the complete SSL directory and
 casman --maintenance backup --include-ssl --include-data
 ```
 
+With libSQL/Turso configured, the remote database is not archived; all remote
+`app_secrets` rows are included in `app_secrets.json`. Restore applies them
+only when the remote database has no secret rows. A SQLite archive seeds an
+empty remote database, and restore stages that archive outside the runtime
+data directory. If its installation secret or PGP fingerprint differs from
+the live remote key material, restore keeps the live keys, logs
+`restore.key_material_kept`, and skips the archive's `pgp.*` files.
+
 Restored external listener certificates are placed in the config SSL
 directory, and their `server.ssl` paths are updated. Restored private keys use
 mode `0600`.
@@ -108,8 +116,10 @@ casman --maintenance security update TRACKING_ID --status triaged
 Use `--status` to filter the list. `show` does not display the report body;
 `export` writes the encrypted report for decryption with the project key.
 Updates can also set `--comment`, `--disclosure-date YYYY-MM-DD`, and
-`--severity`. When SMTP is available, an update can send a status notice to the
-researcher.
+`--severity`. A status change sends the researcher a notice only when SMTP is
+available. That message contains the tracking ID and status; report content,
+operator comments, and disclosure dates are never included. The notice uses the
+locale stored with the report and the `security_report_status` template.
 
 Manage the project OpenPGP key with `casman --maintenance pgp generate`,
 `publish`, `rotate`, `export public`, `export private PATH`, `import FILE`, or
@@ -119,3 +129,27 @@ confirmation; private-key exports also require a reason and are rate-limited.
 The private key is encrypted in `{config_dir}/security/`. Keep that directory
 and the application database in the same protected backup set. See
 [Security](security.md#operator-workflow) for the reporting and key lifecycle.
+
+### Email templates
+
+Preview and validate all embedded and customized notification templates without
+sending email:
+
+```bash
+casman --maintenance email test --dry-run
+```
+
+Send a test message using the configured Reply-To address, or choose a
+recipient explicitly:
+
+```bash
+casman --maintenance email test
+casman --maintenance email test --to operator@example.com
+```
+
+Both commands require root or the operator token. A real test send requires a
+working SMTP relay and is recorded in the audit log. Templates can be
+overridden in `{config_dir}/template/email/`; see
+[Configuration](configuration.md#email-notifications) for the names and format.
+Researcher acknowledgements and status notices use the report's stored language
+for embedded defaults. Operator-authored overrides are sent verbatim.

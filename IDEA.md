@@ -746,6 +746,12 @@ Save favorite man pages locally without requiring an account.
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+Bookmark export is available only when JavaScript can read localStorage. After
+the visitor explicitly selects Export JSON, the browser creates the file
+locally; bookmark data is never sent to the server. Import keeps a native file
+picker and multipart form so a visitor can submit a bookmark file without
+JavaScript.
+
 ### Whatis / Apropos
 
 Traditional man page utilities for quick lookups.
