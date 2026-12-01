@@ -820,8 +820,16 @@ coverage before synchronizing the sitemap and user documentation.
   WCAG 2.1 A/AA checks at the 375px mobile viewport. Remaining work includes
   exhaustive modal lifecycle, component styling and contrast checks. Reconcile
   templates, styles, Go palette, JavaScript hooks, and remaining component
-  behavior with PART 16 before marking complete. App stylesheet paths live
-  under `src/server/static/css/`;
+  behavior with PART 16 before marking complete. The latest full Docker E2E
+  run passed on 2026-12-01, including the server-page shell checks and the
+  28-route, 14-viewport, two-theme, English/Arabic browser matrix. It exposed
+  component gallery state styling gaps, now fixed with disabled/read-only
+  control tokens, current-page link styling, and card-colored popovers. The
+  no-JavaScript export assertion now targets the actual server-rendered action
+  container. The embedded fallback SVG now uses a supported path so generated
+  responsive logo variants return PNG instead of HTTP 415; a handler regression
+  test verifies this. The next full suite passed after these fixes. App
+  stylesheet paths live under `src/server/static/css/`;
   MkDocs theme stylesheet paths live under `docs/stylesheets/`. These paths
   serve distinct purposes and no AI.md contradiction was found. The latest full
   `make test` gate passes at 62.9% coverage on 2026-12-01, including vet,
