@@ -46,7 +46,7 @@ coverage before synchronizing the sitemap and user documentation.
   metadata. Every required security event in AI.md's event table is now
   exercised by a test. Production server startup routes through the CLI's
   prepared startup plan; direct app and server root-start guards have tests.
-  The complete prescribed Docker `make test` gate now passes at 63.3%
+  The complete prescribed Docker `make test` gate now passes at 62.6%
   coverage, including staticcheck, govulncheck, shell checks, and binary/API/
   Tor/I2P validation. Rerun it after the remaining alignment changes.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
@@ -54,8 +54,8 @@ coverage before synchronizing the sitemap and user documentation.
   recorded in the API-template issue log; the detailed PART 11 system-mode-only
   rule governs until the template is clarified. Darwin startup now creates or
   reuses the canonical account even when the prior underscore account exists,
-  migrates only paths owned by that legacy UID/GID across config, data, logs,
-  and cache once, records the migration, and warns the operator to remove the
+  migrates paths owned by that legacy UID across config, data, logs, and cache
+  once, records the migration, and warns the operator to remove the
   old account manually. The migration is covered by a filesystem test and the
   service test package cross-compiles for Darwin, FreeBSD, and Windows; native
   Darwin and FreeBSD runtime behavior still requires platform execution.
@@ -327,7 +327,9 @@ coverage before synchronizing the sitemap and user documentation.
   E2E now checks every public server page with a Lynx user agent for the
   no-JavaScript marker, HTML response, and absence of scripts, JavaScript URLs,
   and inline event handlers. Page-by-page form submission and feature
-  interaction acceptance remains to be completed.
+  interaction acceptance remains to be completed. The full browser E2E suite
+  now passes; iOS install diagnostics are explicit, and the component-gallery
+  hover test moves the pointer away before capturing its default-style baseline.
   Recursive model schemas are bounded and covered for pointer, slice, and map
   cycles. Dynamic `{project_name}_pref_{key}` cookies now validate, import
   additively, appear in API reads, and round-trip through preference sync; the
