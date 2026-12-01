@@ -66,6 +66,13 @@ coverage before synchronizing the sitemap and user documentation.
   old account manually. The migration is covered by a filesystem test and the
   service test package cross-compiles for Darwin, FreeBSD, and Windows; native
   Darwin and FreeBSD runtime behavior still requires platform execution.
+  The latest startup pass now warns when a non-root user supplies an ignored
+  audit group. Host/system-container default ports are selected from
+  64000-64999 before privilege drop, carried into server construction, and
+  tagged as generated so first-run configuration persistence is retained.
+  BSD backup-probe failures now capture path, owner, mode, and cause for the
+  startup diagnostic. Focused Docker CLI/server tests pass; BSD runtime
+  behavior still requires native platform execution.
   Required by AI.md PART 8, PART 12,
   PART 14, PART 23, and PART 25.
 
@@ -85,7 +92,11 @@ coverage before synchronizing the sitemap and user documentation.
   `--no-pager` flags have been removed. Pager, quiet, and verbose remain
   configurable through `cli.yml` and their environment variables, as specified.
   CLI help, shell completions,
-  serializers, tests, and `docs/cli.md` now use this same contract. Color
+  serializers, tests, and `docs/cli.md` now use this same contract. Both server
+  and client binaries support PowerShell Core `pwsh`; POSIX `sh`, `dash`, and
+  `ksh` completion requests fail with usage errors while their init output is
+  a safe no-op comment. Unsupported shells fail explicitly. Focused Docker
+  tests pass for both command surfaces. Color
   preferences honor `--color`, `output.color`, `NO_COLOR`, and
   `TERM=dumb`; quiet and verbose preferences honor environment values and
   `cli.yml`. Table headings receive color, quiet mode omits nonessential
@@ -786,8 +797,10 @@ coverage before synchronizing the sitemap and user documentation.
   classes, which are now listed in IDEA.md. The required empty public
   page-placement layer has been restored after the legacy page stylesheet was
   removed. The focused CSS architecture gate passes across all three embedded
-  stylesheets. The gate now also rejects duplicate selectors, unnamed
-  min-width breakpoints, rules in the wrong stylesheet layer, component
+  stylesheets. The gate now also rejects duplicate selectors and unnamed
+  min-width breakpoints, enforces exact breakpoint names and ascending order,
+  and requires container queries for the responsive cookie, info-list, and
+  status-banner components. Rules in the wrong stylesheet layer and component
   selectors without a class, and page-layer declarations outside the
   documented layout properties. Duplicate component rules and generic
   attribute-only selectors were removed. Server templates now provide one
