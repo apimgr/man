@@ -110,17 +110,27 @@ built-in challenge. Built-in answers are stored only as hashes in the
 application database; challenges expire after ten minutes and are single-use.
 The first submit never delivers a message.
 Confirmed non-security reports are mailed to the configured role recipient,
-with the submitter's address in `Reply-To`. Security report bodies are encrypted
-with the project PGP key when configured and otherwise with the server's
-configured AES-256 key; researcher contact details use AES-256 encryption before
-database storage. Maintainer email, when SMTP and a recipient are
-configured, contains only encrypted report bytes; the report remains stored
-if notification delivery is unavailable. The acknowledgment contains only a
-tracking ID and status link. The status link reveals triage state only, is
-marked `no-store` and `no-referrer`, and its token can be used once per UTC
-day. Invalid security IDs are recorded in `security.log` with a short hash of
-the supplied value in the structured audit log; the ID itself is not logged.
-Security events are written to the configured security log.
+with the submitter's address in `Reply-To`. When configured, role webhooks
+receive only short summaries and never sender details, report bodies, or
+security-report contacts. Security report bodies are encrypted with the project
+PGP key when configured and otherwise with the server's configured AES-256 key;
+researcher contact details use AES-256 encryption before database storage. The
+full encrypted report is emailed only to an explicitly configured security
+mailbox. The admin role receives a separate summary email when configured, or
+serves as the summary-only fallback when the security mailbox is empty. That
+summary contains only the tracking ID, severity, component, and maintenance
+command. The same summary can be queued to the security and admin webhook roles
+in the same database transaction as the encrypted report. The report remains
+stored if notification delivery is unavailable. The acknowledgment contains
+only a tracking ID and status link; if
+a researcher key was submitted, the message is encrypted to that key.
+Status-change notices contain only the tracking ID and status, are encrypted to
+the submitted researcher key when available, and use the report's stored locale.
+The status link reveals triage state only, is marked `no-store` and
+`no-referrer`, and its token can be used once per UTC day. Invalid security IDs
+are recorded in `security.log` with a short hash of the supplied value in the
+structured audit log; the ID itself is not logged. Security events are written
+to the configured security log.
 
 The public security pages are `/server/security/policy` and
 `/server/security/thanks`. Reports about source-code vulnerabilities should
@@ -212,4 +222,9 @@ The server treats missing, malformed, or invalid consent cookies as no consent.
 Consent changes are recorded in the compliance audit log with the policy
 version and a masked client address. Declining optional categories clears
 browser cache and storage and expires withdrawn preference cookies without
-deleting the consent choice or owner credentials.
+deleting the consent choice or owner credentials. The `/server/privacy` page
+also exposes the granular preference form inline; it posts to
+`/server/consent` and works without JavaScript. Its public contact section uses
+the configured DPO email, falling back to the general contact email, or links
+to `/server/security` when neither is configured. The administrator email is
+never shown there.

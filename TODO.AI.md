@@ -48,13 +48,14 @@ coverage before synchronizing the sitemap and user documentation.
   prepared startup plan; direct app and server root-start guards have tests.
   The initial prescribed Docker `make test` gate passed on 2026-12-01 at
   62.9% coverage, including staticcheck, govulncheck, shell checks, and
-  binary/API/Tor/I2P validation. The latest full gate passes at 63.1% after
-  the startup banner, locale, and once-per-address Tor logging updates.
+  binary/API/Tor/I2P validation. The latest full gate passes at 63.2% after the
+  webhook failure/restart recovery regression, with zero-issue golangci-lint.
   The production `make release` matrix initially exposed Go's implicit
   FreeBSD filename constraint on a shared Darwin/FreeBSD startup file; neutral
   `_bsd` filenames now let the shared implementation and its tests compile on
-  Darwin and FreeBSD. The full eight-platform server/client release matrix,
-  source archive, and SHA-256/SHA-512 verification now pass. The release source
+  Darwin and FreeBSD. The latest eight-platform server/client debug and
+  production release matrices, source archive, and SHA-256/SHA-512 verification
+  pass after the webhook worker update. The release source
   archive excludes `.codex-validation`, an ignored dependency/build cache that
   otherwise inflated the archive with non-source artifacts.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
@@ -277,6 +278,10 @@ coverage before synchronizing the sitemap and user documentation.
   now follow the DPO-to-general email fallback and never expose the admin
   address; the privacy URL resolves from each request. Both routes are in SEO,
   sitemap, OpenAPI, API reference, and regression coverage.
+  The privacy page now applies the configured data-sale wording and renders the
+  no-JavaScript consent fallback with the current optional-category state.
+  Its public contact uses the DPO-to-general fallback without exposing the
+  administrator address.
   `/server/security` and `security.txt` now render configured reporting
   contacts, expiry, and the project-key fingerprint. PGP encryption is wired
   for stored reports and maintainer notification; the AES fallback now sends
@@ -302,9 +307,12 @@ coverage before synchronizing the sitemap and user documentation.
   cover token expiry 30 days after closure. Reports now store the canonical
   researcher locale, and acknowledgement/status embedded templates use the
   stored or submitted locale; status notices send only the tracking ID and
-  status after an actual status transition. Overrides remain literal and
-  hot-reloaded. Remaining: verify PGP behavior,
-  keyserver retry/restart recovery, CLI command authorization and output, and
+  status after an actual status transition. HTTPS-submitted researcher keys
+  are now normalized and stored encrypted with the contact record, allowing
+  later CLI status notices to encrypt the subject and body to the researcher's
+  key; a focused encryption regression was added. Overrides remain literal
+  and hot-reloaded. Remaining: verify PGP behavior, keyserver retry/restart
+  recovery, CLI command authorization and output, and
   rotation failure recovery across the full documented failure matrix. The
   shared SMTP sender now builds RFC 5322 multipart/alternative messages with
   encoded headers and scoped private-relay certificate handling. The
@@ -338,7 +346,27 @@ coverage before synchronizing the sitemap and user documentation.
   renewal failures carry certificate expiry and the next daily retry; scheduler
   failures include their next scheduled run. Researcher
   status URLs remain the final link in acknowledgements. Configuration docs
-  describe these defaults; provider delivery and producer coverage remains open.
+  describe these defaults. Role-based contact/security webhook delivery now has
+  signed Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic
+  adapters; UUIDv7 delivery IDs; atomic mode-0600 signing-secret generation;
+  per-transport role fallbacks; summary-only contact, security receipt, and
+  security status events; and a leased SQLite outbox with restart recovery,
+  bounded batches, six scheduled retries, and rate-limited failure logs. Admin
+  notifications queue summaries independently of SMTP and email event
+  switches. Security report notices are stored atomically with the encrypted
+  report, while confirmed non-security forms queue only short summaries after
+  antispam review and successful email delivery. The full test gate now covers adapter formats, exact-body
+  signatures, secret storage, role resolution, encrypted report storage,
+  outbox leases/retries, webhook-only security reports, email-plus-summary
+  contact delivery, payload redaction, and failure/restart delivery through a
+  newly constructed worker.
+  A deterministic regression now fails a webhook attempt, closes and reopens
+  SQLite, then proves a newly constructed worker delivers the due retry with
+  the stable delivery ID. Remaining: complete provider acceptance and
+  production event-source coverage, and exercise delivery failure and restart
+  recovery through the server scheduler; implement the CVE-assignment
+  researcher notice after AI.md defines the assignment field/command; that
+  unresolved spec gap is recorded in `~/Projects/github/apimgr/TODO.API.md`.
   Database and disk-space notification producers now run as configurable
   scheduler checks: read/write database probes use separate two-second
   deadlines, threshold and repeat notices are deduplicated, recovery resets
@@ -400,6 +428,10 @@ coverage before synchronizing the sitemap and user documentation.
   error maps, or MCP errors according to the AI.md protocol exception; API 405
   responses include an `Allow` header. Focused tests cover oversized bodies,
   path traversal, blocked IPs, maintenance mode, and route-specific errors.
+  `/healthz` is an opt-in root alias, disabled by default and enabled only by
+  `server.healthz.root.enabled`; it directly mounts the canonical health
+  handler and requires restart when toggled. Config and route tests cover the
+  default, enabled methods, and canonical route.
   Contact API validation, CAPTCHA outage, rate-limit, and review errors now keep
   fresh retry tokens and CAPTCHA descriptors inside canonical `details`; focused
   tests verify the error envelope has no ad-hoc top-level fields.
@@ -421,10 +453,14 @@ coverage before synchronizing the sitemap and user documentation.
   confined to form submissions. Focused schema, decoder and router tests pass.
   Server setup now mounts from the route registry using operation-ID handler
   bindings, and each registry route carries validated, required path-parameter
-  schemas separately from query parameters. The OpenAPI `Operation` table and
-  `operationContracts` metadata still generate those `Route` values, so the
-  specification's `Route` value is not yet the canonical source for OpenAPI,
-  llms.txt and text serialization.
+  schemas separately from query parameters. Canonical API definitions are now
+  `Route` values in `canonicalRouteDefinitions`; constructor-time schema and
+  GraphQL enrichment updates those registry values. OpenAPI documents and the
+  Swagger UI are generated from the registry, while llms.txt and text
+  serialization consume those same values. The duplicate OpenAPI `Operation`
+  route table and `operationContracts` metadata table have been removed.
+  Regression coverage checks registry updates across OpenAPI, discovery, and
+  text output.
   Relevant files:
   `src/server/middleware.go`, `src/server/api_text.go`, `src/server/server.go`,
   `src/server/handler/`, `src/swagger/`, `src/graphql/`.
@@ -629,8 +665,12 @@ coverage before synchronizing the sitemap and user documentation.
     without established terms and 18 with unsupported or compound identifiers.
     The importer and notice list now recognize
     `Linux-man-pages-copyleft`, `Linux-man-pages-copyleft-var`, and
-    `Linux-man-pages-copyleft-2-para`; `Linux-man-pages-1-para` remains excluded
-    until its verbatim-header and modification-date requirements are handled.
+    `Linux-man-pages-copyleft-2-para`; `Linux-man-pages-1-para` remains excluded.
+    Its license permits modified copies only when the page header is preserved
+    verbatim and nontrivial modifications add the author and date to that
+    header. The importer preserves raw roff, but rendered HTML and generated
+    exports currently use parsed content without retaining that header; adding
+    the license without changing those views would not satisfy its condition.
     Upstream license files and notices are preserved under
     `src/data/man/_sources/linux_manpages/`; exact applicable license texts
     are embedded in the server binary and displayed on `/server/about`.
@@ -716,9 +756,10 @@ coverage before synchronizing the sitemap and user documentation.
   returned by the API, primary scopes are `global`, and legacy rows are
   migrated. Scope cannot be changed after creation, and read-only credentials
   cannot list or call write tools over MCP. The migration, handler, and MCP
-  regressions pass; scope labels are translated in all six locales. The full
-  `make test` gate passes at 62.9% coverage; the latest complete gate also
-  includes staticcheck, `go vet`, and a separate zero-issue golangci-lint run.
+  regressions pass; scope labels are translated in all six locales. The latest
+  full `make test` gate passes at 63.2% coverage and includes staticcheck,
+  `go vet`, govulncheck, shell checks, and binary/API/Tor/I2P validation; a
+  separate golangci-lint run reports zero issues.
   When `server.privacy.data.sold` is true, privacy and preferences pages now
   expose the CCPA opt-out control; `/server/ccpa` shares the same CSRF-protected
   cookie path, and the privacy API returns structured policy and opt-out data.
@@ -731,11 +772,14 @@ coverage before synchronizing the sitemap and user documentation.
   events with a masked client address. Tests cover the banner, cookie parsing,
   accepted state, route redirect, category defaults and preference saving.
   JavaScript may fetch the same form POST as progressive enhancement, while
-  the server remains the only code that sets the consent cookie. Remaining:
-  complete the granular consent-dialog contract and full preference acceptance
-  matrix. A JavaScript-disabled browser test posts consent and verifies
+  the server remains the only code that sets the consent cookie. The privacy
+  page form and `/server/consent` now support `choice=save` with independent
+  preference and analytics values, including withdrawal. Remaining: complete
+  the granular consent-dialog contract and full preference acceptance matrix.
+  A JavaScript-disabled browser test posts consent and verifies
   later banner suppression; the first run exposed an analytics default mismatch
-  that has been corrected, and the complete suite must be rerun.
+  that has been corrected. The full browser suite has since passed, including
+  the JavaScript-disabled consent flow.
   Keep preferences browser-local
   and preserve the no-login
   product model. Relevant files: `src/server/server.go`, `src/server/handler/`,
@@ -916,9 +960,12 @@ coverage before synchronizing the sitemap and user documentation.
   page's descriptor loop now uses the request language correctly, and bookmark
   tags wrap at narrow viewports. Focused SSR, text-browser, and contact-form
   E2E regressions pass; the full PART 16 browser review matrix passes after the
-  responsive change. The full browser E2E suite passed on 2026-12-01,
-  including the no-JavaScript server-page route check and Part 16 browser
-  review matrix. The strict MkDocs build passed on 2026-12-01 after the latest
+  responsive change. The latest full E2E run passed in 954.936 seconds after
+  the webhook worker recovery change; it covered the complete server-page set
+  and 28 routes across 14 viewports, two themes, and two languages. A prior run
+  stopped at its external 600-second deadline while the matrix was still
+  progressing; the extended run completed the full suite. The strict MkDocs
+  build passed on 2026-12-01 after the latest
   documentation sync; rerun both if later alignment changes affect them.
   Page-shell tests now exercise every built-in server-page content route,
   every standard HTTP error status, header ordering, internal links, table

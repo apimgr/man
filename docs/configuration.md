@@ -364,6 +364,43 @@ Each `events` value controls delivery of that event's email. Operator
 notifications use `server.contact.admin.email`; an empty address or unavailable
 SMTP relay means no notification email is sent.
 
+## Role webhooks
+
+Contact notification roles may each have multiple signed webhook transports.
+Webhook URLs and sibling signing secrets belong only in `secrets.yml`; the
+server generates a missing 32-byte signing secret at startup and writes it
+atomically with mode `0600`. A supplied secret is preserved. Supported
+transports are `telegram`, `discord`, `slack`, `mattermost`, `pushover`,
+`gotify`, and `generic` (raw JSON POST to an HTTPS URL).
+
+For example, configure a security webhook in `secrets.yml`:
+
+```yaml
+server:
+  contact:
+    security:
+      webhooks:
+        generic: https://hooks.example.invalid/security
+        generic_secret: ""
+```
+
+The empty secret is generated before the server serves requests. Copy its
+value from `secrets.yml` to the receiving service. Never publish webhook URLs
+or signing secrets in API responses, logs, screenshots, or support messages.
+Security webhooks carry only a report summary, tracking ID, component, and the
+maintenance command used to read the encrypted report. Other contact webhooks
+carry a short event summary; sender details and message bodies are sent only
+through the configured email path.
+
+Each role falls back per transport: security to admin, abuse to general then
+admin, general to admin, and privacy submissions to general then admin.
+Every webhook request includes an HMAC-SHA256 signature, a per-attempt Unix
+timestamp, a stable UUIDv7 delivery ID, an event name, and the project
+User-Agent. Non-2xx responses are retried after 1 minute, 5 minutes, 15
+minutes, 1 hour, 6 hours, and 24 hours; the delivery is then dropped. Delivery
+state survives restarts. Failure logs omit URLs and response bodies and are
+limited to one line per role and transport each minute.
+
 Database and disk checks have their own settings and are enabled by default.
 The database task probes the write and read handles every minute and sends a
 notice after three consecutive failures, then at most once every 24 hours
@@ -625,7 +662,12 @@ POST. The value is not part of preference export or the preference API.
 
 The privacy page also reports the configured cookie categories, data-sharing
 conditions, retention statement, and third-party services. These values are
-available from `/api/v1/server/privacy` as structured JSON. See
+available from `/api/v1/server/privacy` as structured JSON. Set
+`server.contact.dpo.name` and `server.contact.dpo.email` to publish a Data
+Protection Officer contact. The public email falls back to
+`server.contact.general.email`; it never falls back to the administrator email.
+The `/server/dpo` page and the privacy page use this same public contact. If no
+public email is configured, those pages link to `/server/security`. See
 [`docs/security.md`](security.md) for the consent, cookie, and privacy-signal
 behavior.
 

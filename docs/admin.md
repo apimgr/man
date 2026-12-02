@@ -38,8 +38,9 @@ container start does not print the token; it remains in the private
 
 ## Public status and statistics
 
-- `/server/healthz` serves HTML to browsers and supports JSON or plain text
-  through content negotiation; `/healthz` is the root alias.
+- `/server/healthz` is canonical and serves HTML to browsers and supports JSON
+  or plain text through content negotiation. `/healthz` is a direct alias when
+  `server.healthz.root.enabled` is true.
 - `/api/v1/server/healthz` and `/api/healthz` return health data as JSON.
 - `/api/v1/stats` returns embedded database statistics.
 - `/server/metrics` and `/metrics` serve Prometheus exposition. The
@@ -180,8 +181,10 @@ Use `--status` to filter the list. `show` does not display the report body;
 Updates can also set `--comment`, `--disclosure-date YYYY-MM-DD`, and
 `--severity`. A status change sends the researcher a notice only when SMTP is
 available. That message contains the tracking ID and status; report content,
-operator comments, and disclosure dates are never included. The notice uses the
-locale stored with the report and the `security_report_status` template.
+operator comments, and disclosure dates are never included. If the researcher
+submitted an OpenPGP key, the complete notice (including its subject) is
+encrypted to that key. The notice uses the locale stored with the report and
+the `security_report_status` template.
 
 Manage the project OpenPGP key with `casman --maintenance pgp generate`,
 `publish`, `rotate`, `export public`, `export private PATH`, `import FILE`, or
@@ -213,5 +216,7 @@ Both commands require root or the operator token. A real test send requires a
 working SMTP relay and is recorded in the audit log. Templates can be
 overridden in `{config_dir}/template/email/`; see
 [Configuration](configuration.md#email-notifications) for the names and format.
+Signed role webhook configuration, retry behavior, and secret handling are
+documented in [Role webhooks](configuration.md#role-webhooks).
 Researcher acknowledgements and status notices use the report's stored language
 for embedded defaults. Operator-authored overrides are sent verbatim.

@@ -184,7 +184,7 @@ The versioned API examples below use the default `/api/v1` prefix. Configure
 | `GET /server/contact` | Configured contact forms; security reports use a private link from `/server/security` |
 | `GET /server/preferences` | Edit browser theme, language, and consent settings |
 | `GET /server/preferences/sync` | Export or import browser preferences |
-| `GET /server/preferences/tokens` | Manage anonymous owner and linked API tokens (primary bearer token required) |
+| `GET /server/preferences/tokens` | Manage anonymous owner and linked API tokens (protected actions use the browser's primary-token cookie) |
 
 Full references: [API](docs/api.md), [security](docs/security.md), and
 [administration](docs/admin.md). The live API description is available at

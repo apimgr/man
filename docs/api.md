@@ -114,11 +114,13 @@ details in its `data` field.
 | `/api/v1/server/about` | GET | Public service information |
 | `/api/v1/server/privacy` | GET | Privacy information |
 | `/api/v1/server/contact` | GET, POST | Report form descriptors and two-step abuse, DMCA, privacy, or security submission |
-| `/api/v1/server/reports/{name}` | POST | Browser CSP, NEL, and Reporting API intake (`csp`, `nel`, or `default`) |
+| `/api/v1/server/reports/{name}` | POST | Browser report intake for `csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, or `error` |
 | `/api/v1/server/dpo` | GET | Public DPO contact; DPO email falls back to the general contact email, never the admin email |
 | `/api/v1/server/help` | GET | Help Markdown and registered help-page links, localized to the resolved request language |
 | `/api/v1/server/help/mcp` | GET | MCP endpoint and aliases, Bearer authentication, live standard-token tools, and project guidance |
 | `/api/v1/server/mcp` | POST | MCP Streamable HTTP endpoint; `/api/mcp` and `/mcp` are direct aliases |
+| `/api/mcp` | POST | Direct alias of the versioned MCP endpoint |
+| `/mcp` | POST | Root alias of the versioned MCP endpoint |
 | `/api/v1/server/terms` | GET | Terms of service |
 | `/api/v1/server/security` | GET | Dynamic RFC 9116 contacts, expiry, PGP availability, policy, thanks, and report URLs |
 | `/api/v1/server/security/policy` | GET | Public security disclosure policy |
@@ -328,9 +330,11 @@ Bulk exports are available at
 `/export/platform/{platform}.{format}`. Stored translations are rendered at
 `/man/{lang}/{os}/{section}/{name}`.
 
-`/healthz` negotiates HTML, JSON, or plain text. `/feed.xml` is Atom,
-`/rss.xml` is RSS 2.0, and `/feed.json` is JSON Feed; per-platform and
-per-section Atom feeds are also available.
+`/server/healthz` negotiates HTML, JSON, or plain text. When
+`server.healthz.root.enabled` is true, `/healthz` is a direct alias with the
+same content negotiation. `/feed.xml` is Atom, `/rss.xml` is RSS 2.0, and
+`/feed.json` is JSON Feed; per-platform and per-section Atom feeds are also
+available.
 
 The health JSON always reports `features.geoip` as the string `active` and
 reports `geoip_asn`, `geoip_country`, `geoip_city_ipv4`, and `geoip_city_ipv6`
@@ -343,6 +347,9 @@ serving requests, `checks.cache` remains `ok` and `features.cache.fallback` is
 Public information pages are available under `/server/about`, `/server/dpo`,
 `/server/help`, `/server/privacy`, `/server/terms`, `/server/security`,
 `/server/security/policy`, `/server/security/thanks`, and `/server/contact`.
+The privacy page's contact section links to the configured public DPO email,
+falling back to the general contact email; if neither is set, it links to
+`/server/security`. The administrator email is never shown as a public contact.
 The report form is intentionally unlinked outside the security overview and
 `security.txt`. Its HTML responses are `no-store` and `noindex,nofollow`.
 `GET /api/v1/server/contact` returns the form field descriptors, a signed form
@@ -364,8 +371,10 @@ one-use-per-UTC-day page at `/server/security/report/{tracking_id}` and has no
 public API mirror. Source-code vulnerabilities should use the repository's
 [GitHub private vulnerability reporting](https://github.com/apimgr/man/security/advisories/new),
 not a deployed-instance form.
-Browser reports use `application/csp-report` at `/api/v1/server/reports/csp`
-and `application/reports+json` at `/api/v1/server/reports/{nel,default}`.
+Browser reports use `application/csp-report` or `application/reports+json`
+for `csp`, `application/json` for `error`, and
+`application/reports+json` for `nel`, `default`, `deprecation`,
+`intervention`, and `crash`.
 Malformed supported reports are discarded with `204`; unsupported media types
 receive `415`, and per-IP report limits receive an empty `429` with
 `Retry-After`. The configured `server.api_version` replaces `v1` in these paths.
