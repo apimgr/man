@@ -48,9 +48,12 @@ coverage before synchronizing the sitemap and user documentation.
   prepared startup plan; direct app and server root-start guards have tests.
   The initial prescribed Docker `make test` gate passed on 2026-12-01 at
   62.9% coverage, including staticcheck, govulncheck, shell checks, and
-  binary/API/Tor/I2P validation. The latest full gate passes at 63.3% on
+  binary/API/Tor/I2P validation. The latest full gate passes at 63.5% on
   2026-12-02 after the webhook failure/restart and maintenance-recovery
-  regressions, with zero-issue golangci-lint.
+  regressions, with zero-issue golangci-lint. The current debug and production
+  eight-platform matrices pass, and release SHA-256/SHA-512 verification passes.
+  The full browser E2E suite passes, including the complete Part 16 matrix; a
+  targeted `/man/ls` matrix rerun also passes after the final export styling.
   The production `make release` matrix initially exposed Go's implicit
   FreeBSD filename constraint on a shared Darwin/FreeBSD startup file; neutral
   `_bsd` filenames now let the shared implementation and its tests compile on
@@ -60,9 +63,9 @@ coverage before synchronizing the sitemap and user documentation.
   archive excludes `.codex-validation`, an ignored dependency/build cache that
   otherwise inflated the archive with non-source artifacts.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
-  and pass focused Docker tests. AI.md's conflicting user-mode statements are
-  recorded in the API-template issue log; the detailed PART 11 system-mode-only
-  rule governs until the template is clarified. Darwin startup now creates or
+  and pass focused Docker tests. The current AI.md confines the early audit
+  group read to system mode and ignores a configured group in user mode. Darwin
+  startup now creates or
   reuses the canonical account even when the prior underscore account exists,
   migrates paths owned by that legacy UID across config, data, logs, and cache
   once, records the migration, and warns the operator to remove the
@@ -308,9 +311,8 @@ coverage before synchronizing the sitemap and user documentation.
   2026-12-02. Added regressions cover markup/link host policy, security-link
   exceptions, reported-route checks, token age/forgery, required fields,
   subject header injection, the per-IP threshold, and the honeypot review to
-  silent-confirmation flow. The strike threshold edge case is logged in
-  `/root/Projects/github/apimgr/TODO.API.md`; the full documented
-  acceptance/failure matrix remains unverified. A cross-process
+  silent-confirmation flow. The full documented contact acceptance/failure
+  matrix remains unverified. A cross-process
   lock now serializes final report submissions with PGP key mutations, and a
   running server reloads the active
   public key after acquiring that lock. The researcher status route now has a
@@ -319,7 +321,13 @@ coverage before synchronizing the sitemap and user documentation.
   cover token expiry 30 days after closure. Reports now store the canonical
   researcher locale, and acknowledgement/status embedded templates use the
   stored or submitted locale; status notices send only the tracking ID and
-  status after an actual status transition. HTTPS-submitted researcher keys
+  status after a status transition. CVE assignment notices include the
+  tracking ID, status, and assigned CVE identifier once per change.
+  `security update --cve` validates and persists assignments, preserves them
+  across status changes, records only the specified audit fields, and renders
+  localized researcher email and webhook notices. Focused Docker tests pass
+  for storage, CLI parsing and notice content, server handler, and email
+  templates. HTTPS-submitted researcher keys
   are now normalized and stored encrypted with the contact record, allowing
   later CLI status notices to encrypt the subject and body to the researcher's
   key; a focused encryption regression was added. Overrides remain literal
@@ -376,9 +384,7 @@ coverage before synchronizing the sitemap and user documentation.
   SQLite, then proves a newly constructed worker delivers the due retry with
   the stable delivery ID. Remaining: complete provider acceptance and
   production event-source coverage, and exercise delivery failure and restart
-  recovery through the server scheduler; implement the CVE-assignment
-  researcher notice after AI.md defines the assignment field/command; that
-  unresolved spec gap is recorded in `~/Projects/github/apimgr/TODO.API.md`.
+  recovery through the server scheduler.
   Database and disk-space notification producers now run as configurable
   scheduler checks: read/write database probes use separate two-second
   deadlines, threshold and repeat notices are deduplicated, recovery resets
@@ -424,9 +430,12 @@ coverage before synchronizing the sitemap and user documentation.
   page with a JSON pair; the GraphQL documentation route uses a valid read-only
   query. Its first run exposed that a GET without `query` did not match PART 14:
   it now returns the specified 422 GraphQL response JSON, with unit and E2E
-  regression coverage, and `docs/api.md` documents that behavior. The full browser E2E run
-  passes every test except the documented public-page Cache API `Vary`
-  mismatch in `TestBookmarkExportStaysInBrowser`; iOS install diagnostics are
+  regression coverage, and `docs/api.md` documents that behavior. The service
+  worker now caches eligible pages under synthetic theme/language/consent
+  variant keys, while bookmarked man pages are fetched only after explicit
+  export because their own forms exclude them from offline caching. The full
+  browser E2E suite, including `TestBookmarkExportStaysInBrowser` and the
+  complete Part 16 matrix, passes on 2026-12-02. iOS install diagnostics are
   explicit, and the component-gallery
   hover test moves the pointer away before capturing its default-style baseline.
   Recursive model schemas are bounded and covered for pointer, slice, and map
@@ -456,10 +465,8 @@ coverage before synchronizing the sitemap and user documentation.
   Contact API validation, CAPTCHA outage, rate-limit, and review errors now keep
   fresh retry tokens and CAPTCHA descriptors inside canonical `details`; focused
   tests verify the error envelope has no ad-hoc top-level fields.
-  The one-use researcher status page has no JSON pair per AI.md PART 11 and
-  returns 406 when JSON is requested; a regression verifies its status and token
-  cannot leak through that surface. PART 14 calls the owner-token page the only
-  pairing exception, contradicting PART 11; this is recorded in TODO.API.md.
+  The one-use researcher status page returns 406 when JSON is requested; a
+  regression verifies its status and token cannot leak through that surface.
   The homepage now pairs with `/api/{api_version}/homepage`; the response uses
   the localized title, description, and sections model shared with the root
   HTML page, validates section IDs and link URLs, and is documented in the API
@@ -545,10 +552,24 @@ coverage before synchronizing the sitemap and user documentation.
   Configured retry pacing re-runs idempotent schema checks and a write probe,
   then clears maintenance after recovery. Store tests cover automatic recovery
   and verify a constraint error does not trigger maintenance; middleware tests
-  cover the reason and protocol response. API documentation lists the current
-  maintenance reasons. Remaining: cover critical filesystem read/write errors,
-  and verify database connection/write recovery and maintenance transitions
-  end to end.
+  cover the reason and protocol response. Required filesystem read/write
+  failures now enter maintenance with `filesystem_read` or `filesystem_write`;
+  retries probe `server.yml`, `yaml.d/*`, and writes in configured config, data,
+  database, log, backup, SSL, and security directories. Health reports filesystem
+  failures under the disk check, and middleware rejects writes with 503. Focused
+  tests cover filesystem detection, exhaustion, recovery, health, and the
+  protocol response. API documentation lists these reasons. Remaining: perform
+  end-to-end verification of database connection/write and filesystem
+  maintenance transitions, including cleanup and exhaustion notifications.
+  Disk-pressure cleanup now uses configurable threshold and log retention,
+  removes managed expired log archives, EPUB export temp directories older than
+  24 hours, and backups beyond their configured retention, then reports bytes
+  freed. EPUB temp output now uses the project-scoped OS temp path. When a
+  configured write path fails, the server checks an isolated temporary
+  alternate location and exposes that result in operator guidance without
+  redirecting authoritative data writes. Retry exhaustion is audited and
+  notified once; exhausted write responses omit `Retry-After` and report
+  `self_healing: false`.
   Startup update notices now emit AI.md's `server.updated` event (the prior
   `update.installed` name was not in the required event table); an integration
   test verifies the authoritative log entry, system identity, versions, notice
@@ -586,7 +607,9 @@ coverage before synchronizing the sitemap and user documentation.
   curation; rows carrying `NOASSERTION` must not enter the new database. A
   `scripts/loader --verify-only` now rejects rows without complete provenance,
   preserved source, or bundled license text; passing that check is not evidence
-  of full source-family coverage or freshness.
+  of full source-family coverage or freshness. On 2026-12-02, the committed
+  6,955-row database passed `catalog-loader --verify-only` using a writable
+  project-scoped temporary copy.
   Legacy BSD download entry points now route to the pinned, page-level
   provenance importer; the old FreeBSD binary-archive manifest row is removed.
   Legacy Debian, Ubuntu, Alpine, and macOS download paths fail closed until
@@ -725,7 +748,7 @@ coverage before synchronizing the sitemap and user documentation.
   migrated. Scope cannot be changed after creation, and read-only credentials
   cannot list or call write tools over MCP. The migration, handler, and MCP
   regressions pass; scope labels are translated in all six locales. The latest
-  full `make test` gate passes at 63.3% coverage and includes staticcheck,
+  full `make test` gate passes at 63.5% coverage and includes staticcheck,
   `go vet`, govulncheck, shell checks, and binary/API/Tor/I2P validation; a
   separate golangci-lint run reports zero issues.
   When `server.privacy.data.sold` is true, privacy and preferences pages now
@@ -841,66 +864,6 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## Medium (P2)
 
-- [ ] Complete the frontend's no-JavaScript-first export and print flows and
-  offline behavior for previously viewed public pages. Cache eligibility now
-  follows the shared public route registry for browse, compare, whatis, help,
-  security, and docs pages, while excluding pages with their own search form;
-  man exports remain excluded. The worker caches only eligible public
-  documents, synthesizes its fallback from
-  translated strings stored by the page, and never serves `/offline.html` or
-  caches API responses. Its versioned cache is capped at 50 MiB, static assets
-  expire after seven days, and writes check browser storage quota. Focused tests
-  cover cache eligibility and assert the limit/expiry/quota policy is emitted.
-  Browser E2E confirms API requests remain network-only and an uncached private
-  form receives the synthesized fallback. The public man-page bookmark test
-  remains failing: `Cache.match` from page code cannot match the stored response
-  while honoring its required `Vary: Accept, User-Agent, Cookie,
-  Accept-Language` fields. AI.md line 25334 forbids `ignoreVary`, and this
-  browser-managed header mismatch is recorded in
-  `~/Projects/github/apimgr/TODO.API.md`. Resolve the AI.md requirement before
-  completing the offline export flow. Its fixture now seeds the server's
-  configured `data/db/server.db` path. The earlier full core Docker suite passed
-  before the latest changes; rerun it after implementation is complete. A browser
-  with JavaScript disabled now verifies direct text, Markdown, JSON, raw, PDF,
-  EPUB, MOBI, standalone HTML, and print-friendly links, content types, and native download versus
-  print-response headers, then follows the print route. Individual export
-  responses now set safe attachment filenames, while print-friendly HTML stays
-  inline; ordinary `/man/...` routes are separate from the downloadable `.html`
-  export. The focused browser check covers navigation and disposition behavior.
-  Server-rendered copy and bookmark controls now start hidden and become visible
-  only after the script attaches their handlers; shared page-shell tests enforce
-  that no-JavaScript behavior.
-  Terminal text conversion now splits overlong words in tables and clamps cell
-  padding, preventing a panic on long catalog titles; the `/browse` smoke test
-  passes with the full test gate.
-  The home-page
-  install section now captures the browser-native PWA prompt and gives
-  translated Add to Home Screen instructions on supported iOS
-  devices. Its control stays in the page body and outside the fixed footer.
-  Browser E2E now covers and passes prompt acceptance, dismissal, installed
-  state, and the iOS instructions. MOBI downloads produce a deterministic KF8
-  book, matching the documented reader support.
-  The bookmark manager now stores the IDEA.md array schema, migrates legacy
-  object data, renders a safe browser-local list, and merges validated imports.
-  Import uses a native multipart form without JavaScript. Export is available
-  after an explicit action when JavaScript is enabled, generates a local file,
-  and never sends bookmark records to the server. Browser E2E coverage verifies
-  both behaviors. An explicit browser-local action now downloads a standalone
-  HTML book with a table of contents from public man-page documents already in
-  this browser's offline cache. It does not request bookmark-derived URLs and
-  reports uncached pages; active elements and event attributes are removed,
-  source/license attribution remains in the cached page, and external images
-  are not fetched. A focused E2E regression verifies the offline-cache input,
-  safe bundle output, zero export requests, and hidden no-JavaScript control.
-  Per-page exports now use a native GET form for format, language, TOC, TLDR,
-  SEE ALSO pages, and matching pages from all platforms. The handlers preserve
-  the selected language and filter related pages by platform, language,
-  availability, and geo-access rules; translations and API docs cover the
-  query contract. Docker Go tests pass for option rendering and bundles, and
-  the PART 16 browser matrix passes with the form's disclosure closed. The
-  remaining work is the offline Cache API mismatch recorded in TODO.API.md;
-  after the template contract is clarified, verify public-page variants and
-  the bookmark bundle end to end.
 - [ ] Finish overlay-network compliance. Tor now uses the PART 32 torrc and
   control-port process with a dedicated PROXY-protocol backend listener, and
   Docker runtime health checks cover its hidden service. I2P now has a SAM

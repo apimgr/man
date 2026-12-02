@@ -151,6 +151,7 @@ casman --maintenance security list
 casman --maintenance security show TRACKING_ID
 casman --maintenance security export TRACKING_ID --output report.asc
 casman --maintenance security update TRACKING_ID --status triaged --comment "Review started"
+casman --maintenance security update TRACKING_ID --cve CVE-2026-12345
 casman --maintenance secret rotate installation_secret
 casman --maintenance secret rotate encryption_key
 ```
@@ -168,11 +169,14 @@ database together; losing the private key prevents decrypting PGP-encrypted
 reports.
 
 The report commands list metadata without exposing report bodies. `show`
-displays report metadata and the researcher's comment; `export` writes only the
-encrypted message. Update report status, comment, disclosure date, or severity
-with `--maintenance security update`; when SMTP and the encrypted contact are
-available, the researcher receives a status notice. These maintenance actions
-are recorded in `{log_dir}/audit.log`.
+displays report metadata, the assigned CVE ID, and the researcher's comment;
+`export` writes only the encrypted message. Update report status, comment,
+disclosure date, severity, or CVE ID with `--maintenance security update`.
+CVE IDs must match `CVE-YYYY-NNNN` (four or more digits in the final field); a
+malformed ID is a usage error with exit code 2. A newly assigned or changed ID
+sends the researcher a CVE notice when SMTP and the encrypted contact are
+available. The notice contains only the tracking ID, current status, and CVE ID.
+These maintenance actions are recorded in `{log_dir}/audit.log`.
 
 Rotate the PGP private-key wrapping secret or the at-rest AES key with
 `casman --maintenance secret rotate installation_secret` or

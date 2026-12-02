@@ -435,7 +435,7 @@ ignored and the embedded default is used. Templates use `Subject: ...`, a
 `---` separator, and `{variable}` placeholders.
 
 Built-in template names are `security_alert`, `security_report_ack`,
-`security_report_status`, `backup_complete`, `backup_failed`, `ssl_expiring`,
+`security_report_status` (status changes and CVE assignment), `backup_complete`, `backup_failed`, `ssl_expiring`,
 `ssl_renewed`, `ssl_renewal_failed`, `scheduler_error`, `startup`, `shutdown`,
 `disk_low`, `database_error`, `update_available`, `update_installed`,
 `update_failed`, `update_staged`, `maintenance_recovered`, and `test`.
@@ -463,6 +463,9 @@ server:
     self_healing:
       retry_interval: 30s
       max_attempts: 0
+    cleanup:
+      disk_threshold: 90
+      log_retention_days: 7
     notify:
       on_enter: true
       on_exit: true
@@ -477,14 +480,29 @@ cli:
     require_auth: false
 ```
 
-Database schema-migration recovery retries every `retry_interval` (a positive
-Go duration; default `30s`). `max_attempts: 0` retries forever. A positive cap
-stops retries after that many failed attempts; health then reports
-`exhausted: true` and an operator must resolve the cause and restart the server.
-Changes to the retry interval and cap apply when configuration reloads.
+Database connection and write failures, plus required configuration and
+storage path read/write failures, enter maintenance. The server keeps health
+checks available and rejects writes with `503`; reads continue where the
+remaining dependencies can serve them. Filesystem probes cover `server.yml`,
+`yaml.d/*`, and configured config, data, database, log, backup, SSL, and
+security directories. Health reports filesystem incidents under `checks.disk`
+and keeps the database result independent.
 
-`notify.on_enter` sends a database-maintenance notice, and `notify.on_exit`
-sends a localized recovery notice after self-healing or a successful restart.
+When a configured volume reaches `cleanup.disk_threshold`, maintenance cleanup
+removes managed log archives older than `cleanup.log_retention_days`, stale
+EPUB export temp directories older than 24 hours, and backups beyond the
+configured backup retention. It logs the space recovered. The cleanup uses the
+configured storage paths; it does not move application data to a different
+directory.
+
+Self-healing retries every `retry_interval` (a positive Go duration; default
+`30s`). `max_attempts: 0` retries forever. A positive cap stops retries after
+that many failed attempts; health then reports `exhausted: true` and an
+operator must resolve the cause and restart the server. Changes to the retry
+interval and cap apply when configuration reloads.
+
+`notify.on_enter` sends a maintenance notice, and `notify.on_exit` sends a
+localized recovery notice after self-healing or a successful restart.
 
 `branch` accepts `stable`, `beta`, or `devel` (`daily`, `rolling`, `dev`, and
 `development` are normalized to `devel`). Scheduled checks only install when

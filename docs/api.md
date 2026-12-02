@@ -52,14 +52,19 @@ format.
 
 ### Maintenance responses
 
-When the database is in maintenance, write requests receive `503` with
-`error: "MAINTENANCE"`, a `details.reason` of `database_schema_migration`,
-`database_connection`, or `database_write`, and `details.self_healing: true`.
-Responses include `Retry-After: 30`, `X-Maintenance-Mode: true`, and
-`X-Maintenance-Reason` with the same reason. Reads and health checks remain
-available when the database or its configured usable cache can serve them.
-GraphQL reports the maintenance code in `errors[].extensions`; MCP returns a
-JSON-RPC error with the same details in its `data` field.
+When the database or a required filesystem path is in maintenance, write
+requests receive `503` with `error: "MAINTENANCE"` and a `details.reason` of
+`database_schema_migration`, `database_connection`, `database_write`,
+`filesystem_read`, or `filesystem_write`. `details.self_healing` is `true` while
+retries remain and `false` after the configured attempt limit is exhausted.
+While retries remain, responses include `Retry-After: 30`; after retries are
+exhausted, the header is omitted. Responses always include
+`X-Maintenance-Mode: true` and `X-Maintenance-Reason` with the same reason.
+Health checks remain available;
+read operations continue where the remaining database and filesystem paths
+can serve them. The health response marks the database and disk checks
+independently. GraphQL reports the maintenance code in `errors[].extensions`;
+MCP returns a JSON-RPC error with the same details in its `data` field.
 
 ### Man Page Endpoints
 
@@ -405,12 +410,13 @@ The `/server/preferences/bookmarks` page lists and manages browser-local
 bookmarks. JavaScript reads and writes the documented localStorage array and
 merges validated imports into this browser. Export is available only after
 JavaScript attaches its handler and the visitor explicitly selects Export; the
-JSON file is generated in the browser and the bookmark list, tags, and timestamps
-are never sent in a request, URL, log, or server response. The separate
-bookmarked-pages HTML book is also generated in the browser, using only public
-man-page documents already present in this browser's offline cache; it does not
-fetch uncached pages. Open any missing page while online before creating the
-book. Import uses a native multipart POST form. Without
+JSON file is generated in the browser. Tags and timestamps remain local; only
+the public page paths needed to build the separate bundle are requested after
+the visitor starts that action. The separate
+bookmarked-pages HTML book is also generated in the browser after an explicit
+action. It requests each public man-page URL without credentials, then removes
+active elements, event attributes, and external images from the standalone
+document. Import uses a native multipart POST form. Without
 JavaScript, the server validates the selected file and returns a normalized
 attachment; with JavaScript, the validated records are merged into localStorage.
 Import responses are not cached and set `Referrer-Policy: no-referrer`.

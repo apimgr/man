@@ -78,12 +78,13 @@ backup, GeoIP, and Tor settings. Use the documented CLI flags and maintenance
 commands for operations; there is no browser-based administration or
 configuration restore page.
 
-When a SQLite schema migration fails, the server keeps read operations and
-health checks available while retrying the migration. Write requests receive
-`503 Service Unavailable`; the health response reports maintenance status.
-Retries use `server.maintenance.self_healing.retry_interval` (default `30s`)
-and stop at `max_attempts` when it is positive (`0` means unlimited). When the
-cap is reached, health reports exhausted retries and the audit log records
+When a database connection or write fails, or a required filesystem read or
+write fails, the server keeps health checks available and retries recovery.
+Write requests receive `503 Service Unavailable`; the health response reports
+the cause, retry state, and component check. Retries use
+`server.maintenance.self_healing.retry_interval` (default `30s`) and stop at
+`max_attempts` when it is positive (`0` means unlimited). When the cap is
+reached, health reports exhausted retries and the audit log records
 `server.self_healing_exhausted`; resolve the cause and restart the server.
 Maintenance transition events are recorded when a request observes a state
 change.
@@ -174,17 +175,20 @@ casman --maintenance security list
 casman --maintenance security show TRACKING_ID
 casman --maintenance security export TRACKING_ID --output report.asc
 casman --maintenance security update TRACKING_ID --status triaged
+casman --maintenance security update TRACKING_ID --cve CVE-2026-12345
 ```
 
 Use `--status` to filter the list. `show` does not display the report body;
 `export` writes the encrypted report for decryption with the project key.
 Updates can also set `--comment`, `--disclosure-date YYYY-MM-DD`, and
-`--severity`. A status change sends the researcher a notice only when SMTP is
-available. That message contains the tracking ID and status; report content,
-operator comments, and disclosure dates are never included. If the researcher
-submitted an OpenPGP key, the complete notice (including its subject) is
-encrypted to that key. The notice uses the locale stored with the report and
-the `security_report_status` template.
+`--severity`, and `--cve CVE-YYYY-NNNN`. A malformed CVE ID is a usage error
+with exit code 2. A status change sends the researcher a status notice, and a
+new or changed CVE ID sends a CVE assignment notice, only when SMTP is
+available. The notices contain the tracking ID, current status, and assigned
+CVE ID when present; report content, operator comments, and disclosure dates
+are never included. If the researcher submitted an OpenPGP key, the complete
+notice (including its subject) is encrypted to that key. Notices use the locale
+stored with the report and the `security_report_status` template.
 
 Manage the project OpenPGP key with `casman --maintenance pgp generate`,
 `publish`, `rotate`, `export public`, `export private PATH`, `import FILE`, or
