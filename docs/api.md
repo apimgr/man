@@ -52,14 +52,14 @@ format.
 
 ### Maintenance responses
 
-When a database schema migration is degraded, write requests receive `503`
-with `error: "MAINTENANCE"`, a `details.reason` of
-`database_schema_migration`, and `details.self_healing: true`. Responses include
-`Retry-After: 30`, `X-Maintenance-Mode: true`, and
-`X-Maintenance-Reason: database_schema_migration`. Reads and health checks
-remain available during migration retries. GraphQL reports the maintenance
-code in `errors[].extensions`; MCP returns a JSON-RPC error with the same
-details in its `data` field.
+When the database is in maintenance, write requests receive `503` with
+`error: "MAINTENANCE"`, a `details.reason` of `database_schema_migration`,
+`database_connection`, or `database_write`, and `details.self_healing: true`.
+Responses include `Retry-After: 30`, `X-Maintenance-Mode: true`, and
+`X-Maintenance-Reason` with the same reason. Reads and health checks remain
+available when the database or its configured usable cache can serve them.
+GraphQL reports the maintenance code in `errors[].extensions`; MCP returns a
+JSON-RPC error with the same details in its `data` field.
 
 ### Man Page Endpoints
 
@@ -230,6 +230,9 @@ POST accepts a JSON object with required `query` and optional `variables` and
 `operationName`. GET uses the same names as query parameters; `variables` is a
 JSON-encoded object. These fields are also published as the GraphQL operation's
 OpenAPI and MCP input schemas.
+A GET without `query` returns `422 Unprocessable Content` with
+`Content-Type: application/graphql-response+json` and an error stating
+`Missing required query parameter: query`; the response has no `data` field.
 The schema is read-only and exposes these query fields:
 
 | Field | Arguments | Result |

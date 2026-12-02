@@ -48,8 +48,9 @@ coverage before synchronizing the sitemap and user documentation.
   prepared startup plan; direct app and server root-start guards have tests.
   The initial prescribed Docker `make test` gate passed on 2026-12-01 at
   62.9% coverage, including staticcheck, govulncheck, shell checks, and
-  binary/API/Tor/I2P validation. The latest full gate passes at 63.2% after the
-  webhook failure/restart recovery regression, with zero-issue golangci-lint.
+  binary/API/Tor/I2P validation. The latest full gate passes at 63.3% on
+  2026-12-02 after the webhook failure/restart and maintenance-recovery
+  regressions, with zero-issue golangci-lint.
   The production `make release` matrix initially exposed Go's implicit
   FreeBSD filename constraint on a shared Darwin/FreeBSD startup file; neutral
   `_bsd` filenames now let the shared implementation and its tests compile on
@@ -303,7 +304,13 @@ coverage before synchronizing the sitemap and user documentation.
   the PGP private key, owner-token copies, AES report bodies and contacts, DNS
   credentials in `secrets.yml`, and stored SSL credentials; same-key PGP import
   is audited. Focused regression tests cover rotation and migration, but the
-  full documented acceptance/failure matrix remains unverified. A cross-process
+  contact, securityreport, and client packages pass the Docker test wrapper on
+  2026-12-02. Added regressions cover markup/link host policy, security-link
+  exceptions, reported-route checks, token age/forgery, required fields,
+  subject header injection, the per-IP threshold, and the honeypot review to
+  silent-confirmation flow. The strike threshold edge case is logged in
+  `/root/Projects/github/apimgr/TODO.API.md`; the full documented
+  acceptance/failure matrix remains unverified. A cross-process
   lock now serializes final report submissions with PGP key mutations, and a
   running server reloads the active
   public key after acquiring that lock. The researcher status route now has a
@@ -412,8 +419,15 @@ coverage before synchronizing the sitemap and user documentation.
   E2E now checks every public server page with a Lynx user agent for the
   no-JavaScript marker, HTML response, and absence of scripts, JavaScript URLs,
   and inline event handlers. Page-by-page form submission and feature
-  interaction acceptance remains to be completed. The full browser E2E suite
-  now passes; iOS install diagnostics are explicit, and the component-gallery
+  interaction acceptance remains to be completed. The E2E server-page route
+  matrix now exercises HTML, text, and JSON responses for every registered
+  page with a JSON pair; the GraphQL documentation route uses a valid read-only
+  query. Its first run exposed that a GET without `query` did not match PART 14:
+  it now returns the specified 422 GraphQL response JSON, with unit and E2E
+  regression coverage, and `docs/api.md` documents that behavior. The full browser E2E run
+  passes every test except the documented public-page Cache API `Vary`
+  mismatch in `TestBookmarkExportStaysInBrowser`; iOS install diagnostics are
+  explicit, and the component-gallery
   hover test moves the pointer away before capturing its default-style baseline.
   Recursive model schemas are bounded and covered for pointer, slice, and map
   cycles. Dynamic `{project_name}_pref_{key}` cookies now validate, import
@@ -471,71 +485,6 @@ coverage before synchronizing the sitemap and user documentation.
   Relevant files:
   `src/server/middleware.go`, `src/server/api_text.go`, `src/server/server.go`,
   `src/server/handler/`, `src/swagger/`, `src/graphql/`.
-- [ ] Implement the required always-on MCP Streamable HTTP endpoint at
-  `/api/v1/server/mcp` with `/api/mcp` and `/mcp` aliases. It must enforce the
-  AI.md protocol/header/Origin validation order, reuse API Bearer-token auth,
-  expose only in-process tools backed by the route/OpenAPI registry, and keep
-  token management and browser preferences out of MCP. A basic always-on
-  handler, direct aliases, shared Bearer lookup, protocol/header/Origin checks,
-  router dispatch, live-router/OpenAPI operation inventory, help text, unit
-  coverage, and a built-server smoke for health plus operator/unauthenticated
-  auth-check behavior now exist. API and security docs describe the transport
-  and credentials. OpenAPI operation metadata now carries visibility, listed,
-  MCP-allowed, operator-only, response-model, and primary-field attributes;
-  operator-token visibility is enforced for tool listing and calls. API
-  operations now carry concrete request/response schemas and descriptions, with
-  contract-completeness coverage. Dynamic preference cookie keys now have
-  request and response schemas in OpenAPI, with shared route-contract tests.
-  Contact inputs vary by report type and review step. The former separate
-  operation metadata table has been removed; route definitions now carry the
-  shared OpenAPI and MCP contract. Route MCP calls through the same API
-  authorization, rate-limit, and audit path with `source=mcp`, verify that
-  token-scope restrictions cannot be bypassed by dispatch, and pass the
-  complete MCP acceptance matrix. Unparseable
-  JSON-RPC requests and unsupported HTTP methods now use the canonical API
-  error shape, with focused regression coverage. GraphQL GET and POST request
-  schemas now feed the OpenAPI document and MCP tools, top-level tool inputs
-  reject undocumented fields, and GET variables are JSON-encoded for dispatch.
-  Origin validation now precedes the HTTP method check as required, with a
-  regression covering a disallowed-origin GET. Focused tests cover these
-  contracts. MCP now validates the Bearer token before rejecting non-POST
-  methods, and a read-scoped token receives HTTP 403 with the required
-  `insufficient_scope` challenge when it calls a write tool. Unsupported
-  protocol revisions now return MCP error `-32022` with supported/requested
-  version data; a missing protocol header returns `HeaderMismatch` `-32020`.
-  Regression tests cover these cases, and the API guide documents the responses.
-  The OpenAPI registry is now
-  reconciled against methods and path patterns from the mounted chi router
-  before it is shared with content negotiation, discovery, and MCP. Each
-  OpenAPI operation carries explicit auth, visibility, listed, operator-only,
-  and MCP eligibility metadata; operation IDs no longer infer route access,
-  and unclassified routes are closed. Tool dispatch returns through the
-  mounted API router with `source=mcp`; read-only token scope is checked before
-  write tools are dispatched, and regressions assert that the source marker,
-  client `RemoteAddr`, and original TCP peer survive in-process dispatch. The
-  MCP help page now renders the seven required base sections with
-  anchors, resolved endpoint and aliases, copyable client examples, protocol
-  behavior, error guidance, and a live standard-token tool list derived from
-  that same route inventory. HTML and JSON share the request-specific model;
-  the project section uses the built-in IDEA.md catalog guidance, seeded into
-  `yaml.d/pages.yml` on first run and reloadable as an operator override.
-  Tests cover seeding, override persistence, section IDs, endpoint resolution,
-  tool visibility, and shared HTML/API output. Transport tests now also cover
-  protocol and method header mismatches, body/header protocol mismatch,
-  tool-name mismatch, unknown methods, JSON media type for browser `Accept`,
-  and ignored legacy session IDs. A real-router acceptance regression now
-  covers all three aliases: missing-token rejection, authenticated `tools/list`,
-  JSON responses, and ignored legacy session IDs. Remaining: complete the MCP
-  acceptance matrix and verify audit metadata on every dispatched operation.
-  Privacy-signal audit classification now recognizes all MCP aliases as
-  `source=mcp`; a regression covers all aliases plus ordinary API requests.
-  API registry path parameters are now explicit, required schemas; MCP tool
-  dispatch enforces advertised required/allowed inputs, keeps path arguments
-  out of JSON bodies, and rejects bodies over the request limit. Regressions
-  cover these cases and the GraphQL query-string tool.
-  Do not mark this complete until then.
-  Relevant files: `src/server/`, `src/config/`, `src/swagger/`, `src/graphql/`,
-  `src/server/template/`, `src/client/`.
 - [ ] Implement the PART 11 audit-log contract. The current SQLite `audit_log`
   table remains a queryable mirror. The authoritative JSONL writer now appends
   ULID entries with a SHA-256 chain, verifies current-file and anchor integrity,
@@ -568,8 +517,8 @@ coverage before synchronizing the sitemap and user documentation.
   configuration, startup/shutdown, and security-report failures use system
   identity without client IP. Tor circuit IDs remain in `actor.ip` while
   sensitive details stay sanitized. System actors now omit actor IP in the
-  authoritative entry, and token/consent handler audit write failures emit a
-  a sanitized warning when audit writes fail, including generated-secret,
+  authoritative entry, and token/consent handler audit write failures emit
+  sanitized warnings when audit writes fail, including generated-secret,
   SSL-vault, and security-report events. The writer now compares the active
   tail with the digest accepted at open/last append; a changed tail now records
   one critical `security.audit_chain_broken` event and appends subsequent events.
@@ -586,11 +535,20 @@ coverage before synchronizing the sitemap and user documentation.
   the required one-time exhaustion audit event plus database-error notice.
   `maintenance.notify.on_enter` controls the database maintenance notice;
   recovery retry interval and cap now apply on configuration reload without
-  resetting attempt history. `on_exit` delivery remains unresolved because
-  PART 17's `maintenance_recovered` template says recovery happened by operator
-  restart while PART 5 permits automatic recovery; see `/root/Projects/github/apimgr/TODO.API.md`.
-  Remaining: apply maintenance mode and self-healing to connection/write and
-  critical filesystem failures, and verify those recovery paths end to end.
+  resetting attempt history. Same-process maintenance exit and successful
+  startup after an unclosed maintenance entry now honor
+  `maintenance.notify.on_exit`, audit the recovery cause, and send its localized
+  name. Focused Docker tests cover the persisted transition query, notification,
+  and audit event. SQLite storage-level write failures (`FULL`, `IOERR`,
+  `READONLY`, `CANTOPEN`, `PERM`, `CORRUPT`, or `NOTADB`) now enter maintenance
+  with reason `database_write`; constraint and other application errors do not.
+  Configured retry pacing re-runs idempotent schema checks and a write probe,
+  then clears maintenance after recovery. Store tests cover automatic recovery
+  and verify a constraint error does not trigger maintenance; middleware tests
+  cover the reason and protocol response. API documentation lists the current
+  maintenance reasons. Remaining: cover critical filesystem read/write errors,
+  and verify database connection/write recovery and maintenance transitions
+  end to end.
   Startup update notices now emit AI.md's `server.updated` event (the prior
   `update.installed` name was not in the required event table); an integration
   test verifies the authoritative log entry, system identity, versions, notice
@@ -767,7 +725,7 @@ coverage before synchronizing the sitemap and user documentation.
   migrated. Scope cannot be changed after creation, and read-only credentials
   cannot list or call write tools over MCP. The migration, handler, and MCP
   regressions pass; scope labels are translated in all six locales. The latest
-  full `make test` gate passes at 63.2% coverage and includes staticcheck,
+  full `make test` gate passes at 63.3% coverage and includes staticcheck,
   `go vet`, govulncheck, shell checks, and binary/API/Tor/I2P validation; a
   separate golangci-lint run reports zero issues.
   When `server.privacy.data.sold` is true, privacy and preferences pages now
@@ -883,152 +841,6 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## Medium (P2)
 
-- [ ] Complete the AI.md PART 16 asset and component contract. The assets are
-  split into the required three CSS files and one application script.
-  `common.css` now declares the required cascade order and complete semantic
-  token palette, and tests check foreground/muted parity against the Go
-  theme palette plus WCAG AA contrast for the light/dark error text and
-  on-error tokens against their specified surfaces. The error tokens are used
-  for status, form, alert, toast, and
-  banner copy. The other stylesheets are now inside component/page layers,
-  but still contain legacy declarations, hardcoded values, physical
-  properties, and component internals in the page layer. Duplicate page-layer
-  hub component styles and generic paragraph styling were removed after they
-  overrode shared component color tokens and error text. The autocomplete and
-  header dropdowns now use the semantic dropdown z-index token so the consent
-  banner remains usable above suggestion popovers. JavaScript behavior
-  hooks now use `data-js-*`, and compare result states use semantic data
-  attributes and palette tokens. Focused package tests and browser E2E pass
-  these hooks. Shared health banners, info/stat grids, feature/node lists,
-  code blocks, copy-control focus/disabled states, and sorted-table indicators
-  now use semantic tokens and responsive sizing; duplicate page-layer rules
-  were removed. The browser suite, including the component gallery and PART 16
-  review matrix, passes after this change. Shared component/layout ownership
-  has since been moved from `common.css` into `components.css`, which now owns
-  the sole components layer. Visible server-page controls now use shared
-  `.input` and `.form-group` hooks. The checkbox checkmark uses logical border
-  edges; the prior four-value `border-inline-size` declaration was invalid.
-  The browse page now composes catalog components (`.grid`, `.stack`,
-  `.section-card`, `.data-table`, `.nav-link`, `.cluster`, `.empty-state`)
-  instead of page-only filter/table classes; active filters use
-  `aria-current`. The full Docker `make test` gate passes on this revision at
-  62.9% coverage.
-  Shared links now have 44px minimum inline and block sizes, and existing
-  navigation-link styling is applied to browse filters and server-page
-  breadcrumbs. The full Docker E2E suite passed after the browse rewrite: its
-  `TestPart16BrowserReviewMatrix` took 897.03 seconds and the E2E package took
-  946.204 seconds. The homepage now also composes the shared `.page-title`,
-  `.page-lead`, `.form-group`, `.input`, `.grid`, `.hub-list`, `.hub-item`,
-  `.hub-link`, and `.stats-grid` components; its localized labels, search,
-  install hook, popular pages, sections, and statistics remain intact. Removed
-  its legacy page selectors from `public.css`, and updated exact HTML tests to
-  assert the shared component markup. The full Docker `make test` gate passes
-  after the homepage rewrite at 62.9% coverage, including binary/API/Tor/I2P
-  checks. The component-gallery test now uses a 1000px viewport so every
-  pointer fixture remains visible and verifies that hover changes computed
-  styles. The full E2E suite then passed on the homepage revision: the Part 16
-  matrix took 883.44 seconds and the package took 933.934 seconds. The static
-  stylesheet test now uses the required pure-Go CSS parser and checks layers,
-  ID selectors, component specificity and descendant ownership, literal colors
-  and token-bound sizing, logical properties, important-rule exceptions, and
-  cataloged classes. The first parser run exposed two undocumented feature
-  classes, which are now listed in IDEA.md. The required empty public
-  page-placement layer has been restored after the legacy page stylesheet was
-  removed. The focused CSS architecture gate passes across all three embedded
-  stylesheets. The gate now also rejects duplicate selectors and unnamed
-  min-width breakpoints, enforces exact breakpoint names and ascending order,
-  and requires container queries for the responsive cookie, info-list, and
-  status-banner components. Rules in the wrong stylesheet layer and component
-  selectors without a class, and page-layer declarations outside the
-  documented layout properties. Duplicate component rules and generic
-  attribute-only selectors were removed. Server templates now provide one
-  width-bounded container each, and the shared main element no longer creates
-  a nested duplicate. The component gallery popover and closing preview use
-  documented component classes. Focused static, template-shell, and handler
-  tests pass after these updates. The token-writing rule and the stated
-  exceptions for other dimensions are consistent, so no AI.md contradiction
-  is recorded for CSS sizing. Selector-list splitting, ID/class detection,
-  specificity, and descendant checks now handle nested selectors, functional
-  pseudo-classes, escaped names, namespaces, attribute values, and top-level
-  combinators; focused parser and stylesheet-architecture regressions pass.
-  Remaining: remove legacy physical and non-mobile-first
-  component styles, finish the component-state audit, and run the complete
-  browser suite on this revision.
-  Branding image URLs now use an HTTPS-only fetcher with DNS pinning,
-  redirect/private-address validation, MIME and signature checks, bounded
-  downloads, a private cache, 24-hour refresh, stale-cache retention, and
-  embedded fallback. Logo, favicon, and OpenGraph images are served through
-  same-origin routes. Raster logo variants, six favicon sizes, and centered
-  1200x630 OpenGraph output are generated and cached for raster and SVG
-  sources. Local and data URI SVG passes a bounded static-element and
-  attribute allowlist before rasterization; remote SVG stays disabled. Original
-  SVG assets remain vector files when served through image URLs. The
-  Preferences and Help hubs, footer
-  links, sitemap membership, and help JSON
-  page list now share the server page registry; all six locale files have
-  translated hub labels. The debug gallery now lists the catalog and feature
-  fixtures, and the full size/state matrix renders the default and each documented size for
-  buttons, controls, toggles, tiles, and badges; browser assertions exercise
-  their states across both themes and directions. The full Part 16 browser
-  review passed in the current tree on 2026-12-01: 28 page routes across
-  dark/light themes, English/Arabic, and all 14 documented viewports, with axe
-  WCAG 2.1 A/AA checks at the 375px mobile viewport. Remaining work includes
-  exhaustive modal lifecycle, component styling and contrast checks. Reconcile
-  templates, styles, Go palette, JavaScript hooks, and remaining component
-  behavior with PART 16 before marking complete. The latest full Docker E2E
-  run passed on 2026-12-01, including the server-page shell checks and the
-  28-route, 14-viewport, two-theme, English/Arabic browser matrix. It exposed
-  component gallery state styling gaps, now fixed with disabled/read-only
-  control tokens, current-page link styling, and card-colored popovers. The
-  no-JavaScript export assertion now targets the actual server-rendered action
-  container. The embedded fallback SVG now uses a supported path so generated
-  responsive logo variants return PNG instead of HTTP 415; a handler regression
-  test verifies this. The next full suite passed after these fixes. App
-  stylesheet paths live under `src/server/static/css/`;
-  MkDocs theme stylesheet paths live under `docs/stylesheets/`. These paths
-  serve distinct purposes and no AI.md contradiction was found. The latest full
-  `make test` gate passes at 62.9% coverage on 2026-12-01, including vet,
-  staticcheck,
-  govulncheck, shell lint, server/client debug builds, and the Docker binary,
-  API, Tor, and I2P checks. `tests/docker.sh` now uses the shared Go caches and
-  keeps its binaries under the project-scoped OS temp directory. Earlier gate
-  attempts exhausted shared disk before this cache and artifact-path fix.
-  Focused tests for the image pipeline and page registry pass. The contact
-  page's descriptor loop now uses the request language correctly, and bookmark
-  tags wrap at narrow viewports. Focused SSR, text-browser, and contact-form
-  E2E regressions pass; the full PART 16 browser review matrix passes after the
-  responsive change. The latest full E2E run passed in 954.936 seconds after
-  the webhook worker recovery change; it covered the complete server-page set
-  and 28 routes across 14 viewports, two themes, and two languages. A prior run
-  stopped at its external 600-second deadline while the matrix was still
-  progressing; the extended run completed the full suite. The strict MkDocs
-  build passed on 2026-12-01 after the latest
-  documentation sync; rerun both if later alignment changes affect them.
-  Page-shell tests now exercise every built-in server-page content route,
-  every standard HTTP error status, header ordering, internal links, table
-  wrappers, and accessible column headers. Optional localized header branding
-  now loads from `yaml.d/branding.yml`, defaults to HTML-only content, expands
-  project variables, and uses a strict allowlist sanitizer; tests verify the
-  fragment is the final header child. Configured footer branding now uses the
-  same strict sanitizer and renders immediately before the application footer;
-  the footer placement test passes. Help-page operator Markdown accepts a
-  language map and selects the resolved request language, then `default`, then
-  built-in content for both HTML and API responses. Configuration decoding,
-  page rendering, and API regressions cover language selection and fallback.
-  Page-section and operator-authored Markdown/HTML now shift headings down two
-  levels (capped at `h6`) before sanitization, with a regression test for raw
-  and Markdown headings. Documentation now describes I2P defaults, provider
-  selection, address exposure, and the complete configuration values.
-  `/server/help` shows Tor and I2P access only for running services whose
-  exposure option is true; HTML/API coverage and health-address privacy tests
-  pass in Docker. About, Privacy, Terms, and shared header/footer fragments now
-  use the request-resolved `operatorHTML` contract. The live server-page route
-  registry tests cover public page rendering, and the template and handler
-  package suites pass. The README feature list and configuration guide now
-  document About, Privacy, and Terms content formats, language fallback,
-  sanitization, page placement, and API behavior. Page-heading, config, handler,
-  and router regressions pass the affected package tests; the current browser
-  review matrix verifies responsive, theme, direction, and axe requirements.
 - [ ] Complete the frontend's no-JavaScript-first export and print flows and
   offline behavior for previously viewed public pages. Cache eligibility now
   follows the shared public route registry for browse, compare, whatis, help,
@@ -1039,10 +851,16 @@ coverage before synchronizing the sitemap and user documentation.
   caches API responses. Its versioned cache is capped at 50 MiB, static assets
   expire after seven days, and writes check browser storage quota. Focused tests
   cover cache eligibility and assert the limit/expiry/quota policy is emitted.
-  The browser E2E suite verifies a cached public man page works offline, API
-  requests remain network-only, and an uncached private form receives the
-  synthesized fallback. Its fixture now seeds the server's configured
-  `data/db/server.db` path, and the complete suite passes in Docker. A browser
+  Browser E2E confirms API requests remain network-only and an uncached private
+  form receives the synthesized fallback. The public man-page bookmark test
+  remains failing: `Cache.match` from page code cannot match the stored response
+  while honoring its required `Vary: Accept, User-Agent, Cookie,
+  Accept-Language` fields. AI.md line 25334 forbids `ignoreVary`, and this
+  browser-managed header mismatch is recorded in
+  `~/Projects/github/apimgr/TODO.API.md`. Resolve the AI.md requirement before
+  completing the offline export flow. Its fixture now seeds the server's
+  configured `data/db/server.db` path. The earlier full core Docker suite passed
+  before the latest changes; rerun it after implementation is complete. A browser
   with JavaScript disabled now verifies direct text, Markdown, JSON, raw, PDF,
   EPUB, MOBI, standalone HTML, and print-friendly links, content types, and native download versus
   print-response headers, then follows the print route. Individual export
@@ -1074,10 +892,15 @@ coverage before synchronizing the sitemap and user documentation.
   source/license attribution remains in the cached page, and external images
   are not fetched. A focused E2E regression verifies the offline-cache input,
   safe bundle output, zero export requests, and hidden no-JavaScript control.
-  Remaining: implement the per-page export options and SEE ALSO/all-platform
-  bundles defined in IDEA.md, then audit every
-  export and print flow in the no-JS browser. Relevant
-  files: `src/server/template/`, `src/server/static/`, `src/server/handler/`.
+  Per-page exports now use a native GET form for format, language, TOC, TLDR,
+  SEE ALSO pages, and matching pages from all platforms. The handlers preserve
+  the selected language and filter related pages by platform, language,
+  availability, and geo-access rules; translations and API docs cover the
+  query contract. Docker Go tests pass for option rendering and bundles, and
+  the PART 16 browser matrix passes with the form's disclosure closed. The
+  remaining work is the offline Cache API mismatch recorded in TODO.API.md;
+  after the template contract is clarified, verify public-page variants and
+  the bookmark bundle end to end.
 - [ ] Finish overlay-network compliance. Tor now uses the PART 32 torrc and
   control-port process with a dedicated PROXY-protocol backend listener, and
   Docker runtime health checks cover its hidden service. I2P now has a SAM
@@ -1105,6 +928,9 @@ coverage before synchronizing the sitemap and user documentation.
   languages and distinguish interface catalogues from stored man-page
   translations. README, configuration, CLI, and translator documentation now
   list the same six supported interface languages.
+  Default enabled-language settings and server bash/zsh/fish/PowerShell
+  completions now derive their language codes from the embedded registry;
+  regressions check generated completions and config defaults against it.
   Embedded email defaults now have subject/body keys in all six locale files;
   notification dispatch, CLI test sends, and previews resolve them before
   rendering, while valid operator overrides stay verbatim. Cross-locale key

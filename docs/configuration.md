@@ -446,7 +446,8 @@ operator-authored override is sent verbatim and is not translated.
 Server notification defaults include the application name, resolved FQDN, and
 application URL where applicable. Security alerts include the event, source IP,
 and details; SSL renewal failures include days until expiry and the next
-scheduled retry.
+scheduled retry. The `maintenance_recovered` template also supports
+`{recovery_cause}`, localized as automatic self-healing or an operator restart.
 
 An empty SMTP host enables upstream autodetection. Email stays disabled when
 no relay is available or the runtime FQDN cannot be resolved. A configured
@@ -481,6 +482,9 @@ Go duration; default `30s`). `max_attempts: 0` retries forever. A positive cap
 stops retries after that many failed attempts; health then reports
 `exhausted: true` and an operator must resolve the cause and restart the server.
 Changes to the retry interval and cap apply when configuration reloads.
+
+`notify.on_enter` sends a database-maintenance notice, and `notify.on_exit`
+sends a localized recovery notice after self-healing or a successful restart.
 
 `branch` accepts `stable`, `beta`, or `devel` (`daily`, `rolling`, `dev`, and
 `development` are normalized to `devel`). Scheduled checks only install when
