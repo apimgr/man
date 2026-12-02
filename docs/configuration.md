@@ -756,8 +756,45 @@ SQLite is the default database. For a remote libSQL/Turso database, set
 `authToken` query parameter, or an `https://` URL with
 `server.database.token` in `secrets.yml`. The `turso` driver name is an alias.
 Connection-pool settings apply to both drivers; invalid values use the defaults
-shown above. Local database files are created under `{data_dir}/db/` with
-owner-only permissions.
+shown above. Remote libSQL connections are recycled after at most ten seconds
+to avoid reusing expired Hrana streams. Local database files are created under
+`{data_dir}/db/` with owner-only permissions.
+
+The remote database can use a separate local SQLite read cache. It is disabled
+by default; when enabled, it keeps synchronized application data for fresh
+reads and optional read-only operation during a remote outage. The cache is a
+derived copy, not a second source of truth, and excludes generated secrets,
+audit records, and request rate counters. Its directory is mode `0700` and its
+database file is mode `0600`.
+
+```yaml
+server:
+  database:
+    driver: libsql
+    url: ${DATABASE_URL}
+    cache:
+      enabled: true
+      path: "{data_dir}/db/cache.db"
+      sync_interval: 30s
+      offline_mode: true
+      max_age: 1h
+```
+
+`offline_mode` defaults to `true` when the cache is enabled. A table is served
+from cache only after a successful sync and while its `max_age` freshness
+window remains valid; writes always require the remote database. After a
+successful remote write, the server refreshes the local cache before returning.
+A cache refresh failure does not undo the remote write; the server best-effort
+clears stale cache rows and a durable dirty marker blocks cached reads until a
+later synchronization succeeds. If the remote is unavailable and there is no
+usable cache, the server enters maintenance.
+Cache use is statement-scoped: reads through the database query helpers check
+the requested tables and freshness before falling back to cached rows. Callback
+reads using `DB.Read` continue to use the remote connection while offline,
+because arbitrary callback SQL cannot be checked against the cache exclusions.
+Man-page, browse, search, compare, and language routes return HTTP 503 when a
+required remote read is unavailable and no eligible cache can serve it; cached
+catalog reads remain available while the remote service is down.
 
 Other supported process settings include:
 

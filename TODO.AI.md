@@ -259,7 +259,12 @@ coverage before synchronizing the sitemap and user documentation.
   the GUI CLI compile gate with project-scoped temp output. The updated
   workflows pass YAML parsing, actionlint with only the required
   `ubuntu-26.04` label warning ignored, and the workflow pin policy. Remaining:
-  review each provider's full build/test, security, release, and coverage
+  unsafe `pull_request_target` trigger detection now runs from GitLab and
+  Jenkins policy stages as well as the GitHub, Gitea, and Forgejo stages.
+  Parsing the edited Jenkinsfile in Groovy exposed an invalid interpolation in
+  its policy shell block; the block now uses a literal Groovy string and the
+  Jenkinsfile parses successfully. All 16 provider YAML files parse as well.
+  Review each provider's full build/test, security, release, and coverage
   behavior, then confirm on the
   respective hosted/self-hosted runners. Keep provider-specific limitations
   documented and resolve any drift.
@@ -415,9 +420,11 @@ coverage before synchronizing the sitemap and user documentation.
   additively, appear in API reads, and round-trip through preference sync; the
   API guide documents this behavior. OpenAPI schemas describe dynamic
   preference keys in both request and response models, with a regression for
-  the shared response contract. Remaining: schema metadata is still maintained
-  separately from the single route contract required by AI.md; contact
-  requirements depend on report type and review step. The browse hub, section,
+  the shared response contract. Contact request schemas now use conditional
+  `oneOf` variants for report type, review step, security mode, and CAPTCHA
+  alternatives; regression coverage verifies the variants from the shared route
+  contract used by OpenAPI and MCP. Remaining: complete page-by-page form
+  submission and feature-interaction acceptance. The browse hub, section,
   and OS pages now map to matching paginated REST endpoints, and the GraphQL
   `browse` query exposes the same catalog result shape; focused routing, schema,
   and GraphQL tests cover these pairs. JSON error responses from handler helpers
@@ -479,11 +486,12 @@ coverage before synchronizing the sitemap and user documentation.
   operations now carry concrete request/response schemas and descriptions, with
   contract-completeness coverage. Dynamic preference cookie keys now have
   request and response schemas in OpenAPI, with shared route-contract tests.
-  Contact inputs vary by report type and review step, and OpenAPI metadata
-  still lives outside the required shared route value; route
-  MCP calls through the same API authorization, rate-limit, and audit path with
-  `source=mcp`, verify that token-scope restrictions cannot be bypassed by
-  dispatch; and pass the complete MCP acceptance matrix. Unparseable
+  Contact inputs vary by report type and review step. The former separate
+  operation metadata table has been removed; route definitions now carry the
+  shared OpenAPI and MCP contract. Route MCP calls through the same API
+  authorization, rate-limit, and audit path with `source=mcp`, verify that
+  token-scope restrictions cannot be bypassed by dispatch, and pass the
+  complete MCP acceptance matrix. Unparseable
   JSON-RPC requests and unsupported HTTP methods now use the canonical API
   error shape, with focused regression coverage. GraphQL GET and POST request
   schemas now feed the OpenAPI document and MCP tools, top-level tool inputs
@@ -519,6 +527,8 @@ coverage before synchronizing the sitemap and user documentation.
   covers all three aliases: missing-token rejection, authenticated `tools/list`,
   JSON responses, and ignored legacy session IDs. Remaining: complete the MCP
   acceptance matrix and verify audit metadata on every dispatched operation.
+  Privacy-signal audit classification now recognizes all MCP aliases as
+  `source=mcp`; a regression covers all aliases plus ordinary API requests.
   API registry path parameters are now explicit, required schemas; MCP tool
   dispatch enforces advertised required/allowed inputs, keeps path arguments
   out of JSON bodies, and rejects bodies over the request limit. Regressions
@@ -789,16 +799,39 @@ coverage before synchronizing the sitemap and user documentation.
   (PART 2, PART 10, and PART 14), then finish its integration with PART 21.
   Runtime storage now opens remote libSQL with configured pools, maps
   application tables/indexes into the shared `srv_` namespace, and supports
-  remote application-secret export and restore callbacks. Remaining: implement
-  optional SQLite cache synchronization and connection health/retry behavior.
+  remote application-secret export and restore callbacks. The optional private
+  SQLite cache now synchronizes rows and deletions atomically, respects table
+  freshness, rebuilds the local man-page FTS index, persists dirty generations,
+  supports offline startup, and defers secret initialization until recovery.
+  Focused tests cover synchronization, age and sensitivity gates, offline startup,
+  recovery callbacks, and concurrent invalidation. `DB.Read` now stays on the
+  remote connection while offline because callback SQL cannot be safely checked
+  against cache exclusions; its regression test prevents unsafe fallback.
+  Configuration docs cover cache defaults, modes, freshness, and this query
+  policy. A Docker integration test now starts upstream sqld, verifies catalog
+  startup and paged cache synchronization, serves a man page while sqld is
+  stopped, and verifies health after recovery. Remote timestamp scans now accept
+  both SQLite `time.Time` values and libSQL text/integer values. The offline
+  test waits for both the table watermark and the global dirty marker to clear
+  before taking sqld offline. Successful remote writes now synchronously
+  refresh the cache before returning; a cache-sync failure does not change the
+  remote success response and leaves a durable dirty marker that prevents
+  stale reads until the next sync. A regression verifies the cached row is
+  current before `DB.Write` returns; a forced local schema mismatch confirms
+  the remote write still succeeds and the dirty marker blocks stale reads when
+  cache refresh fails. The failure path now makes a best-effort local cache
+  cleanup and the regression verifies stale rows are removed. The full test
+  gate passes these checks.
+  Remaining: finish route-specific
+  503 behavior for uncached and secret-dependent reads, and verify database
+  health and maintenance transitions end to end.
   SQLite archive seeding now stages the backup privately, checks that every
   remote `srv_` table is empty, creates missing schema and indexes, and copies
   rows in foreign-key order; tests cover the shared namespace and parent-first
   insertion. Remote key material is compared with live `app_secrets` before file
   extraction; mismatches are logged as `restore.key_material_kept` and archived
-  `pgp.*` files are skipped. The sqld integration test remains unverified
-  because the bundled client requires HTTPS while the upstream sqld test image
-  exposes plain HTTP.
+  `pgp.*` files are skipped. The real sqld integration test now also verifies
+  cache sync and database recovery.
   Relevant files: `src/server/store/`, `src/server/server.go`,
   `src/server/handler/`, `src/server/securityreport/`, `src/ssl/`, and
   `src/backup/`.
@@ -912,9 +945,13 @@ coverage before synchronizing the sitemap and user documentation.
   width-bounded container each, and the shared main element no longer creates
   a nested duplicate. The component gallery popover and closing preview use
   documented component classes. Focused static, template-shell, and handler
-  tests pass after these updates. Remaining: reconcile the AI.md-wide literal
-  size rule with its narrower CSS lint list, improve selector parsing to match
-  the full contract, remove remaining legacy physical and non-mobile-first
+  tests pass after these updates. The token-writing rule and the stated
+  exceptions for other dimensions are consistent, so no AI.md contradiction
+  is recorded for CSS sizing. Selector-list splitting, ID/class detection,
+  specificity, and descendant checks now handle nested selectors, functional
+  pseudo-classes, escaped names, namespaces, attribute values, and top-level
+  combinators; focused parser and stylesheet-architecture regressions pass.
+  Remaining: remove legacy physical and non-mobile-first
   component styles, finish the component-state audit, and run the complete
   browser suite on this revision.
   Branding image URLs now use an HTTPS-only fetcher with DNS pinning,
