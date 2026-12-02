@@ -72,5 +72,10 @@ Missing or stale data degrades GeoIP lookups without blocking normal requests.
 GeoIP is a risk signal and is never the sole basis for access decisions. See
 [Configuration](configuration.md).
 
+The city databases are sourced from DB-IP under CC BY 4.0; ASN and country
+data use ip-location-db's PDDL sources. The About page displays the required
+DB-IP attribution: [IP Geolocation by DB-IP](https://db-ip.com/). The project
+does not use MaxMind GeoLite2.
+
 casman does not currently expose webhooks, OAuth/OIDC, federation, or native
 application association endpoints.

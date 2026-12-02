@@ -21,6 +21,8 @@ docker run --rm --name "casman-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \
 - **Multiple Formats** - HTML, plain text, Markdown, JSON, and preserved raw source
 - **Full-Text Search** - Search the embedded catalog with highlighting
 - **Compare** - Side-by-side comparison across platforms
+- **Export** - Download individual man pages or platform/section bundles as PDF, EPUB, MOBI, or standalone HTML, with no-JavaScript export options
+- **Bookmarks** - Save pages in this browser and build an offline HTML book from cached pages
 - **REST API** - Programmatic access to the embedded catalog
 - **GraphQL** - Read-only query endpoint with JSON and browser form access
 - **CLI Client** - Terminal interface with TUI mode

@@ -298,6 +298,13 @@ KF8-compatible reader. Downloadable formats return attachment filenames;
 `.html` downloads standalone HTML and `.shtml` renders inline for printing.
 Unsupported man page suffixes return `404`.
 
+The man-page export form uses a native GET request and works with JavaScript
+disabled. It submits `format={pdf|epub|mobi|html}`, optional `toc=1`,
+`tldr=1`, `see_also=1`, and `all_platforms=1` parameters, and `lang={code}`
+to the current page's `.pdf` route. TOC and TLDR are enabled by default; the
+other options are off. The language selector lists languages available in the
+catalog, with the current page language selected.
+
 ### Browser form actions
 
 These server-rendered actions use same-origin protections and the applicable
@@ -395,8 +402,12 @@ The `/server/preferences/bookmarks` page lists and manages browser-local
 bookmarks. JavaScript reads and writes the documented localStorage array and
 merges validated imports into this browser. Export is available only after
 JavaScript attaches its handler and the visitor explicitly selects Export; the
-file is generated in the browser and bookmark data is never sent in a request,
-URL, log, or server response. Import uses a native multipart POST form. Without
+JSON file is generated in the browser and the bookmark list, tags, and timestamps
+are never sent in a request, URL, log, or server response. The separate
+bookmarked-pages HTML book is also generated in the browser, using only public
+man-page documents already present in this browser's offline cache; it does not
+fetch uncached pages. Open any missing page while online before creating the
+book. Import uses a native multipart POST form. Without
 JavaScript, the server validates the selected file and returns a normalized
 attachment; with JavaScript, the validated records are merged into localStorage.
 Import responses are not cached and set `Referrer-Policy: no-referrer`.

@@ -20,7 +20,7 @@ casman is a self-contained man page application with an embedded collection of 6
 - **Whatis/Apropos** - Traditional man page utilities
 - **Bookmarks** - Save favorites locally (no account required)
 - **History** - Track recently viewed pages
-- **Export** - Download as PDF, EPUB, MOBI, or standalone HTML
+- **Export** - Download PDF, EPUB, MOBI, or standalone HTML with a no-JavaScript options form for TOC, TLDR, SEE ALSO pages, platform bundles, and catalog languages; create a local HTML book from bookmarked pages already saved for offline use
 - **Update Feeds** - Atom and JSON feeds
 - **PWA Support** - Installable with versioned static assets and a synthesized offline fallback for eligible public pages
 - **Theme** - Dark by default, with light and system-following modes

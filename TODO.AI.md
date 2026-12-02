@@ -1066,10 +1066,16 @@ coverage before synchronizing the sitemap and user documentation.
   object data, renders a safe browser-local list, and merges validated imports.
   Import uses a native multipart form without JavaScript. Export is available
   after an explicit action when JavaScript is enabled, generates a local file,
-  and never sends bookmark data to the server. Browser E2E coverage verifies
-  both behaviors. Remaining: implement
-  the export choices and bulk operations defined in IDEA.md (export options,
-  SEE ALSO/all-platform bundles, and bookmarked-page bundles), then audit every
+  and never sends bookmark records to the server. Browser E2E coverage verifies
+  both behaviors. An explicit browser-local action now downloads a standalone
+  HTML book with a table of contents from public man-page documents already in
+  this browser's offline cache. It does not request bookmark-derived URLs and
+  reports uncached pages; active elements and event attributes are removed,
+  source/license attribution remains in the cached page, and external images
+  are not fetched. A focused E2E regression verifies the offline-cache input,
+  safe bundle output, zero export requests, and hidden no-JavaScript control.
+  Remaining: implement the per-page export options and SEE ALSO/all-platform
+  bundles defined in IDEA.md, then audit every
   export and print flow in the no-JS browser. Relevant
   files: `src/server/template/`, `src/server/static/`, `src/server/handler/`.
 - [ ] Finish overlay-network compliance. Tor now uses the PART 32 torrc and
