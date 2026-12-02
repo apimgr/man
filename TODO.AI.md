@@ -472,9 +472,9 @@ coverage before synchronizing the sitemap and user documentation.
   HTML page, validates section IDs and link URLs, and is documented in the API
   guide. Regression tests cover every registered HTML page pair and homepage
   JSON negotiation. The API root returns the same discovery envelope as
-  `/api/autodiscover`. Full binary-route acceptance remains open; focused
-  regressions now exercise the registered CLI binary route for text Accept,
-  curl clients, verified bytes and `.txt` rejection. API contact schemas model
+  `/api/autodiscover`. The E2E fixture publishes a checksum-verified CLI
+  binary; acceptance verifies exact bytes for text Accept and curl clients,
+  plus the `.txt` error response. API contact schemas model
   report/security variants, submit/confirm requirements and both documented
   CAPTCHA proof choices. JSON accepts `captcha_response` or
   `captcha_id`+`captcha_answer`, while browser-only CAPTCHA field names remain
