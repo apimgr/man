@@ -69,15 +69,18 @@ compliance audit log through `yaml.d/logs.yml`:
 server:
   logs:
     audit:
+      filename: audit.log
       group: auditors
 ```
 
-Startup reads only this setting before dropping privileges. With a valid group,
-the log directory is `2750` and `audit.log` is `0640`; unrelated log files are
-not recursively changed. An unknown group leaves the audit log private and
+The filename must be a single file name inside the log directory; path
+separators and traversal names are rejected. Startup reads only the group
+setting before dropping privileges. With a valid group, the log directory is
+`2750` and the configured audit file is `0640`; unrelated log files are not
+recursively changed. An unknown group leaves the audit log private and
 produces one warning. Without a group, system-mode audit files remain `0600`.
-User-mode deployments keep the log directory at `0700` and `audit.log` at
-`0600`.
+User-mode deployments keep the log directory at `0700` and the configured audit
+file at `0600`.
 
 ## Interface languages
 
@@ -239,7 +242,11 @@ report requests still receive the same empty `204` response.
 
 The server renders the consent banner on public pages until a valid
 `cookie_consent` cookie exists. Accept and decline forms submit to
-`POST /server/consent`; `/server/preferences` provides granular controls.
+`POST /server/consent`; the banner's Manage Preferences dialog saves granular
+choices to the same route. When JavaScript is unavailable, its link opens
+`/server/privacy#cookie-preferences`, where the same CSRF-protected save form
+is available. The preferences page also keeps those controls available after
+the banner is dismissed.
 Configure the banner under `server.privacy.consent` with `message`,
 `message_if_sold`, `policy.text`, `policy.url`, `policy.version`, button labels,
 and preference-link settings. `show_until_acknowledged: false` is invalid and

@@ -579,7 +579,14 @@ coverage before synchronizing the sitemap and user documentation.
   The scheduler suppresses its generic failure event for daily and hourly
   backup tasks, whose backup manager already records `backup.failed`; tests
   cover both task names.
-  Audit access remains local-file-only as AI.md specifies. Relevant files:
+  Audit access remains local-file-only as AI.md specifies. The configured
+  `server.logs.audit.filename` now defaults to `audit.log`, rejects path
+  separators and traversal names, and is used by server startup, rotation, and
+  CLI audit writers. The AI.md instructions for whether its integrity anchor is
+  fixed at `audit.anchor` or derived from the configured filename contradict
+  each other; this was recorded in the template-issues TODO. Filename-aware
+  startup permission setup and end-to-end maintenance transition verification
+  remain open. Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
   `src/config/`.
@@ -765,12 +772,12 @@ coverage before synchronizing the sitemap and user documentation.
   JavaScript may fetch the same form POST as progressive enhancement, while
   the server remains the only code that sets the consent cookie. The privacy
   page form and `/server/consent` now support `choice=save` with independent
-  preference and analytics values, including withdrawal. Remaining: complete
-  the granular consent-dialog contract and full preference acceptance matrix.
-  A JavaScript-disabled browser test posts consent and verifies
-  later banner suppression; the first run exposed an analytics default mismatch
-  that has been corrected. The full browser suite has since passed, including
-  the JavaScript-disabled consent flow.
+  preference and analytics values, including withdrawal. The banner now opens
+  a CSRF-protected granular dialog; URL-encoded progressive enhancement
+  preserves CSRF validation, and the no-JavaScript link opens the privacy page's
+  inline consent form. Focused browser tests verify both flows, including
+  independent preference and analytics values and banner dismissal. Remaining:
+  complete the full preference acceptance matrix.
   Keep preferences browser-local
   and preserve the no-login
   product model. Relevant files: `src/server/server.go`, `src/server/handler/`,
@@ -802,10 +809,14 @@ coverage before synchronizing the sitemap and user documentation.
   the remote write still succeeds and the dirty marker blocks stale reads when
   cache refresh fails. The failure path now makes a best-effort local cache
   cleanup and the regression verifies stale rows are removed. The full test
-  gate passes these checks.
-  Remaining: finish route-specific
-  503 behavior for uncached and secret-dependent reads, and verify database
-  health and maintenance transitions end to end.
+  gate passes these checks. The remote cache sync worker now probes
+  reachability while a long catalog sync is active, cancels that sync when the
+  remote fails, and honors caller deadlines while waiting for the cache sync
+  lock. Rate limiting switches to its in-memory counters while the remote
+  database is offline, so uncached per-request counters do not block cached
+  public reads. The Docker sqld integration now verifies a cached man-page
+  read returns 200, token listing, reveal, and creation return 503, health
+  enters maintenance, and health plus catalog reads recover after sqld returns.
   SQLite archive seeding now stages the backup privately, checks that every
   remote `srv_` table is empty, creates missing schema and indexes, and copies
   rows in foreign-key order; tests cover the shared namespace and parent-first

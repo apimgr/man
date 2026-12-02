@@ -176,7 +176,8 @@ CVE IDs must match `CVE-YYYY-NNNN` (four or more digits in the final field); a
 malformed ID is a usage error with exit code 2. A newly assigned or changed ID
 sends the researcher a CVE notice when SMTP and the encrypted contact are
 available. The notice contains only the tracking ID, current status, and CVE ID.
-These maintenance actions are recorded in `{log_dir}/audit.log`.
+These maintenance actions are recorded in the file configured by
+`server.logs.audit.filename` (default `{log_dir}/audit.log`).
 
 Rotate the PGP private-key wrapping secret or the at-rest AES key with
 `casman --maintenance secret rotate installation_secret` or
@@ -191,8 +192,9 @@ The server resumes interrupted encryption-key migrations on startup.
 
 ## Audit trail
 
-The server writes security and operational audit events to `{log_dir}/audit.log`
-as append-only JSON Lines. Entries carry ULID identifiers and a SHA-256 chain;
+The server writes security and operational audit events to the file configured
+by `server.logs.audit.filename` (default `{log_dir}/audit.log`) as append-only
+JSON Lines. Entries carry ULID identifiers and a SHA-256 chain;
 `{log_dir}/audit.anchor` preserves the chain across daily rotation. On startup,
 the server verifies the active file and records a critical audit event when it
 detects a broken chain. With the current default `keep: none`, the closed file
