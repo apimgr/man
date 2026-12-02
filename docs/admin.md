@@ -20,6 +20,22 @@ export or import them at `/server/preferences/sync`, manage bookmarks at
 linked API tokens at `/server/preferences/tokens`. These pages do not change
 server configuration or create user accounts.
 
+## Startup output
+
+In foreground mode, startup writes one responsive banner to stdout, followed
+by plain log messages on stderr. The banner's public URLs use `DOMAIN`'s first
+entry when set, then the system hostname, `HOSTNAME`, or a public IP; if no
+public host resolves, it omits the URL instead of displaying the bind address.
+In dual HTTP/HTTPS mode it lists both public URLs. `--color=no` disables ANSI
+colors while retaining the terminal layout; `NO_COLOR` selects plain output.
+Available Tor and I2P destinations appear as `http://` links because their
+overlay networks provide transport encryption.
+
+When first-run setup generates the operator token, the server includes it once
+in the startup output only when stdout is an interactive terminal. A service or
+container start does not print the token; it remains in the private
+`secrets.yml` file for authorized recovery.
+
 ## Public status and statistics
 
 - `/server/healthz` serves HTML to browsers and supports JSON or plain text

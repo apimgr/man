@@ -93,6 +93,7 @@ casman-cli stats
 | `CASMAN_TUI_THEME` | TUI theme (`dark`, `light`, `system`) |
 | `CASMAN_TUI_MOUSE` | Enable or disable mouse input |
 | `CASMAN_TUI_UNICODE` | Enable or disable Unicode UI characters |
+| `CASMAN_TUI_ACCESSIBLE` | Use the line-oriented screen-reader-friendly TUI |
 
 ## Exit Codes
 
@@ -119,10 +120,16 @@ recovered installation. This command does not run a web setup wizard.
 
 ## Configuration
 
-On Unix-like systems, the CLI uses `~/.config/casapps/casman/cli.yml`. On
-Windows, it uses `%APPDATA%\\casapps\\casman\\cli.yml`. The default config
-directory and file are created with user-only permissions where supported.
-When absent, the CLI writes a complete config with the documented defaults.
+On Unix-like systems, the CLI uses `~/.config/casapps/casman/cli.yml`,
+`~/.local/share/casapps/casman/`, `~/.cache/casapps/casman/`, and
+`~/.local/log/casapps/casman/` for config, data, cache, and logs. On Windows,
+it uses `%APPDATA%\\casapps\\casman\\cli.yml` and the matching data, cache,
+and log directories under `%LOCALAPPDATA%`. Normal CLI startup creates these
+user-scope directories with mode `0700` on Unix-like systems and verifies they
+belong to the invoking user; Windows verifies the current user's directory
+owner and uses profile ACLs. When the default config is absent, the CLI writes
+a complete config with the documented defaults. A custom config profile does
+not redirect the standard data, cache, or log directories.
 
 The `display.mode` setting accepts `auto`, `gui`, or `tui`. Automatic mode
 prefers the optional native GUI on a supported local display, then the TUI on
@@ -211,8 +218,15 @@ it for the command, and `CASMAN_LIMIT` overrides the config value. The CLI
 passes the selected limit to the server search API.
 
 The `tui` section supports `enabled` (default `true`), `theme` (`dark`,
-`light`, or `system`), `mouse` (default `true`), and `unicode` (default
-`true`). The matching environment variables are `CASMAN_TUI_ENABLED`,
+`light`, or `system`), `mouse` (default `true`), `unicode` (default
+`true`), and `accessible` (default `false`). Set `tui.accessible: true` or
+`CASMAN_TUI_ACCESSIBLE=true` for a line-oriented menu that prints each option
+and result in document order without cursor redraws or ANSI color. It exposes
+the same eight commands in the same order as the standard TUI and uses the
+regular CLI command handlers. The accessible setting selects this terminal UI
+instead of the optional GUI when both would otherwise be available. First-run
+setup also uses line-oriented prompts.
+The matching environment variables are `CASMAN_TUI_ENABLED`,
 `CASMAN_TUI_THEME`, `CASMAN_TUI_MOUSE`, and `CASMAN_TUI_UNICODE`. Setting
 `tui.enabled: false` disables both GUI and TUI modes and keeps the client in
 command mode, even when `display.mode: gui` or `display.mode: tui` is configured.

@@ -46,9 +46,10 @@ coverage before synchronizing the sitemap and user documentation.
   metadata. Every required security event in AI.md's event table is now
   exercised by a test. Production server startup routes through the CLI's
   prepared startup plan; direct app and server root-start guards have tests.
-  The complete prescribed Docker `make test` gate passed on 2026-12-01 at 62.9%
-  coverage, including staticcheck, govulncheck, shell checks, and binary/API/
-  Tor/I2P validation.
+  The initial prescribed Docker `make test` gate passed on 2026-12-01 at
+  62.9% coverage, including staticcheck, govulncheck, shell checks, and
+  binary/API/Tor/I2P validation. The latest full gate passes at 63.1% after
+  the startup banner, locale, and once-per-address Tor logging updates.
   The production `make release` matrix initially exposed Go's implicit
   FreeBSD filename constraint on a shared Darwin/FreeBSD startup file; neutral
   `_bsd` filenames now let the shared implementation and its tests compile on
@@ -72,7 +73,42 @@ coverage before synchronizing the sitemap and user documentation.
   tagged as generated so first-run configuration persistence is retained.
   BSD backup-probe failures now capture path, owner, mode, and cause for the
   startup diagnostic. Focused Docker CLI/server tests pass; BSD runtime
-  behavior still requires native platform execution.
+  behavior still requires native platform execution. The server also now
+  implements PART 8's `--baseurl` through config validation and hot reload,
+  prefix-aware route dispatch, redirects, generated links, HTML templates,
+  browser requests, the web manifest, and the service worker. The CLI/config/
+  server/handler/template Docker suites pass with prefix regression coverage.
+  The separate server startup banner package now resolves the startup FQDN,
+  builds base-path-aware public URLs, selects a responsive layout, and writes
+  the banner in one stdout write under the application logger lock for HTTP
+  and HTTPS.
+  Banner, logger, handler, server, and app package suites pass in Docker, and
+  the latest full prescribed `make test`, zero-issue golangci-lint, debug build,
+  production release matrix, and strict documentation build pass. The release
+  SHA-256 and SHA-512 manifests also verify. The banner now exposes the exact
+  `PrintServerStartupBanner(info)` entry point, carries language/debug/setup
+  token and color inputs, writes through a single-output helper, renders the
+  ASCII logo only in the wide layout, and includes the plain-mode timestamp.
+  Startup language and debug mode are supplied from effective server config;
+  dual HTTP-redirect/HTTPS mode lists both resolved URLs, and I2P's address is
+  read before tunnel health rather than being hidden until it is running. Emoji
+  selection now follows `NO_COLOR`/`TERM` independently of `--color=no`, so
+  disabling ANSI does not force a plain banner on a normal terminal.
+  Startup labels now exist in all six locale catalogues and the server passes
+  its effective language into the banner renderer; dual-listener and localized
+  label regressions are included. Wide/compact layouts now distinguish
+  application, mode, protocol, overlay, SMTP, and timestamp icons, and Tor/I2P
+  destinations always render with `http://`; dual mode lists HTTP before HTTPS.
+  First-run operator tokens are held until the banner and disclosed only when
+  stdout is an interactive terminal; the token is consumed after one startup
+  attempt, and no second standalone token line is emitted. A Docker PTY run at
+  80 columns confirms `--color=no` keeps the icon/art layout, prints one setup
+  token line, and shuts down cleanly; layout tests cover 80, 60, 40, and narrow
+  widths. Tor now logs an address only once per distinct hostname, including
+  when its process restarts with the same address; I2P already suppresses
+  duplicate-address logs and exposes a generated address before tunnel health.
+  Focused Tor, I2P, and server tests pass. Native provider-start timing still
+  needs acceptance with Tor and i2pd installed.
   Required by AI.md PART 8, PART 12,
   PART 14, PART 23, and PART 25.
 
@@ -82,11 +118,18 @@ coverage before synchronizing the sitemap and user documentation.
   avoids an implicit localhost server. API version, timeout, retry count and
   delay, `--token-file`, and config token-file loading now reach both the
   command runner and TUI; the
-  CLI reference documents these settings. Remaining work includes the rest of
-  the documented config sections and flag/environment precedence, config
-  path/profile edge cases (including Windows `~\` expansion for config and
-  logging paths, now fixed and tested), accessibility and
-  GUI coverage, and complete CLI documentation. Output format now uses the
+  CLI reference documents these settings. Normal startup creates the
+  user-scope config, data, cache, and log directories with Unix mode `0700`;
+  startup verifies current-user ownership and private permissions; existing
+  config, cache, log, and rotation-marker files also reject foreign owners.
+  Docker client tests and golangci-lint pass, and the client test binary
+  cross-compiles for Windows. Post-update audit logging runs only after the
+  runtime paths are secured. The documented
+  settings and applicable flag/environment/config precedence are implemented
+  and covered across `src/client/config_test.go`. Windows `~\` expansion for
+  config and logging paths is implemented and tested. Remaining work includes
+  native config/profile acceptance across supported OSes and complete
+  CLI/TUI/GUI acceptance. Output format now uses the
   AI.md-defined `--output` flag and `table`, `json`, or
   `plain` values; unsupported `--format`, `--quiet`, `--verbose`, `--pager`, and
   `--no-pager` flags have been removed. Pager, quiet, and verbose remain
@@ -158,14 +201,17 @@ coverage before synchronizing the sitemap and user documentation.
   The optional GUI theme regression now checks light and dark colors against
   the shared palette; the GUI-tagged tests pass in Docker, and GUI test binaries
   cross-compile for macOS/arm64 and Windows/amd64.
-  The focused client package tests and `golangci-lint run ./src/client/...`
-  pass after the TUI configuration, setup, and cleanup fixes.
-  Remaining: finish other CLI config settings and precedence; complete
-  CLI/TUI/GUI acceptance and accessibility; provide a screen-reader-compatible
-  TUI presentation (Bubble Tea v1's upstream accessibility discussion notes
-  that screen readers cannot reliably interpret redrawn terminal frames:
-  https://github.com/charmbracelet/bubbletea/issues/780); and audit the install
-  path across supported OSes.
+  The full `go test ./src/client/... -count=1` suite and
+  `golangci-lint run ./src/client/...` pass in Docker after the current
+  configuration, setup, and accessibility changes.
+  A line-oriented accessible TUI is now available with `tui.accessible` or
+  `CASMAN_TUI_ACCESSIBLE`; it exposes the same command handlers without
+  terminal redraws or ANSI color, and first-run setup uses line prompts. The
+  README documents that native screen-reader integration for the optional GUI
+  is not verified. Remaining: complete CLI/TUI/GUI acceptance, test the
+  accessible TUI with screen readers across supported terminals, implement or
+  verify GUI accessibility adapters, and audit the install path across
+  supported OSes.
   The server-side PART 22 updater now has
   release-channel selection, persisted scheduled/manual check results,
   privileged Unix startup verification and replacement, protected rollback
@@ -367,8 +413,18 @@ coverage before synchronizing the sitemap and user documentation.
   guide. Regression tests cover every registered HTML page pair and homepage
   JSON negotiation. The API root returns the same discovery envelope as
   `/api/autodiscover`. Full binary-route acceptance remains open; focused
-  regressions cover binary success passthrough, text-negotiated binary errors,
-  and `.txt` rejection for binary routes.
+  regressions now exercise the registered CLI binary route for text Accept,
+  curl clients, verified bytes and `.txt` rejection. API contact schemas model
+  report/security variants, submit/confirm requirements and both documented
+  CAPTCHA proof choices. JSON accepts `captcha_response` or
+  `captcha_id`+`captcha_answer`, while browser-only CAPTCHA field names remain
+  confined to form submissions. Focused schema, decoder and router tests pass.
+  Server setup now mounts from the route registry using operation-ID handler
+  bindings, and each registry route carries validated, required path-parameter
+  schemas separately from query parameters. The OpenAPI `Operation` table and
+  `operationContracts` metadata still generate those `Route` values, so the
+  specification's `Route` value is not yet the canonical source for OpenAPI,
+  llms.txt and text serialization.
   Relevant files:
   `src/server/middleware.go`, `src/server/api_text.go`, `src/server/server.go`,
   `src/server/handler/`, `src/swagger/`, `src/graphql/`.
@@ -427,6 +483,10 @@ coverage before synchronizing the sitemap and user documentation.
   covers all three aliases: missing-token rejection, authenticated `tools/list`,
   JSON responses, and ignored legacy session IDs. Remaining: complete the MCP
   acceptance matrix and verify audit metadata on every dispatched operation.
+  API registry path parameters are now explicit, required schemas; MCP tool
+  dispatch enforces advertised required/allowed inputs, keeps path arguments
+  out of JSON bodies, and rejects bodies over the request limit. Regressions
+  cover these cases and the GraphQL query-string tool.
   Do not mark this complete until then.
   Relevant files: `src/server/`, `src/config/`, `src/swagger/`, `src/graphql/`,
   `src/server/template/`, `src/client/`.
@@ -463,10 +523,11 @@ coverage before synchronizing the sitemap and user documentation.
   identity without client IP. Tor circuit IDs remain in `actor.ip` while
   sensitive details stay sanitized. System actors now omit actor IP in the
   authoritative entry, and token/consent handler audit write failures emit a
-  sanitized warnings when audit writes fail, including generated-secret,
+  a sanitized warning when audit writes fail, including generated-secret,
   SSL-vault, and security-report events. The writer now compares the active
-  tail with the digest accepted at open/last append and refuses a changed tail;
-  regression tests cover runtime tampering and the existing startup alert path.
+  tail with the digest accepted at open/last append; a changed tail now records
+  one critical `security.audit_chain_broken` event and appends subsequent events.
+  Regression coverage checks runtime tampering and the startup alert path.
   Database-degraded write requests now carry the required maintenance reason,
   `Retry-After` and `X-Maintenance-*` headers; GraphQL and MCP preserve their
   protocol error shapes. Focused middleware tests cover the API, GraphQL, MCP,

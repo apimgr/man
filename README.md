@@ -6,12 +6,12 @@
 
 ## About
 
-casman is a self-contained man page application with an embedded collection of 6,847 license-reviewed manual pages: 1,495 from Linux man-pages 6.20, 73 from systemd 262.2, 3,138 from FreeBSD 15.1, 661 from OpenBSD 8.0, 1,478 from NetBSD 11.1, and two from DragonFly BSD 6.4.2. It provides a responsive browser interface, read-only REST and GraphQL endpoints, and a terminal client.
+casman is a self-contained man page application with an embedded collection of 6,955 license-reviewed manual pages: 1,495 from Linux man-pages 6.20, 108 from GNU coreutils 9.12, 73 from systemd 262.2, 3,138 from FreeBSD 15.1, 661 from OpenBSD 8.0, 1,478 from NetBSD 11.1, and two from DragonFly BSD 6.4.2. It provides a responsive browser interface, read-only REST and GraphQL endpoints, and a terminal client.
 
 ## Features
 
 - **Embedded Man Pages** - The provenance- and license-verified catalog is compiled into the server binary
-- **Current Sources** - Linux man-pages, systemd, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
+- **Current Sources** - Linux man-pages, GNU coreutils, systemd, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
 - **Sections** - Browse sections and platform availability present in the current catalog
 - **Multiple Formats** - HTML, plain text, Markdown, JSON, raw source
 - **Search** - Full-text search with autocomplete and filters
@@ -127,12 +127,23 @@ casman-cli --server https://your-server.example.com
 casman-cli
 ```
 
+For a screen-reader-friendly terminal menu, configure `tui.accessible: true`
+in `cli.yml` or set `CASMAN_TUI_ACCESSIBLE=true`. This mode uses sequential
+numbered prompts and plain output for the same CLI commands. The optional
+native GUI has accessibility labels on its controls, but this project has not
+verified native screen-reader integration for its graphics toolkit; use the
+accessible terminal menu or command interface when assistive technology is
+needed. See the [CLI guide](docs/cli.md#interactive-ui-mode).
+
 ## Configuration
 
 Configuration file: `/etc/casapps/casman/server.yml` when running as root,
 `/config/server.yml` in a container, or the user's OS configuration directory
 when running unprivileged. Use `--config` to select another configuration
 directory.
+
+Server environment-variable names, first-run behavior, and precedence are
+documented in the [configuration guide](docs/configuration.md#environment-variables).
 
 ```yaml
 server:

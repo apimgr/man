@@ -682,7 +682,8 @@ encrypted DNS provider credential vault. The wiring is:
 ## Environment Variables
 
 Directory variables are applied on every startup and use flag, environment,
-then platform-default precedence:
+then platform-default precedence. Listener and mode variables are also read at
+startup; their flags take precedence when supplied:
 
 | Variable | Flag | Purpose |
 |----------|------|---------|
@@ -692,6 +693,13 @@ then platform-default precedence:
 | `BACKUP_DIR` | `--backup` | Backup files |
 | `CACHE_DIR` | `--cache` | Cache files |
 | `DATABASE_DIR` | — | SQLite database directory |
+| `DOMAIN` | — | Public hostname list used for generated URLs and email identity |
+| `PORT` | `--port` | Listener port or HTTP/HTTPS port pair |
+| `LISTEN` | `--address` | Listener bind address |
+| `MODE` | `--mode` | Application mode (`production`, `development`, or `debug`) |
+| `DEBUG` | `--debug` | Enable debug behavior independently of application mode |
+| `PID_FILE` | `--pid` | PID file path |
+| `I2P_ENABLED` | `--i2p` | Enable the I2P eepsite |
 
 `DATABASE_URL`, `DATABASE_DRIVER`, and `CACHE_URL` are first-run setup inputs.
 The saved file value wins on later starts; edit the files to change a saved
@@ -727,10 +735,16 @@ casman --port 8080 --mode development --debug
 |------|-------------|---------|
 | `--port` | One port or an HTTP,HTTPS pair | Random 64xxx; 80 in an application container |
 | `--address` | Listen address | `[::]` |
+| `--baseurl` | Public URL path prefix used for routing and generated absolute links | `/` |
 | `--mode` | production/development/debug | production |
 | `--config` | Config directory | OS-specific |
 | `--data` | Data directory | OS-specific |
 | `--debug` | Enable diagnostics without changing application mode | false |
+
+`--baseurl` is the public deployment prefix, such as `/manuals`. It scopes
+server routes and prefixes generated absolute URLs; trusted reverse-proxy
+prefix headers take precedence for request-specific URLs. The setting can be
+changed through configuration reload without restarting the server.
 
 ## Optional features
 

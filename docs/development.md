@@ -41,7 +41,10 @@ No trustworthy per-page source dates are available, so catalog timestamps use
 `SOURCE_DATE_EPOCH` for repeatable builds and default to `0` when it is unset.
 
 The source inventory at `scripts/catalog-sources.tsv` is the downloader version
-and provenance record. It pins Linux man-pages 6.20, FreeBSD 15.1, OpenBSD 8.0,
+and provenance record. Source refreshes select the latest stable upstream
+release available when reviewed, then pin its immutable archive or revision;
+rolling sources use a dated immutable snapshot. It pins Linux man-pages 6.20,
+FreeBSD 15.1, OpenBSD 8.0,
 NetBSD 11.1, GNU coreutils 9.12, util-linux 2.42.4, systemd 262.2, and
 DragonFly BSD 6.4.2, and identifies Apple OSS inputs by immutable commit. The
 project-source importer handles native roff manuals from Linux man-pages,
@@ -84,15 +87,16 @@ every `.so` component to resolve inside the pinned source and carry the same
 established license; unresolved or mixed-license components are skipped. GPL,
 LGPL, and GFDL
 pages may remain independent works under their own terms when redistribution
-is permitted and all conditions and notices are retained. The importer records
+is permitted and all conditions and notices are retained. GNU coreutils 9.12's
+108 imported help pages each carry the page-level GPL-3.0-or-later statement;
+the earlier 9.11 pages remain preserved as excluded, unverified source data.
+The importer records
 the publisher, origin, version, revision, license identifier and reference,
 retrieval time, modifications, and stable notice key. `/server/about` lists
 each notice referenced by records in the active database, along with its
 license text and provenance. A repository-wide
-license notice is preserved but is not treated as a page's license. GNU
-coreutils pages generated before this licensing gate remain pending curation;
-they must not enter a rebuilt catalog without proven page-level permission.
-Existing unrelated rows are not assigned guessed provenance. Rebuild the
+license notice is preserved but is not treated as a page's license. Existing
+unrelated rows are not assigned guessed provenance. Rebuild the
 database only after any deliberate corpus refresh using the Go-container
 command above.
 
