@@ -919,6 +919,12 @@ coverage before synchronizing the sitemap and user documentation.
   Docker runtime health checks cover its hidden service. I2P now has a SAM
   client, eepsite key persistence, tunnel/status lifecycle, and configuration;
   finish checking the documented container/VM/host defaults and runtime health.
+  `tests/virt.sh` now builds the server in Docker and has an Incus VM path for
+  the VM kernel check, I2P default-off/opt-in checks, service restart, and cold
+  power-cycle health/PID verification. It still lacks libvirt and VirtualBox
+  backends and does not yet run the complete shared guest suite from
+  `tests/incus.sh`; the VM lifecycle has not yet been executed against the
+  current script.
   Docker and Incus now test every operator route with missing, wrong, owner,
   linked, operator, and query-string credentials; both also run health, two
   read commands, and the expected unknown-page failure with a linked CLI token.
