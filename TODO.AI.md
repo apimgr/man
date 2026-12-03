@@ -1129,9 +1129,15 @@ coverage before synchronizing the sitemap and user documentation.
   GraphQL and Swagger documentation pages localize their shell text, tool
   labels, and rendering errors; Spanish/French regressions and focused Docker
   package suites pass. GraphQL's request validation and missing-query error
-  messages now also use six locale keys with a Spanish regression. Generated
-  OpenAPI operation/schema descriptions and remaining API/CLI response strings
-  still require a full surface audit.
+  messages now also use six locale keys with a Spanish regression. Swagger now
+  has localized metadata for all 65 registered operations, 270 stable schema
+  field keys, route-specific parameter/response descriptions, and request-body
+  descriptions in all six catalogues. These additions are awaiting primary-
+  session test and parity verification. The server now maps common middleware
+  and handler API failures to canonical, localized error responses, including
+  configured language fallback and protocol-specific GraphQL/MCP messages;
+  remaining human-facing API/CLI strings still require a complete surface
+  audit and regression coverage.
   Backup creation and verification usage, status, errors, password guidance,
   progress, and results now use all six locales. A Spanish malformed-backup
   verification regression plus the CLI/i18n package tests pass in Docker.
@@ -1185,7 +1191,12 @@ coverage before synchronizing the sitemap and user documentation.
   regression passes. The TUI setup wizard and inline setup prompts now use
   shared translations, preserve both setup flows, and send the chosen language
   on setup health/auth requests; Spanish prompt and request-header regressions
-  pass. The full wrapped `make test` gate and repository-wide `golangci-lint`
+  pass. GUI setup now supports per-user login autostart on Linux, macOS, and
+  Windows, with state detection/removal and failure handling. Setup persistence
+  now writes the entered URL and token to the selected profile, including
+  clearing an existing token when the new token is empty; saving to a named
+  profile and setting the default are covered. These GUI and persistence
+  changes still need primary-session validation. The full wrapped `make test` gate and repository-wide `golangci-lint`
   both pass on 2026-12-03 after the prior client localization changes, including
   Go, security, script,
   binary, API, Tor/I2P, and remote libSQL checks; lint reports zero issues.
@@ -1196,9 +1207,12 @@ coverage before synchronizing the sitemap and user documentation.
   combining them in one invocation returned a failure marker without package
   output, while each separate run passes. The full test and lint gates must be
   rerun after these changes and after the remaining implementation work.
-  Remaining: localize all other human-facing CLI output; translate and audit
-  every human-facing server, client, API, GraphQL, and email string; wire
-  language selection through all binary and API response paths; integrate the
+  Remaining: native GUI screen-reader support is unmet because the mandated
+  `gogpu/ui` toolkit does not yet provide OS accessibility adapters; the AI.md
+  template conflict is recorded in the requested `TODO.API.md`. Also localize
+  all other human-facing CLI output; translate and audit every human-facing
+  server, client, API, GraphQL, and email string; wire language selection
+  through all binary and API response paths; integrate the
   locale formatters across every user-facing timestamp and number output. The
   full E2E suite passes its PART 16 responsive and RTL checks across 28 routes,
   14 viewport sizes, both
