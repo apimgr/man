@@ -1048,10 +1048,16 @@ coverage before synchronizing the sitemap and user documentation.
   `LANG` without loading configuration; regressions cover explicit-language
   precedence and environment fallback. Both binaries' top-level `--version`
   output now translates its metadata labels through the same locale registry.
+  Server `--status`, persisted update status, and shell-integration help now
+  resolve and render through the same locale registry; focused Spanish output
+  regressions cover the status and shell-help paths.
+  Service, maintenance, and update help now use shared locale keys in all six
+  catalogues, selected through the server CLI's `--lang` resolution; regression
+  tests cover all three help screens in every required language.
   The client, server CLI, and i18n package suites pass in Docker after these
-  changes; repository-wide `golangci-lint` passes with zero issues.
-  Remaining: apply the resolved language to subcommand help and all other
-  human-facing CLI output; translate and audit every human-facing server,
+  changes; the full wrapped `make test` gate passes on 2026-12-03, including
+  the Go, security, script, binary, API, Tor/I2P, and remote libSQL checks.
+  Remaining: localize all other human-facing CLI output; translate and audit every human-facing server,
   client, API, GraphQL, and email string; wire language selection through all
   binary and API response paths; integrate the locale formatters across every
   user-facing timestamp and number output. The full E2E suite passes its PART
