@@ -1095,6 +1095,23 @@ coverage before synchronizing the sitemap and user documentation.
   locale message tests and CLI/i18n package tests pass in Docker. Uninstall
   confirmation accepts the localized affirmative in Spanish, French, German,
   and Italian as well as English; these cases pass in Docker.
+  Backup creation and verification usage, status, errors, password guidance,
+  progress, and results now use all six locales. A Spanish malformed-backup
+  verification regression plus the CLI/i18n package tests pass in Docker.
+  Restore authorization, cancellation, integrity, token-recovery, completion,
+  and service-start guidance now also use all six locales; focused locale
+  regressions cover every supported language. Maintenance-mode validation,
+  authorization, token prompts, warnings, save errors, and success guidance
+  now use the configured CLI language; Spanish missing/invalid-mode regressions
+  pass. Scheduler authorization, configuration/audit errors, usage, and task
+  state output now use six locale catalogues; the existing root-only scheduler
+  command test now verifies Spanish output.
+  Client GUI/TUI/headless display-mode diagnostics now render translated text
+  while retaining internal error codes; Spanish diagnostics tests and separate
+  Docker `src/client` and `src/common/i18n` package runs pass.
+  The client’s invalid `--server` warning now uses the selected locale; a
+  Spanish `resolveClientConfig` regression and separate Docker client/i18n
+  package runs pass.
   The full
   accessible line-oriented TUI now uses shared translations for its menu,
   command descriptions, and prompts in all six locales; its Spanish interaction
@@ -1105,11 +1122,13 @@ coverage before synchronizing the sitemap and user documentation.
   both pass on 2026-12-03 after the prior client localization changes, including
   Go, security, script,
   binary, API, Tor/I2P, and remote libSQL checks; lint reports zero issues.
-  Later server CLI, email-maintenance, security-maintenance, and service-command
-  edits pass focused package tests. The latest focused CLI/i18n run on
-  2026-12-03 includes security-webhook and service-command translation
-  regressions. The full test and lint gates must be rerun after these changes
-  and after the remaining implementation work.
+  Later server CLI, email-maintenance, security-maintenance, service-command,
+  backup-maintenance, restore-maintenance, mode-maintenance, and scheduler
+  maintenance edits pass focused Docker tests. `src/cli` and `src/common/i18n`
+  pass as separate package runs on 2026-12-03;
+  combining them in one invocation returned a failure marker without package
+  output, while each separate run passes. The full test and lint gates must be
+  rerun after these changes and after the remaining implementation work.
   Remaining: localize all other human-facing CLI output; translate and audit
   every human-facing server, client, API, GraphQL, and email string; wire
   language selection through all binary and API response paths; integrate the
