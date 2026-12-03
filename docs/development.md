@@ -178,14 +178,19 @@ checks cover Tor and opt-in I2P. The containers need outbound network access
 for Tor/I2P bootstrap; by default, an unavailable overlay is reported as a
 skip while its health contract is still checked. Set `REQUIRE_OVERLAY=1` to
 make unsuccessful bootstrap fail the test.
+Both Docker and Incus tiers test every operator route with missing, wrong,
+owner, linked, and server credentials, plus a token in the query string. They
+also exercise linked-token CLI health, two read commands, and an unknown-page
+failure. Each script builds only the host-platform debug binaries in the Go
+toolchain container and uses a private per-run binary directory.
 `make test` runs vet, static analysis, vulnerability checks, shell checks, and
 the Go unit suite in the Go container, enforces at least 60% total coverage,
 then runs the basic binary checks. The Docker tier builds the host-platform
 server and CLI debug binaries directly in the Go toolchain container and
 exercises them in Alpine. Runtime test data lives under a
 project-scoped OS temporary directory that the script removes when it exits.
-The Incus tier uses Docker for the build and
-the Debian/systemd plus Alpine/OpenRC containers for service checks.
+The Incus tier uses Docker for the host-platform build and the Debian/systemd
+plus Alpine/OpenRC containers for service checks.
 
 ## Project Structure
 

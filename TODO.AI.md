@@ -48,12 +48,15 @@ coverage before synchronizing the sitemap and user documentation.
   prepared startup plan; direct app and server root-start guards have tests.
   The initial prescribed Docker `make test` gate passed on 2026-12-01 at
   62.9% coverage, including staticcheck, govulncheck, shell checks, and
-  binary/API/Tor/I2P validation. The latest full gate passes at 63.5% on
-  2026-12-02 after the webhook failure/restart and maintenance-recovery
-  regressions, with zero-issue golangci-lint. The current debug and production
-  eight-platform matrices pass, and release SHA-256/SHA-512 verification passes.
-  The full browser E2E suite passes, including the complete Part 16 matrix; a
-  targeted `/man/ls` matrix rerun also passes after the final export styling.
+  binary/API/Tor/I2P validation. The latest prescribed Docker `make test` run
+  passes on 2026-12-03 at 63.6% coverage with binary/API/Tor/I2P checks, the
+  operator-route and linked-token CLI matrices, and remote libSQL recovery. Direct Docker
+  golangci-lint passes with zero issues after the handler logging update.
+  The current debug and production eight-platform matrices pass, and release
+  SHA-256/SHA-512 verification passes.
+  The full browser E2E suite passes on 2026-12-03, including the complete
+  Part 16 browser matrix, SSR, no-JavaScript checks, form flows, accessibility,
+  responsive layouts, and localized light/dark server pages.
   The production `make release` matrix initially exposed Go's implicit
   FreeBSD filename constraint on a shared Darwin/FreeBSD startup file; neutral
   `_bsd` filenames now let the shared implementation and its tests compile on
@@ -112,8 +115,13 @@ coverage before synchronizing the sitemap and user documentation.
   widths. Tor now logs an address only once per distinct hostname, including
   when its process restarts with the same address; I2P already suppresses
   duplicate-address logs and exposes a generated address before tunnel health.
-  Focused Tor, I2P, and server tests pass. Native provider-start timing still
-  needs acceptance with Tor and i2pd installed.
+  Focused Tor, I2P, and server tests pass. The Docker binary suite and full
+  Incus systemd/OpenRC suites now verify live Tor and i2pd startup, health,
+  persistence, and missing-provider behavior. The latest Incus lifecycle run
+  passes on 2026-12-03 under both systemd and OpenRC, including service restart,
+  boot persistence, disable/reinstall, declined and confirmed uninstall, and
+  live and missing-provider Tor/I2P behavior. Native Darwin, FreeBSD, and
+  Windows runtime acceptance is still outstanding.
   Required by AI.md PART 8, PART 12,
   PART 14, PART 23, and PART 25.
 
@@ -409,7 +417,25 @@ coverage before synchronizing the sitemap and user documentation.
 - [ ] Implement the API text negotiation contract across every API route. The
   middleware now strips API `.txt` suffixes and serializes buffered JSON
   responses into text for `.txt`, `Accept: text/plain`, and detected HTTP
-  tools; explicit JSON still wins over client detection. The serializer now
+  tools; explicit JSON still wins over client detection, while unsupported
+  API `Accept` values fall through to client detection as required by PART 14.
+  Shared exact media-type parsing now handles multiple `Accept` field values,
+  parameters, and quality values without
+  treating lookalike strings as explicit choices; regressions cover curl with
+  `Accept: text/html`, `application/jsonp`, `application/json;q=0`, and a
+  parameterized JSON type. A registry-driven regression now sends `.txt` to
+  every eligible API operation, and also requests `Accept: text/plain` on each
+  operation; it verifies path stripping, text content type, and the declared
+  binary-route behavior. Browser-report protocol routes remain excluded;
+  native Prometheus metrics routes are checked for raw text passthrough. An
+  `.txt` suffix on an MCP alias remains JSON-RPC as PART 11/14 require. Exact
+  media-type parsing is
+  shared by middleware, health/page handlers, and preference negotiation.
+  `docs/api.md` now states the unsupported-header fallback, exact matching,
+  parameters, and zero-quality behavior.
+  Focused Docker negotiation and route-registry tests pass, and the full
+  wrapped Docker `make test` gate passes on 2026-12-03 at 63.6% coverage.
+  The serializer now
   orders bound response models, flattens nested object lists, honors dotted
   primary paths, and has scalar/model regression cases. OpenAPI operations now
   have concrete request and response models, explicit descriptions/messages/
@@ -455,8 +481,9 @@ coverage before synchronizing the sitemap and user documentation.
   without preference consent. Contact antispam and shared write limits are
   raised only in the E2E fixture, keeping honeypot confirmation isolated from
   earlier browser submissions while production defaults remain unchanged.
-  Remaining: complete page-by-page form submission and
-  feature-interaction acceptance beyond these flows. The browse hub, section,
+  The prescribed full browser E2E suite passes on 2026-12-03, including the
+  complete Part 16 matrix; remaining acceptance is the page-by-page form and
+  feature-interaction inventory beyond the forms covered above. The browse hub, section,
   and OS pages now map to matching paginated REST endpoints, and the GraphQL
   `browse` query exposes the same catalog result shape; focused routing, schema,
   and GraphQL tests cover these pairs. JSON error responses from handler helpers
@@ -504,7 +531,7 @@ coverage before synchronizing the sitemap and user documentation.
 - [ ] Implement the PART 11 audit-log contract. The current SQLite `audit_log`
   table remains a queryable mirror. The authoritative JSONL writer now appends
   ULID entries with a SHA-256 chain, verifies current-file and anchor integrity,
-  rotates with an `audit.anchor`, and supports count/age retention and
+  rotates with a filename-stem `.anchor`, and supports count/age retention and
   compression. `server.logs.audit` enabled, time/size policy, keep, and
   compress settings are wired; startup cleanup skips the active audit file.
   Rotation uses UTC calendar boundaries and count retention filters archive
@@ -589,13 +616,16 @@ coverage before synchronizing the sitemap and user documentation.
   backup tasks, whose backup manager already records `backup.failed`; tests
   cover both task names.
   Audit access remains local-file-only as AI.md specifies. The configured
-  `server.logs.audit.filename` now defaults to `audit.log`, rejects path
-  separators and traversal names, and is used by server startup, rotation, and
-  CLI audit writers. The AI.md instructions for whether its integrity anchor is
-  fixed at `audit.anchor` or derived from the configured filename contradict
-  each other; this was recorded in the template-issues TODO. Filename-aware
-  startup permission setup and end-to-end maintenance transition verification
-  remain open. Relevant files:
+  `server.logs.audit.filename` defaults to `audit.log`, rejects path separators
+  and traversal names, and is used by runtime and CLI audit writers. The JSONL
+  writer now derives its integrity-anchor filename from the configured audit
+  filename; its rotation/reopen regression passes in the full Docker
+  `make test` gate, and the post-change golangci-lint run reports zero issues.
+  Startup still pre-creates literal `audit.log` for group permissions. The
+  conflict between that pre-drop rule and configured-filename permissions is
+  recorded in `/root/Projects/github/apimgr/TODO.API.md`; filename-aware startup
+  permissions and end-to-end maintenance transition verification remain open.
+  Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
   `src/config/`.
@@ -888,9 +918,11 @@ coverage before synchronizing the sitemap and user documentation.
   control-port process with a dedicated PROXY-protocol backend listener, and
   Docker runtime health checks cover its hidden service. I2P now has a SAM
   client, eepsite key persistence, tunnel/status lifecycle, and configuration;
-  finish checking the documented container/VM/host defaults, runtime health,
-  and Docker/Incus behavior. Complete the operator-token route and
-  authenticated CLI checks required by PART 28. Relevant files: `src/tor/`,
+  finish checking the documented container/VM/host defaults and runtime health.
+  Docker and Incus now test every operator route with missing, wrong, owner,
+  linked, operator, and query-string credentials; both also run health, two
+  read commands, and the expected unknown-page failure with a linked CLI token.
+  The Incus suite passes under systemd and OpenRC. Relevant files: `src/tor/`,
   `src/i2p/`, `src/server/`, `src/config/`, `tests/docker.sh`, `tests/incus.sh`.
 - [ ] Complete PART 30 i18n and accessibility across the server, CLI, API,
   GraphQL, email, and documentation. The shared embedded package, six required
@@ -911,6 +943,8 @@ coverage before synchronizing the sitemap and user documentation.
   languages and distinguish interface catalogues from stored man-page
   translations. README, configuration, CLI, and translator documentation now
   list the same six supported interface languages.
+  A build-time regression scans literal Go translation calls and embedded HTML
+  template keys for references missing from `en.json`.
   Default enabled-language settings and server bash/zsh/fish/PowerShell
   completions now derive their language codes from the embedded registry;
   regressions check generated completions and config defaults against it.

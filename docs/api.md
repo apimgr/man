@@ -15,14 +15,15 @@ API responses are JSON by default. Append `.txt` to an API route or send
 `Accept: text/plain` to request the shared plain-text representation. The
 `.txt` suffix takes precedence over `Accept`; otherwise, an explicit
 `Accept: application/json` selects JSON. Non-interactive clients whose `Accept`
-is absent or `*/*` receive text. Text objects use an `OK:` line followed by
+is absent or `*/*` receive text. Unsupported values such as `text/html` are not
+explicit API format choices: HTTP tools and text browsers receive text, while
+graphical browsers default to JSON. Only exact `application/json` and
+`text/plain` media types count as explicit choices; parameters are supported
+and entries with `q=0` are ignored. Text objects use an `OK:` line followed by
 `key: value` fields, lists identify the item count, and errors use
 `ERROR: CODE: message`. Binary responses retain their original media type and
 bytes for normal requests, including `Accept: text/plain`; binary routes do not
 have a `.txt` representation and return `404 NOT_FOUND` for that suffix.
-An explicit `Accept` value other than `application/json` or `text/plain` keeps
-the API JSON default instead of triggering HTTP-tool detection; text browsers
-continue to receive the plain-text API representation.
 
 ### Error Responses
 
