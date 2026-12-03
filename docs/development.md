@@ -99,6 +99,9 @@ license notice is preserved but is not treated as a page's license. Existing
 unrelated rows are not assigned guessed provenance. Rebuild the
 database only after any deliberate corpus refresh using the Go-container
 command above.
+For Linux man-pages conditional copyleft licenses, the page's original
+leading roff notice is preserved verbatim in rendered pages and generated
+exports as well as the raw-source download.
 
 Linux man-pages checks its archive against the [signed upstream sums
 file](https://kernel.org/pub/linux/docs/man-pages/sha256sums.asc); BSD archive
@@ -147,6 +150,15 @@ be healthy.
 # Run tests
 make test
 
+# Run the Debian/systemd and Alpine/OpenRC service-lifecycle tier through the gate
+make test INCUS_ONLY=1
+
+# Run the optional clean-OS VM tier through the gate
+make test VIRT_ONLY=1
+
+# Run browser end-to-end tests through the gate
+make test E2E_ONLY=1
+
 # Run the basic Docker binary-validation tier
 ./tests/run_tests.sh
 
@@ -159,6 +171,9 @@ make test
 
 # Fail if Tor or I2P cannot bootstrap
 REQUIRE_OVERLAY=1 ./tests/incus.sh all
+
+# Run clean-OS VM tests on Incus, libvirt, or VirtualBox
+./tests/virt.sh
 
 # Run browser end-to-end tests (on demand)
 ./tests/e2e.sh
@@ -178,6 +193,15 @@ checks cover Tor and opt-in I2P. The containers need outbound network access
 for Tor/I2P bootstrap; by default, an unavailable overlay is reported as a
 skip while its health contract is still checked. Set `REQUIRE_OVERLAY=1` to
 make unsuccessful bootstrap fail the test.
+`tests/virt.sh` is the standalone clean-OS VM tier. It supports Incus with
+QEMU/KVM, libvirt, and VirtualBox; auto-detects the first usable backend or
+accepts `VIRT_BACKEND=incus|libvirt|virtualbox`. Incus downloads Debian Trixie
+and Alpine 3.24 images. libvirt and VirtualBox require readable cloud-init
+images in `VIRT_IMAGE_SYSTEMD` and `VIRT_IMAGE_OPENRC`; VirtualBox also requires
+`cloud-localds` to create SSH seed media. A VM run shares the full Incus guest
+service and overlay suite, checks the guest kernel and I2P default, then runs a
+cold power cycle. Missing VM support or images fail with an error rather than
+being skipped. VM image boot and Secure Boot settings are backend dependent.
 Both Docker and Incus tiers test every operator route with missing, wrong,
 owner, linked, and server credentials, plus a token in the query string. They
 also exercise linked-token CLI health, two read commands, and an unknown-page

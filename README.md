@@ -64,6 +64,9 @@ pages also require every `.so` component to be present inside the pinned source
 and covered by the same license. Unknown, mixed, and compound expressions are
 skipped. GPL, LGPL, and GFDL
 works remain under their own licenses and are never relicensed as MIT.
+For Linux man-pages conditional copyleft licenses, the original leading roff
+notice is retained verbatim in the rendered page and generated exports, as well
+as in the raw-source download.
 GNU coreutils pages and sidecars generated before this license gate remain in
 the working corpus but are excluded from the embedded database and are not
 license-approved. The importer does not run as part of
@@ -231,6 +234,14 @@ make clean
 # Require Tor and I2P to bootstrap; otherwise an unavailable overlay is skipped
 REQUIRE_OVERLAY=1 ./tests/incus.sh all
 
+# Run clean-OS VM tests (auto-detects Incus, libvirt, or VirtualBox)
+./tests/virt.sh
+
+# Or select a VM backend explicitly
+VIRT_BACKEND=incus ./tests/virt.sh
+VIRT_BACKEND=libvirt VIRT_IMAGE_SYSTEMD=/path/debian.qcow2 VIRT_IMAGE_OPENRC=/path/alpine.qcow2 ./tests/virt.sh
+VIRT_BACKEND=virtualbox VIRT_IMAGE_SYSTEMD=/path/debian.ova VIRT_IMAGE_OPENRC=/path/alpine.ova ./tests/virt.sh
+
 # Run browser end-to-end tests (on demand; requires Docker, Python 3, and Git)
 ./tests/e2e.sh
 ```
@@ -253,6 +264,16 @@ opt-in I2P overlay contracts. They need outbound network access for overlay
 bootstrap; without it, the test reports a skip while still checking the
 contract. Set `REQUIRE_OVERLAY=1` to make unsuccessful Tor or I2P bootstrap a
 test failure.
+`tests/virt.sh` runs the full service lifecycle and overlay checks in a clean
+Debian Trixie systemd VM and Alpine 3.24 OpenRC VM, including a cold power
+cycle. It auto-detects Incus with QEMU/KVM, libvirt, or VirtualBox, or accepts
+`VIRT_BACKEND=incus|libvirt|virtualbox`. Libvirt requires readable qcow2
+images in `VIRT_IMAGE_SYSTEMD` and `VIRT_IMAGE_OPENRC`; VirtualBox requires
+readable OVA images in those variables and `cloud-localds` to create the SSH
+cloud-init seed. Libvirt and VirtualBox also require `ssh`, `scp`, and
+`ssh-keygen`. Set `VIRT_SECUREBOOT=off` only for an image that cannot boot with
+the hypervisor's default Secure Boot setting. The runner exits with status 69
+and the detected reasons when no requested backend is usable.
 Both tiers run the operator-route credential matrix and check the linked-token
 CLI health, two read commands, and unknown-page failure. They build only the
 host-platform debug server and client in the Go toolchain container, using a

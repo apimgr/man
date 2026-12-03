@@ -417,10 +417,12 @@ the visitor starts that action. The separate
 bookmarked-pages HTML book is also generated in the browser after an explicit
 action. It requests each public man-page URL without credentials, then removes
 active elements, event attributes, and external images from the standalone
-document. Import uses a native multipart POST form. Without
-JavaScript, the server validates the selected file and returns a normalized
-attachment; with JavaScript, the validated records are merged into localStorage.
-Import responses are not cached and set `Referrer-Policy: no-referrer`.
+document. Import uses a native multipart POST form with a CSRF token and a
+1 MiB upload limit. Without JavaScript, the server validates the selected file
+and returns normalized JSON as an attachment; invalid payloads receive HTTP
+400. With JavaScript, the validated records are merged into localStorage.
+Import responses are not cached and set `Referrer-Policy: no-referrer` and
+`X-Content-Type-Options: nosniff`.
 The server also serves its embedded interface catalogue at
 `/locales/{lang}.json`; supported UI locales are English, Spanish, French,
 German, Italian, and Arabic. These locale files are separate from stored

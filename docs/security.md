@@ -194,8 +194,9 @@ The server resumes interrupted encryption-key migrations on startup.
 
 The server writes security and operational audit events to the file configured
 by `server.logs.audit.filename` (default `{log_dir}/audit.log`) as append-only
-JSON Lines. Entries carry ULID identifiers and a SHA-256 chain;
-`{log_dir}/audit.anchor` preserves the chain across daily rotation. On startup,
+JSON Lines. Entries carry ULID identifiers and a SHA-256 chain; a sibling
+`{log_dir}/{audit filename stem}.anchor` preserves the chain across daily
+rotation (`audit.log` uses `audit.anchor`). On startup,
 the server verifies the active file and records a critical audit event when it
 detects a broken chain. With the current default `keep: none`, the closed file
 is deleted after the anchor is persisted. Read and filter the file locally,
@@ -212,6 +213,10 @@ issuance records an anonymous actor. Audit entries never contain the raw
 token value. System-generated events omit the actor IP and ID; local CLI
 events identify the operator and `cli` source without inventing a network
 address.
+
+Expired TLS certificates emit `config.ssl_expired` with the affected domain.
+When a Tor hidden-service address changes, `config.tor_address_regenerated`
+records only the first eight characters of the old and new addresses.
 
 ## Data and privacy
 

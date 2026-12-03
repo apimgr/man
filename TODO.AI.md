@@ -52,6 +52,11 @@ coverage before synchronizing the sitemap and user documentation.
   passes on 2026-12-03 at 63.6% coverage with binary/API/Tor/I2P checks, the
   operator-route and linked-token CLI matrices, and remote libSQL recovery. Direct Docker
   golangci-lint passes with zero issues after the handler logging update.
+  The complete wrapped `make test` gate passed again on 2026-12-03 after
+  preserving conditional Linux license headers, adding its live-server E2E
+  regression, standardizing E2E Go caches, and formatting the VM test script.
+  The full gate passed again after the configured audit-filename startup
+  regression and duplicate restore-manifest regression were added.
   The current debug and production eight-platform matrices pass, and release
   SHA-256/SHA-512 verification passes.
   The full browser E2E suite passes on 2026-12-03, including the complete
@@ -65,6 +70,8 @@ coverage before synchronizing the sitemap and user documentation.
   pass after the webhook worker update. The release source
   archive excludes `.codex-validation`, an ignored dependency/build cache that
   otherwise inflated the archive with non-source artifacts.
+  `make release` now passes after the configured audit-filename startup change;
+  all 16 binaries, the source archive, and both checksum manifests verify.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
   and pass focused Docker tests. The current AI.md confines the early audit
   group read to system mode and ignores a configured group in user mode. Darwin
@@ -252,7 +259,8 @@ coverage before synchronizing the sitemap and user documentation.
   on merge-request pipelines, and Jenkins secret scans now use the AI.md
   range/full-history result policy for ordinary, scheduled, and manual runs.
   CI coverage output now uses the `{project_org}/{internal_name}` temp path on
-  every provider, Jenkins runs the coverage test once, and the GitHub GUI
+  every provider, `tests/e2e.sh` uses the same canonical mod/build cache paths
+  as the other test tiers, Jenkins runs the coverage test once, and the GitHub GUI
   compile uses a cleaned project-scoped temp directory. Actionlint v1.7.12
   validates the GitHub workflows with its outdated runner-label warning for
   the AI.md-required `ubuntu-26.04` ignored; YAML parsing passes for all 16
@@ -319,8 +327,13 @@ coverage before synchronizing the sitemap and user documentation.
   2026-12-02. Added regressions cover markup/link host policy, security-link
   exceptions, reported-route checks, token age/forgery, required fields,
   subject header injection, the per-IP threshold, and the honeypot review to
-  silent-confirmation flow. The full documented contact acceptance/failure
-  matrix remains unverified. A cross-process
+  silent-confirmation flow. The no-JavaScript privacy form now has a valid
+  challenge/review/confirmation regression that verifies unavailable SMTP is
+  reported as delivery failure while preserving the entered values; its
+  focused E2E test passes on 2026-12-03. The full browser E2E suite now passes
+  on 2026-12-03, including contact delivery failure and the PART 16 browser
+  review matrix; the remaining SMTP, PGP, keyserver, authorization, and
+  rotation failure cases below still need full acceptance verification. A cross-process
   lock now serializes final report submissions with PGP key mutations, and a
   running server reloads the active
   public key after acquiring that lock. The researcher status route now has a
@@ -408,13 +421,16 @@ coverage before synchronizing the sitemap and user documentation.
   the message; a companion test proves authentication is never sent without
   that upgrade. Schema migration recovery now has configurable retry pacing
   and caps, health attempt state, exhaustion audit events, and an operator
-  notice. Remaining: extend maintenance detection/recovery to connection,
-  write, and critical filesystem failures, and verify provider delivery against
-  the complete AI.md acceptance matrix.
+  notice. Database connection, critical write, and required filesystem failure
+  detection/recovery are implemented with focused coverage; filesystem recovery
+  also passes live HTTP E2E, and remote database disconnect/recovery passes its
+  sqld integration. The live SQLite write-failure transition and complete
+  provider delivery acceptance matrix remain open.
   Relevant files:
   `src/server/handler/contact*.go`, `src/server/securityreport/`,
   `src/config/`, `src/smtp/`.
-- [ ] Implement the API text negotiation contract across every API route. The
+- [ ] Complete the page-by-page server form and feature-interaction audit. API
+  text negotiation is implemented across every API route. The
   middleware now strips API `.txt` suffixes and serializes buffered JSON
   responses into text for `.txt`, `Accept: text/plain`, and detected HTTP
   tools; explicit JSON still wins over client detection, while unsupported
@@ -450,8 +466,11 @@ coverage before synchronizing the sitemap and user documentation.
   receive script-free server-rendered HTML with their native forms retained.
   E2E now checks every public server page with a Lynx user agent for the
   no-JavaScript marker, HTML response, and absence of scripts, JavaScript URLs,
-  and inline event handlers. Page-by-page form submission and feature
-  interaction acceptance remains to be completed. The E2E server-page route
+  and inline event handlers. Browser acceptance now covers preference reset
+  and its managed-cookie cleanup, CCPA opt-in and opt-out, bookmark clearing,
+  clipboard success and failure feedback for copy, copy-link, and copy-page
+  controls, and shared-header theme persistence. A complete page-by-page audit
+  of every form and feature interaction remains open. The E2E server-page route
   matrix now exercises HTML, text, and JSON responses for every registered
   page with a JSON pair; the GraphQL documentation route uses a valid read-only
   query. Its first run exposed that a GET without `query` did not match PART 14:
@@ -460,9 +479,9 @@ coverage before synchronizing the sitemap and user documentation.
   worker now caches eligible pages under synthetic theme/language/consent
   variant keys, while bookmarked man pages are fetched only after explicit
   export because their own forms exclude them from offline caching. The full
-  browser E2E suite, including `TestBookmarkExportStaysInBrowser` and the
-  complete Part 16 matrix, passes on 2026-12-02. iOS install diagnostics are
-  explicit, and the component-gallery
+  browser E2E suite, including bookmark export/import, filesystem-maintenance
+  recovery over HTTP, every registered server page, and the complete Part 16
+  matrix, passes on 2026-12-03. iOS install diagnostics are explicit, and the component-gallery
   hover test moves the pointer away before capturing its default-style baseline.
   Recursive model schemas are bounded and covered for pointer, slice, and map
   cycles. Dynamic `{project_name}_pref_{key}` cookies now validate, import
@@ -481,6 +500,9 @@ coverage before synchronizing the sitemap and user documentation.
   without preference consent. Contact antispam and shared write limits are
   raised only in the E2E fixture, keeping honeypot confirmation isolated from
   earlier browser submissions while production defaults remain unchanged.
+  Browser-local bookmark import now has multipart HTTP acceptance for
+  CSRF-protected success, normalized JSON attachment output, and invalid
+  payload rejection; its focused wrapped Docker E2E test passes on 2026-12-03.
   The prescribed full browser E2E suite passes on 2026-12-03, including the
   complete Part 16 matrix; remaining acceptance is the page-by-page form and
   feature-interaction inventory beyond the forms covered above. The browse hub, section,
@@ -594,9 +616,13 @@ coverage before synchronizing the sitemap and user documentation.
   database, log, backup, SSL, and security directories. Health reports filesystem
   failures under the disk check, and middleware rejects writes with 503. Focused
   tests cover filesystem detection, exhaustion, recovery, health, and the
-  protocol response. API documentation lists these reasons. Remaining: perform
-  end-to-end verification of database connection/write and filesystem
-  maintenance transitions, including cleanup and exhaustion notifications.
+  protocol response. API documentation lists these reasons. The focused Docker
+  E2E test now replaces the isolated data path with a file, observes the
+  `filesystem_write` maintenance health response and active retry state, restores
+  the directory, and verifies automatic recovery over HTTP. The remote sqld
+  integration covers database connection loss and recovery. Remaining
+  maintenance acceptance is the live SQLite write-failure transition, disk-
+  pressure cleanup behavior, and exhaustion notification delivery.
   Disk-pressure cleanup now uses configurable threshold and log retention,
   removes managed expired log archives, EPUB export temp directories older than
   24 hours, and backups beyond their configured retention, then reports bytes
@@ -610,8 +636,13 @@ coverage before synchronizing the sitemap and user documentation.
   `update.installed` name was not in the required event table); an integration
   test verifies the authoritative log entry, system identity, versions, notice
   consumption, and operator notification.
-  Remaining: apply IDEA-driven policy tightening and cover every AI.md event
-  family with integration tests.
+  AI.md's SSL-expiry and Tor-address-regeneration events now have production
+  emitters with sanitized details and event tests. Additional event-specific
+  regressions now cover self-healing exhaustion, backup disk-space skipping
+  and archive-verification failure, and scheduler-task disable. The focused
+  Docker server, Tor, backup, and CLI package tests pass. Remaining: apply
+  IDEA-driven policy tightening and complete the audit-event integration
+  matrix.
   The scheduler suppresses its generic failure event for daily and hourly
   backup tasks, whose backup manager already records `backup.failed`; tests
   cover both task names.
@@ -621,10 +652,12 @@ coverage before synchronizing the sitemap and user documentation.
   writer now derives its integrity-anchor filename from the configured audit
   filename; its rotation/reopen regression passes in the full Docker
   `make test` gate, and the post-change golangci-lint run reports zero issues.
-  Startup still pre-creates literal `audit.log` for group permissions. The
-  conflict between that pre-drop rule and configured-filename permissions is
-  recorded in `/root/Projects/github/apimgr/TODO.API.md`; filename-aware startup
-  permissions and end-to-end maintenance transition verification remain open.
+  The pre-drop settings peek and Linux/BSD startup permission setup now honor
+  the configured audit filename; unsafe early filenames fall back to
+  `audit.log`. Focused tests cover configured-name permissions and unsafe-name
+  fallback. End-to-end maintenance transitions pass for filesystem failure and
+  remote database disconnect/recovery; SQLite write failure remains to be
+  exercised through the live server.
   Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
@@ -660,6 +693,12 @@ coverage before synchronizing the sitemap and user documentation.
   provenance importer; the old FreeBSD binary-archive manifest row is removed.
   Legacy Debian, Ubuntu, Alpine, and macOS download paths fail closed until
   their source-package snapshots and page-level licensing are implemented.
+  The legacy loader `--download` mode also fails closed: it previously fetched
+  rendered HTML from man7.org and stored it as trusted catalog HTML when raw
+  source lookup failed. That path bypassed the pinned-source provenance gate
+  and could create stored XSS. A regression confirms the command returns
+  pinned-source guidance without inserting mirror content; supported catalog
+  updates use `scripts/build_catalog.sh`.
 
   Current source decisions and blockers:
   * GNU coreutils 9.12 is pinned to the latest signed stable release; the
@@ -705,9 +744,15 @@ coverage before synchronizing the sitemap and user documentation.
     `Linux-man-pages-copyleft-2-para`; `Linux-man-pages-1-para` remains excluded.
     Its license permits modified copies only when the page header is preserved
     verbatim and nontrivial modifications add the author and date to that
-    header. The importer preserves raw roff, but rendered HTML and generated
-    exports currently use parsed content without retaining that header; adding
-    the license without changing those views would not satisfy its condition.
+    header. The importer preserves raw roff, and the server-rendered page plus
+    plain-text, Markdown, HTML, PDF, EPUB, and MOBI outputs now retain the
+    leading notice verbatim. Regression tests verify exact header extraction
+    and the translated French HTML export label; focused live-server E2E
+    verifies the rendered `intro(1)` copyright and SPDX header. The focused
+    parser, export, template, handler, i18n, and E2E Docker suites pass on
+    2026-12-03. Nontrivial source
+    modifications remain excluded
+    unless their required author and date are recorded in the header.
     Upstream license files and notices are preserved under
     `src/data/man/_sources/linux_manpages/`; exact applicable license texts
     are embedded in the server binary and displayed on `/server/about`.
@@ -753,9 +798,18 @@ coverage before synchronizing the sitemap and user documentation.
     is pinned to commit `8f4fa614461590f066db7482a5e3fc2bc111e449`, with the
     archive digest recorded, but package revisions and license evaluation are
     still unresolved. These snapshots do not yet have source-package importers.
+    The live manfetch helper now targets the current stable FreeBSD 15.1,
+    OpenBSD 8.0, and NetBSD 11.1 release selectors; regression tests cover
+    each listing and page URL. NetBSD listing parsing now matches the stable
+    release link and has a fixture regression. Upstream release pages
+    reconfirmed those versions on 2026-12-03. The helper's online-page scraping
+    remains outside the licensed embedded-catalog import path.
     Upstream evidence: [Ubuntu releases](https://wiki.ubuntu.com/Releases),
     [Debian releases](https://www.debian.org/releases/),
     [Alpine releases](https://www.alpinelinux.org/releases/),
+    [FreeBSD releases](https://www.freebsd.org/releases/),
+    [OpenBSD 8.0](https://www.openbsd.org/80.html),
+    [NetBSD formal releases](https://www.netbsd.org/releases/formal.html),
     [pinned Alpine package sources](https://gitlab.alpinelinux.org/alpine/aports/-/commit/e45fa001e34b089f289562905536e6a371323c10),
     [pinned Void package sources](https://github.com/void-linux/void-packages/commit/8f4fa614461590f066db7482a5e3fc2bc111e449).
   * Die.net and Mankier are aggregating mirrors with mixed origins and no
@@ -890,13 +944,21 @@ coverage before synchronizing the sitemap and user documentation.
   root, and service-account contract: only the service account can use an
   operator token, a random user cannot authorize restore with a valid token,
   and the token is checked once before typed confirmation. Restore rejects
-  non-regular tar entries, duplicate
-  manifests, unsupported archive roots, and invalid deletion paths before
-  extracting any files. It now validates `app_secrets.json` structure and
+  non-regular tar entries, duplicate manifests, unsupported archive roots, and
+  invalid deletion paths before extracting any files; regressions now cover
+  duplicate manifests and verify an invalid deletion path cannot change live
+  configuration. It also validates `app_secrets.json` structure and
   timestamps during archive preflight; a regression confirms malformed secret
   data cannot modify live configuration. Root restores now reapply runtime
   service-account ownership and required permissions after restoring files and
-  reconciling the operator token. Remaining: complete restore
+  reconciling the operator token. Local restore roots now remain recoverable
+  until remote operations finish: the filesystem swap occurs before remote
+  writes, remote failures roll the local roots back, and a regression verifies
+  restored files are visible before remote seeding and unchanged after a seed
+  failure. Remote SQLite data and archived `app_secrets` rows now seed in one
+  remote transaction; existing remote secret rows remain authoritative. A
+  remote restore without a SQLite archive still applies secrets in its own
+  transaction only when the live table is empty. Remaining: complete restore
   compatibility/authorization and extraction acceptance behavior. Remote
   key-mismatch handling compares the archived installation secret and PGP
   fingerprint with live remote rows, emits one `restore.key_material_kept`
@@ -919,12 +981,16 @@ coverage before synchronizing the sitemap and user documentation.
   Docker runtime health checks cover its hidden service. I2P now has a SAM
   client, eepsite key persistence, tunnel/status lifecycle, and configuration;
   finish checking the documented container/VM/host defaults and runtime health.
-  `tests/virt.sh` now builds the server in Docker and has an Incus VM path for
-  the VM kernel check, I2P default-off/opt-in checks, service restart, and cold
-  power-cycle health/PID verification. It still lacks libvirt and VirtualBox
-  backends and does not yet run the complete shared guest suite from
-  `tests/incus.sh`; the VM lifecycle has not yet been executed against the
-  current script.
+  `tests/virt.sh` now implements Incus, libvirt, and VirtualBox backends,
+  cloud-init SSH provisioning for non-Incus images, exact-name cleanup, and the
+  complete shared guest service/overlay lifecycle from `tests/incus.sh`; the
+  guest suite was extracted to `tests/incus_guest.sh` so both runners use the
+  same checks. `make test INCUS_ONLY=1` passes both systemd and OpenRC after the
+  extraction. `make test VIRT_ONLY=1` on 2026-12-03 confirms the launcher
+  reports exit `69` when Incus cannot find `qemu-system-x86_64`; libvirt and
+  VirtualBox are unavailable locally. Successful cold-boot VM acceptance on
+  any supported backend remains unverified and requires a host with that
+  backend and its required image inputs.
   Docker and Incus now test every operator route with missing, wrong, owner,
   linked, operator, and query-string credentials; both also run health, two
   read commands, and the expected unknown-page failure with a linked CLI token.
@@ -971,13 +1037,27 @@ coverage before synchronizing the sitemap and user documentation.
   locale format metadata. Health-page timestamps and maintenance times use the
   shared locale formatter while retaining canonical ISO values in
   machine-readable fields. Translation, API, and configuration docs describe
-  the formatting contract.
-  Remaining: apply the server's resolved CLI language to human-facing output;
-  translate and audit every human-facing server, client, API, GraphQL, and
-  email string; wire language selection through all
+  the formatting contract. Client help now renders from the shared embedded
+  locale in all six required languages. Bootstrap help resolves explicit
+  `--lang`, `LC_ALL`, then `LANG` without loading configuration; normal
+  no-command help uses the configured language. Help flag scanning preserves
+  `--lang` regardless of its position, and regressions cover locale selection,
+  fallback, and both flag orders.
+  Server top-level help also renders from the shared locale in all six
+  languages. Bootstrap resolution honors explicit `--lang`, `LC_ALL`, then
+  `LANG` without loading configuration; regressions cover explicit-language
+  precedence and environment fallback. Both binaries' top-level `--version`
+  output now translates its metadata labels through the same locale registry.
+  The client, server CLI, and i18n package suites pass in Docker after these
+  changes; repository-wide `golangci-lint` passes with zero issues.
+  Remaining: apply the resolved language to subcommand help and all other
+  human-facing CLI output; translate and audit every human-facing server,
+  client, API, GraphQL, and email string; wire language selection through all
   binary and API response paths; integrate the locale formatters across every
-  user-facing timestamp and number output; and complete WCAG, RTL, keyboard,
-  screen-reader, and accessibility-tool acceptance checks. No accessibility
-  audit is claimed complete.
+  user-facing timestamp and number output. The full E2E suite passes its PART
+  16 responsive and RTL checks across 28 routes, 14 viewport sizes, both
+  themes, and English/Arabic; axe-core reports no WCAG 2.1 A/AA violations on
+  the mobile viewport matrix. Manual screen-reader acceptance and full WCAG
+  conformance are not claimed complete.
   Relevant files: `src/common/i18n/`, `src/server/`, `src/client/`,
   `src/graphql/`, `src/config/`, `docs/`, `README.md`.
