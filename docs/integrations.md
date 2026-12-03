@@ -77,5 +77,8 @@ data use ip-location-db's PDDL sources. The About page displays the required
 DB-IP attribution: [IP Geolocation by DB-IP](https://db-ip.com/). The project
 does not use MaxMind GeoLite2.
 
-casman does not currently expose webhooks, OAuth/OIDC, federation, or native
-application association endpoints.
+casman supports signed outbound role webhooks for contact notifications; it
+does not expose inbound webhook endpoints. Configure webhook transports and
+signing secrets as described in [Configuration](configuration.md#role-webhooks).
+OAuth/OIDC, federation, and native application association endpoints are not
+currently enabled.

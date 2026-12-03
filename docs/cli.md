@@ -285,5 +285,7 @@ man page; `Esc` returns to the command menu and `q` returns to the menu or quits
 from the menu.
 
 The optional GUI exposes those same eight commands through native controls.
+First-run setup is a separate screen from the command menu, and connection
+settings can be reopened from that menu.
 Search, whatis, apropos, statistics, section, platform, and health results use
 the selected interface language; man-page content remains in its source text.

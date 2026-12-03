@@ -72,6 +72,12 @@ coverage before synchronizing the sitemap and user documentation.
   otherwise inflated the archive with non-source artifacts.
   `make release` now passes after the configured audit-filename startup change;
   all 16 binaries, the source archive, and both checksum manifests verify.
+  After the GUI first-run, TUI status-line, and translation-fallback changes,
+  the full wrapped Docker `make test` gate and repository-wide golangci-lint
+  pass on 2026-12-03; strict MkDocs validation also passes. The current
+  production release rebuild passes for all 16 binaries across eight targets,
+  and both checksum manifests verify the binaries, source archive, and version
+  file. Native Darwin, FreeBSD, and Windows runtime acceptance is still open.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
   and pass focused Docker tests. The current AI.md confines the early audit
   group read to system mode and ignores a configured group in user mode. Darwin
@@ -192,9 +198,14 @@ coverage before synchronizing the sitemap and user documentation.
   validation, progress, health results, and dialogs through the shared six-
   language catalogue. GUI command results now render localized text for search,
   whatis, apropos, statistics, sections, and platforms; statistics have stable
-  ordering. GUI-tagged package and locale tests pass in Docker; full GUI feature
-  parity, keyboard navigation, native accessibility, and desktop acceptance
-  remain incomplete. CLI output/display/limit/API-version/server-URL/token-file
+  ordering. First-run GUI setup is now separate from the command menu, and
+  configured launches open the command menu with a connection-settings action.
+  TUI operation errors render on the bottom status line without replacing the
+  active view. The translation scanner checks literal GUI/TUI wrapper calls,
+  and missing runtime translations use a localized fallback rather than
+  exposing catalog keys. GUI/TUI/i18n package tests pass in Docker; full GUI
+  feature parity, keyboard navigation, native accessibility, and desktop
+  acceptance remain incomplete. CLI output/display/limit/API-version/server-URL/token-file
   validation now uses the selected locale, with configuration language
   precedence and Spanish validation regressions. Focused client and locale
   tests pass in Docker. The CLI guide now documents localized GUI result text.
@@ -242,10 +253,12 @@ coverage before synchronizing the sitemap and user documentation.
   is not verified. Remaining: complete CLI/TUI/GUI acceptance, test the
   accessible TUI with screen readers across supported terminals, implement or
   verify GUI accessibility adapters, and audit the install path across
-  supported OSes. Current GUI inspection also found that all server commands
-  still use one shared screen and its setup always saves; implement one screen
-  per command, explicit save/default persistence choices, and the GUI-only
-  per-user login autostart controls from AI.md PART 32.
+  supported OSes. The GUI now builds one command-specific view for each of the
+  eight help-listed server commands; its setup screen exposes configurable
+  save/default choices and per-user login autostart on supported desktop OSes.
+  Command inventory/input requirements and platform autostart file behavior
+  have regression tests. Native desktop interaction and accessibility
+  acceptance remain outstanding.
   The server-side PART 22 updater now has
   release-channel selection, persisted scheduled/manual check results,
   privileged Unix startup verification and replacement, protected rollback
@@ -561,6 +574,17 @@ coverage before synchronizing the sitemap and user documentation.
   route table and `operationContracts` metadata table have been removed.
   Regression coverage checks registry updates across OpenAPI, discovery, and
   text output.
+  PART 29 cross-check found and corrected an integrations-page claim that
+  webhooks were unavailable; the guide now describes signed outbound role
+  webhooks, links to their configuration reference, and clarifies that inbound
+  webhook endpoints are unavailable. The strict MkDocs build passes. The full
+  E2E gate now passes, including the Part 16 browser matrix, every registered
+  server page, and filesystem-maintenance recovery. The unknown-route
+  regression compares rendered content with the locale catalogue. The full
+  page-by-page form and feature-interaction inventory remains open. The audit
+  also found that the browser-local bookmark manager's list, remove, clear, and
+  export controls are JavaScript-only; define and implement a no-JavaScript
+  workflow that preserves browser-only bookmark storage.
   Relevant files:
   `src/server/middleware.go`, `src/server/api_text.go`, `src/server/server.go`,
   `src/server/handler/`, `src/swagger/`, `src/graphql/`.
@@ -915,8 +939,13 @@ coverage before synchronizing the sitemap and user documentation.
   current before `DB.Write` returns; a forced local schema mismatch confirms
   the remote write still succeeds and the dirty marker blocks stale reads when
   cache refresh fails. The failure path now makes a best-effort local cache
-  cleanup and the regression verifies stale rows are removed. The full test
-  gate passes these checks. The remote cache sync worker now probes
+  cleanup and the regression verifies stale rows are removed. If a full cache
+  reconciliation already holds the sync lock, a successful remote write no
+  longer waits for a second full-catalog pass or clears rows being rebuilt; it
+  leaves the cache dirty and queues the follow-up reconciliation. A regression
+  verifies the write returns promptly while a sync is active and that the next
+  pass refreshes the row. The full Docker test gate passes this case at 63.5%
+  coverage. The remote cache sync worker now probes
   reachability while a long catalog sync is active, cancels that sync when the
   remote fails, and honors caller deadlines while waiting for the cache sync
   lock. Rate limiting switches to its in-memory counters while the remote
@@ -1204,7 +1233,10 @@ coverage before synchronizing the sitemap and user documentation.
   now writes the entered URL and token to the selected profile, including
   clearing an existing token when the new token is empty; saving to a named
   profile and setting the default are covered. These GUI and persistence
-  changes still need primary-session validation. The full wrapped `make test` gate and repository-wide `golangci-lint`
+  changes now pass the full wrapped `make test` gate on 2026-12-03, including
+  server, browser E2E, runtime, CLI, and GUI-tagged coverage; repository-wide
+  `golangci-lint` reports zero issues. Strict MkDocs validation passes after
+  the CLI and integrations guide updates. The full wrapped `make test` gate and repository-wide `golangci-lint`
   both pass on 2026-12-03 after the prior client localization changes, including
   Go, security, script,
   binary, API, Tor/I2P, and remote libSQL checks; lint reports zero issues.
