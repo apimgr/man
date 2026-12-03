@@ -1265,6 +1265,7 @@ the print-friendly `.shtml` response stays inline.
 | What-is tooltip | `.whatis-tooltip` | none | `[hidden]`, `[popover]` |
 | Selectable values | `.selectable-value` | none | `[aria-selected]` |
 | Cookie management control | `.cookie-manage` | none | `:hover`, `:focus-visible` |
+| Cookie preferences dialog | `.cookie-preferences-modal`, `.cookie-preferences-content`, `.cookie-preferences-heading`, `.cookie-preferences-essential`, `.cookie-preferences-category`, `.cookie-preferences-label`, `.cookie-preferences-description`, `.cookie-preferences-actions`, `.cookie-preferences-form`, `.cookie-preferences-button` | none | `[open]`, `:focus-visible` |
 | Header brand mark | `.site-brand-mark` | none | none |
 | Icon theme control | `.theme-icon` | none | none |
 | Status icon | `.status-icon` | none | none |

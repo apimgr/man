@@ -262,8 +262,8 @@ coverage before synchronizing the sitemap and user documentation.
   all providers; GitLab policy errors use `ERROR:` and Gitea/Forgejo restored
   the GUI CLI compile gate with project-scoped temp output. The updated
   workflows pass YAML parsing, actionlint with only the required
-  `ubuntu-26.04` label warning ignored, and the workflow pin policy. Remaining:
-  unsafe `pull_request_target` trigger detection now runs from GitLab and
+  `ubuntu-26.04` label warning ignored, and the workflow pin policy. Unsafe
+  `pull_request_target` trigger detection now runs from GitLab and
   Jenkins policy stages as well as the GitHub, Gitea, and Forgejo stages.
   Parsing the edited Jenkinsfile in Groovy exposed an invalid interpolation in
   its policy shell block; the block now uses a literal Groovy string and the
@@ -452,9 +452,10 @@ coverage before synchronizing the sitemap and user documentation.
   credential invalidation and the revoked-history row. The preference-sync form
   now has a consented export/import round trip, verifies additive preference
   cookies and excludes consent/CCPA state, and confirms imports write nothing
-  without preference consent. Contact E2E fixture limits are raised separately
-  from production defaults so honeypot confirmation stays isolated from earlier
-  browser submissions. Remaining: complete page-by-page form submission and
+  without preference consent. Contact antispam and shared write limits are
+  raised only in the E2E fixture, keeping honeypot confirmation isolated from
+  earlier browser submissions while production defaults remain unchanged.
+  Remaining: complete page-by-page form submission and
   feature-interaction acceptance beyond these flows. The browse hub, section,
   and OS pages now map to matching paginated REST endpoints, and the GraphQL
   `browse` query exposes the same catalog result shape; focused routing, schema,
