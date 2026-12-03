@@ -1054,12 +1054,21 @@ coverage before synchronizing the sitemap and user documentation.
   Service, maintenance, and update help now use shared locale keys in all six
   catalogues, selected through the server CLI's `--lang` resolution; regression
   tests cover all three help screens in every required language.
-  The client, server CLI, and i18n package suites pass in Docker after these
-  changes; the full wrapped `make test` gate passes on 2026-12-03, including
-  the Go, security, script, binary, API, Tor/I2P, and remote libSQL checks.
-  Remaining: localize all other human-facing CLI output; translate and audit every human-facing server,
-  client, API, GraphQL, and email string; wire language selection through all
-  binary and API response paths; integrate the locale formatters across every
+  Client network and authentication error summaries now use shared translations
+  in all six locales; regressions cover each locale's network error and Spanish
+  authentication guidance. Noninteractive missing-server guidance also uses
+  all six locales and has coverage for both setup message variants. Client
+  table output for search, statistics, section/platform lists, and health now
+  uses locale keys; a Spanish search-output regression and focused client/i18n
+  package suites pass in Docker.
+  The last full wrapped `make test` gate passed on 2026-12-03 before the latest
+  missing-server and table-output changes; final full-gate verification remains
+  pending, including Go, security, script, binary, API, Tor/I2P, and remote
+  libSQL checks.
+  Remaining: localize all other human-facing CLI output; translate and audit
+  every human-facing server, client, API, GraphQL, and email string; wire
+  language selection through all binary and API response paths; integrate the
+  locale formatters across every
   user-facing timestamp and number output. The full E2E suite passes its PART
   16 responsive and RTL checks across 28 routes, 14 viewport sizes, both
   themes, and English/Arabic; axe-core reports no WCAG 2.1 A/AA violations on
