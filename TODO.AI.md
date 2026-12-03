@@ -446,8 +446,16 @@ coverage before synchronizing the sitemap and user documentation.
   the shared response contract. Contact request schemas now use conditional
   `oneOf` variants for report type, review step, security mode, and CAPTCHA
   alternatives; regression coverage verifies the variants from the shared route
-  contract used by OpenAPI and MCP. Remaining: complete page-by-page form
-  submission and feature-interaction acceptance. The browse hub, section,
+  contract used by OpenAPI and MCP. Docker E2E acceptance now submits the
+  no-JavaScript owner-token forms for issuance, one-use reveal, masking, primary
+  rotation, restore, linked-token creation, rename and revoke; it verifies
+  credential invalidation and the revoked-history row. The preference-sync form
+  now has a consented export/import round trip, verifies additive preference
+  cookies and excludes consent/CCPA state, and confirms imports write nothing
+  without preference consent. Contact E2E fixture limits are raised separately
+  from production defaults so honeypot confirmation stays isolated from earlier
+  browser submissions. Remaining: complete page-by-page form submission and
+  feature-interaction acceptance beyond these flows. The browse hub, section,
   and OS pages now map to matching paginated REST endpoints, and the GraphQL
   `browse` query exposes the same catalog result shape; focused routing, schema,
   and GraphQL tests cover these pairs. JSON error responses from handler helpers
