@@ -242,7 +242,10 @@ coverage before synchronizing the sitemap and user documentation.
   is not verified. Remaining: complete CLI/TUI/GUI acceptance, test the
   accessible TUI with screen readers across supported terminals, implement or
   verify GUI accessibility adapters, and audit the install path across
-  supported OSes.
+  supported OSes. Current GUI inspection also found that all server commands
+  still use one shared screen and its setup always saves; implement one screen
+  per command, explicit save/default persistence choices, and the GUI-only
+  per-user login autostart controls from AI.md PART 32.
   The server-side PART 22 updater now has
   release-channel selection, persisted scheduled/manual check results,
   privileged Unix startup verification and replacement, protected rollback
@@ -1026,6 +1029,9 @@ coverage before synchronizing the sitemap and user documentation.
   languages and distinguish interface catalogues from stored man-page
   translations. README, configuration, CLI, and translator documentation now
   list the same six supported interface languages.
+  The translator guide now states AI.md's full-coverage and locale-key parity
+  requirements instead of suggesting that a locale may be partially supported;
+  runtime description and response-string audits remain open.
   A build-time regression scans literal Go translation calls and embedded HTML
   template keys for references missing from `en.json`.
   Default enabled-language settings and server bash/zsh/fish/PowerShell
@@ -1095,9 +1101,43 @@ coverage before synchronizing the sitemap and user documentation.
   locale message tests and CLI/i18n package tests pass in Docker. Uninstall
   confirmation accepts the localized affirmative in Spanish, French, German,
   and Italian as well as English; these cases pass in Docker.
+  Private-key export rate limits, reason prompts, storage/key/decryption/write
+  errors, and audit-failure messages now use six locale catalogues; focused CLI
+  and i18n tests pass in Docker. Maintenance confirmation prompts and PGP/secret/
+  restore confirmation phrases, plus operator-token prompts, now use the
+  resolved language; a Spanish confirmation interaction regression passes.
+  All `--maintenance pgp` usage, authorization, key generation, publication,
+  public/private export, import, deletion warning, and rotation messages now
+  use six locales. Confirmation warnings, mismatch handling, rollback/recovery
+  output, and placeholder rendering have locale regressions; CLI and i18n
+  package suites pass in Docker.
+  Server `--update` status, branch, rollback, check, selection, persistence,
+  installation, and guidance output now use locale messages; download sizes
+  use the locale number formatter. A six-locale helper regression was added
+  and the focused CLI/i18n Docker suites pass.
+  Server process startup errors from staged-update handling through logger
+  shutdown now use the selected locale; a six-locale placeholder regression
+  and focused CLI/i18n Docker suites pass. Pre-config startup errors use the
+  explicit language or process locale; errors after configuration load use
+  the resolved server language.
+  Registered server-page templates resolve their visible text through the
+  locale catalogue. CCPA/consent, bookmark, static, feed, manifest, branding,
+  template-render, and locale-route HTTP errors now use request-language keys.
+  Unknown-route JSON, plain-text, HTML, and browser-report error responses use
+  the six-locale `errors.not_found` key; Spanish API-message regression passes
+  in Docker.
+  GraphQL and Swagger documentation pages localize their shell text, tool
+  labels, and rendering errors; Spanish/French regressions and focused Docker
+  package suites pass. GraphQL's request validation and missing-query error
+  messages now also use six locale keys with a Spanish regression. Generated
+  OpenAPI operation/schema descriptions and remaining API/CLI response strings
+  still require a full surface audit.
   Backup creation and verification usage, status, errors, password guidance,
   progress, and results now use all six locales. A Spanish malformed-backup
   verification regression plus the CLI/i18n package tests pass in Docker.
+  First-run setup results, safety/recovery guidance, and errors now use all six
+  locale catalogues; Spanish config-creation and root/non-root existing-data
+  regressions pass in Docker.
   Restore authorization, cancellation, integrity, token-recovery, completion,
   and service-start guidance now also use all six locales; focused locale
   regressions cover every supported language. Maintenance-mode validation,
@@ -1111,7 +1151,34 @@ coverage before synchronizing the sitemap and user documentation.
   Docker `src/client` and `src/common/i18n` package runs pass.
   The client’s invalid `--server` warning now uses the selected locale; a
   Spanish `resolveClientConfig` regression and separate Docker client/i18n
-  package runs pass.
+  package runs pass. Invalid duration and byte-size configuration now reports
+  localized setting-specific errors for config and environment values; Spanish
+  regressions and separate Docker client/i18n package runs pass. Unsupported
+  programmatic output formats and JSON serialization failures now use locale
+  catalogue messages; a Spanish format-error regression and separate Docker
+  client-command/i18n package runs pass.
+  Client locale resolution now follows AI.md exactly: `--lang`, configured
+  `defaults.lang`, then `LC_ALL`/`LANG` for `auto` or unset; the undocumented
+  `CASMAN_LANG` override was removed from code and docs. Precedence regressions
+  pass in Docker. First-run setup results, safety/recovery guidance, and setup
+  errors now use six locale messages; Spanish creation and non-root/root
+  recovery regressions pass in Docker.
+  CLI, TUI, and GUI catalog statistics and section/platform listings now format
+  integer counts through the locale-aware number formatter, including
+  localized digits; all six formatter locales and Spanish CLI/GUI regressions
+  pass in Docker.
+  Client automatic-update discovery/install messages and errors now resolve
+  through the selected language; interactive prompts accept localized yes
+  answers. Spanish discovery-status and six-locale affirmative regressions
+  pass in focused Docker tests; the full `src/client/...` and i18n package
+  suites also pass in Docker after fixing two assertion mismatches found by
+  the initial run.
+  Client shell-flag parse failures, duplicate flags, required values, and
+  invalid update commands now use six locale messages. A six-locale invalid
+  `--shell` regression and Docker client/i18n package runs pass.
+  Server Fish and PowerShell completion descriptions now reuse their
+  selected-language help text instead of hard-coded English; six-locale Fish
+  and Spanish PowerShell output regressions pass in Docker.
   The full
   accessible line-oriented TUI now uses shared translations for its menu,
   command descriptions, and prompts in all six locales; its Spanish interaction

@@ -99,8 +99,9 @@ The available language codes must name embedded catalogues. English remains
 available as the last fallback. Requests resolve `?lang=`, the `lang` cookie,
 the best `Accept-Language` match, then `default_language` and English.
 Unsupported explicit `?lang=` values silently use English. The CLI language is
-selected separately with `--lang`, `CASMAN_LANG`, or `defaults.lang` in
-`cli.yml`; its `auto` mode reads `LANG`.
+selected separately with `--lang`, then `defaults.lang` in `cli.yml`; when that
+setting is `auto` or unset, the CLI checks `LC_ALL` before `LANG`. Unsupported
+language values silently fall back to English.
 
 Server-rendered timestamps use the process `TZ` environment variable as an
 IANA timezone, defaulting to `America/New_York` when unset or invalid. Requests

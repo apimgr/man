@@ -73,7 +73,6 @@ casman-cli stats
 | `CASMAN_SERVER_RETRY` | Number of retries after a failed request |
 | `CASMAN_SERVER_RETRY_DELAY` | Delay between retries |
 | `CASMAN_DEBUG` | Enable debug logging |
-| `CASMAN_LANG` | Output language or `auto` |
 | `CASMAN_TOKEN` | Default API token |
 | `CASMAN_TOKEN_FILE` | Read the API token from a file |
 | `CASMAN_OUTPUT_FORMAT` | Output format (`table`, `json`, `plain`) |
@@ -250,8 +249,8 @@ home-relative paths expand using the platform's path separators. Logs are plain
 text, directories use mode `0700`, and files use mode `0600`.
 
 `--debug`, `CASMAN_DEBUG`, and the top-level `debug` setting enable debug
-logging. `--lang` takes precedence over `CASMAN_LANG`, which takes precedence
-over `defaults.lang`. An `auto` value reads `LC_ALL` first, then `LANG`;
+logging. `--lang` takes precedence over `defaults.lang`. An `auto` or unset
+language reads `LC_ALL` first, then `LANG`;
 regional locale tags such as `fr_FR.UTF-8` resolve to their base language.
 Unsupported language values silently fall back to English. The resolved
 language is sent to the API with `Accept-Language`.

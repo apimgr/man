@@ -10,10 +10,13 @@ The shared interface catalogue is embedded in both the server and CLI. The
 current six catalogues are English (`en`), Spanish (`es`), French (`fr`),
 German (`de`), Italian (`it`), and Arabic (`ar`). Arabic uses right-to-left
 layout. The locale files are in `src/common/i18n/locales/`; English is the
-reference for message keys and source wording. Translation coverage is still
-being reconciled across pages, API responses, CLI, email, and accessibility
-messages, so the presence of a locale file does not mean every interface path
-is fully translated yet.
+reference for message keys and source wording. Every human-readable interface
+string in the server, client, API, Swagger/OpenAPI, GraphQL, email, and
+accessibility surfaces must resolve through a translation key. Each embedded
+locale is a complete supported language: its message keys must exactly match
+English, and no interface is allowed to provide only partial locale support.
+The test suite checks locale registration, key parity, interpolation
+placeholders, plural categories, and source references.
 
 ### Locale formatting data
 
@@ -28,8 +31,9 @@ CLDR-aware formatter. Do not bake localized digits or punctuation into message
 strings.
 
 The web interface lists languages enabled by `server.i18n.available_languages`.
-The CLI selects its output language with `--lang`, `CASMAN_LANG`, or
-`defaults.lang` in `cli.yml`; `auto` follows `LANG`. See the
+The CLI selects its output language with `--lang`, then `defaults.lang` in
+`cli.yml`; when the configured value is `auto` or unset, it checks `LC_ALL`
+before `LANG`. See the
 [configuration guide](configuration.md#interface-languages).
 
 ### Adding or updating a language
