@@ -187,7 +187,12 @@ coverage before synchronizing the sitemap and user documentation.
   not-found, connection, auth/permission, and config exit codes; `health`
   returns failure for a degraded server. Search now honors `defaults.limit`,
   `CASMAN_LIMIT`, and `--limit` (default 20) in the command runner, TUI, and
-  GUI, passes the value to the API, and documents the precedence. Relevant
+  GUI, passes the value to the API, and documents the precedence. The optional
+  GUI client now localizes its window title, setup labels, command names,
+  validation, progress, health results, and dialogs through the shared six-
+  language catalogue. GUI-tagged package and locale tests pass in Docker; full
+  GUI feature parity, keyboard navigation, native accessibility, and desktop
+  acceptance remain incomplete. Relevant
   files: `src/client/`,
   `docs/`. The server now exposes `/api/autodiscover` with the resolved API
   version, public origins, optional minimum CLI version, and explicitly
@@ -1059,8 +1064,12 @@ coverage before synchronizing the sitemap and user documentation.
   authentication guidance. Noninteractive missing-server guidance also uses
   all six locales and has coverage for both setup message variants. Client
   table output for search, statistics, section/platform lists, and health now
-  uses locale keys; a Spanish search-output regression covers the rendered
-  output. Focused client and i18n package suites pass in Docker. The full
+  uses locale keys; platform statistics and client command error prefixes now
+  use the same translations, with Spanish output coverage. The optional GUI
+  setup labels, command names, validation, progress, health results, and dialogs
+  also use the shared six-language catalogue; GUI-tagged tests cover all six
+  locale labels and validation messages. Focused client, GUI-tagged, and i18n
+  package suites pass in Docker. The full
   accessible line-oriented TUI now uses shared translations for its menu,
   command descriptions, and prompts in all six locales; its Spanish interaction
   regression passes. The TUI setup wizard and inline setup prompts now use
