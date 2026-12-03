@@ -1090,6 +1090,11 @@ coverage before synchronizing the sitemap and user documentation.
   researcher status webhook subject/body now use all six locales; a Spanish
   webhook regression and the CLI/i18n package tests pass in Docker. Other server
   startup/maintenance output and the full CLI surface remain to be localized.
+  Service start/stop/restart/reload/status/install/disable/uninstall output,
+  prompts, and invalid-command guidance now use the resolved CLI language; six-
+  locale message tests and CLI/i18n package tests pass in Docker. Uninstall
+  confirmation accepts the localized affirmative in Spanish, French, German,
+  and Italian as well as English; these cases pass in Docker.
   The full
   accessible line-oriented TUI now uses shared translations for its menu,
   command descriptions, and prompts in all six locales; its Spanish interaction
@@ -1100,9 +1105,11 @@ coverage before synchronizing the sitemap and user documentation.
   both pass on 2026-12-03 after the prior client localization changes, including
   Go, security, script,
   binary, API, Tor/I2P, and remote libSQL checks; lint reports zero issues.
-  Later server CLI, email-maintenance, and security-maintenance edits pass
-  focused package tests. The full test and lint gates must be rerun after these
-  changes and after the remaining implementation work.
+  Later server CLI, email-maintenance, security-maintenance, and service-command
+  edits pass focused package tests. The latest focused CLI/i18n run on
+  2026-12-03 includes security-webhook and service-command translation
+  regressions. The full test and lint gates must be rerun after these changes
+  and after the remaining implementation work.
   Remaining: localize all other human-facing CLI output; translate and audit
   every human-facing server, client, API, GraphQL, and email string; wire
   language selection through all binary and API response paths; integrate the
