@@ -130,13 +130,12 @@ casman-cli --server https://your-server.example.com
 casman-cli
 ```
 
-For a screen-reader-friendly terminal menu, configure `tui.accessible: true`
-in `cli.yml` or set `CASMAN_TUI_ACCESSIBLE=true`. This mode uses sequential
-numbered prompts and plain output for the same CLI commands. The optional
-native GUI has accessibility labels on its controls, but this project has not
-verified native screen-reader integration for its graphics toolkit; use the
-accessible terminal menu or command interface when assistive technology is
-needed. See the [CLI guide](docs/cli.md#interactive-ui-mode).
+For screen-reader use, set `display.mode: tui` and `tui.accessible: true` in
+`cli.yml`, or use the CLI commands directly; there is no UI-mode flag, and the
+optional GUI is never required. `CASMAN_TUI_ACCESSIBLE=true` selects the same
+line-oriented terminal menu with numbered prompts and plain output. The GUI
+has not verified native screen-reader integration. See the
+[CLI guide](docs/cli.md#interactive-ui-mode).
 
 ## Configuration
 

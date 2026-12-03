@@ -28,18 +28,20 @@ have a `.txt` representation and return `404 NOT_FOUND` for that suffix.
 ### Error Responses
 
 JSON API errors use `ok: false`, an uppercase machine-readable `error` code, a
-safe `message`, and optional structured `details`. The HTTP status carries the
-status; it is not repeated in the body. The request ID is returned in the
-`X-Request-ID` response header, not as a JSON field. Rate-limit responses use
-the `Retry-After` header.
+safe, localized `message`, and optional structured `details`. The HTTP status
+carries the status; it is not repeated in the body. The request ID is returned
+in the `X-Request-ID` response header, not as a JSON field. Rate-limit
+responses use the `Retry-After` header. Validation details use stable field and
+rule identifiers; an input value is included only when it is safe to disclose.
 
 ```json
 {
   "ok": false,
   "error": "VALIDATION_FAILED",
-  "message": "The limit must be a positive integer",
+  "message": "Validation failed.",
   "details": {
-    "limit": "must be a positive integer"
+    "field": "limit",
+    "rule": "positive_integer"
   }
 }
 ```

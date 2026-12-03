@@ -139,6 +139,11 @@ unavailable. Setting it to `false` forces command mode even when
 `display.mode` is `gui` or `tui`. Build the optional
 desktop client separately with `-tags gui`; its runtime graphics loader makes
 it platform specific and it is not the static CLI artifact.
+For screen-reader use, set `display.mode: tui` and `tui.accessible: true` in
+`cli.yml`, or run CLI commands directly. There is no UI-mode command-line flag,
+and the GUI is never required; every GUI command is also available through the
+TUI and CLI. `CASMAN_TUI_ACCESSIBLE=true` selects the line-oriented TUI with
+sequential prompts and plain output.
 The standard Makefile targets build the server and static client; optional GUI
 artifacts use the `gui` build tag in a platform-appropriate Docker build.
 Custom config files are secured as files, while their parent directories are

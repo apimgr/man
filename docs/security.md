@@ -18,9 +18,10 @@ in `server.yml` controls the configured prefix.
 
 The server generates its global `adm_` operator token and encryption key into
 `{config_dir}/secrets.yml` on first startup. The file is written with mode
-`0600`; the operator token is printed once to the first-start console and is
-masked on later starts. Keep the configuration directory private. The token
-is not stored in the database. `GET /api/v1/server/auth/check` reports whether
+`0600`; the operator token is disclosed once in the startup banner only when
+stdout is an interactive terminal. Service and background starts never print
+it, and later starts keep it masked. Keep the configuration directory private.
+The token is not stored in the database. `GET /api/v1/server/auth/check` reports whether
 a supplied Bearer credential is an operator or owner token without returning
 the credential.
 

@@ -1132,8 +1132,16 @@ coverage before synchronizing the sitemap and user documentation.
   messages now also use six locale keys with a Spanish regression. Swagger now
   has localized metadata for all 65 registered operations, 270 stable schema
   field keys, route-specific parameter/response descriptions, and request-body
-  descriptions in all six catalogues. These additions are awaiting primary-
-  session test and parity verification. The server now maps common middleware
+  descriptions in all six catalogues. The primary-session full Docker test
+  gate passed at 64.5% coverage with an 8 GiB limit after these changes; direct
+  repository-wide golangci-lint reports zero issues, and strict MkDocs
+  validation passes after the
+  API error example update. CLI help now names the translated screen-reader
+  path (`display.mode: tui` and `tui.accessible: true` in `cli.yml`, or direct
+  CLI commands) in all six catalogues; README and CLI documentation explain
+  that the GUI is optional and has no verified native screen-reader adapter.
+  The help-path regression verifies all six locale strings.
+  The server now maps common middleware
   and handler API failures to canonical, localized error responses, including
   configured language fallback and protocol-specific GraphQL/MCP messages;
   remaining human-facing API/CLI strings still require a complete surface
@@ -1205,11 +1213,15 @@ coverage before synchronizing the sitemap and user documentation.
   maintenance edits pass focused Docker tests. `src/cli` and `src/common/i18n`
   pass as separate package runs on 2026-12-03;
   combining them in one invocation returned a failure marker without package
-  output, while each separate run passes. The full test and lint gates must be
-  rerun after these changes and after the remaining implementation work.
-  Remaining: native GUI screen-reader support is unmet because the mandated
-  `gogpu/ui` toolkit does not yet provide OS accessibility adapters; the AI.md
-  template conflict is recorded in the requested `TODO.API.md`. Also localize
+  output, while each separate run passes. The full Docker test gate passed on
+  2026-12-03 at 64.5% coverage after the CLI, maintenance, and localized
+  screen-reader help changes. The repository-wide Go linter reports zero
+  issues, and strict MkDocs validation passes after the README and CLI guide
+  update. One earlier 4 GiB invocation was killed during coverage (`Error
+  137`) without a test failure report; the 8 GiB run passed.
+  Remaining: the `gogpu/ui` toolkit does not provide native OS accessibility
+  adapters; apply the current AI.md interim rule and complete screenreader
+  behavior through accessible TUI/CLI coverage without forcing the GUI. Also localize
   all other human-facing CLI output; translate and audit every human-facing
   server, client, API, GraphQL, and email string; wire language selection
   through all binary and API response paths; integrate the
