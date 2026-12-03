@@ -1063,11 +1063,12 @@ coverage before synchronizing the sitemap and user documentation.
   output. Focused client and i18n package suites pass in Docker. The full
   accessible line-oriented TUI now uses shared translations for its menu,
   command descriptions, and prompts in all six locales; its Spanish interaction
-  regression passes. The full wrapped `make test` gate and repository-wide
-  `golangci-lint` both passed on 2026-12-03 after the preceding client changes,
-  including Go, security, script, binary, API, Tor/I2P, and remote libSQL checks;
-  lint reported zero issues. The latest accessible-TUI change still needs the
-  final full test and lint gates.
+  regression passes. The TUI setup wizard and inline setup prompts now use
+  shared translations, preserve both setup flows, and send the chosen language
+  on setup health/auth requests; Spanish prompt and request-header regressions
+  pass. The full wrapped `make test` gate and repository-wide `golangci-lint`
+  both pass on 2026-12-03 after these changes, including Go, security, script,
+  binary, API, Tor/I2P, and remote libSQL checks; lint reports zero issues.
   Remaining: localize all other human-facing CLI output; translate and audit
   every human-facing server, client, API, GraphQL, and email string; wire
   language selection through all binary and API response paths; integrate the
