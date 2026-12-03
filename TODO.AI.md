@@ -1059,18 +1059,21 @@ coverage before synchronizing the sitemap and user documentation.
   authentication guidance. Noninteractive missing-server guidance also uses
   all six locales and has coverage for both setup message variants. Client
   table output for search, statistics, section/platform lists, and health now
-  uses locale keys; a Spanish search-output regression and focused client/i18n
-  package suites pass in Docker.
-  The last full wrapped `make test` gate passed on 2026-12-03 before the latest
-  missing-server and table-output changes; final full-gate verification remains
-  pending, including Go, security, script, binary, API, Tor/I2P, and remote
-  libSQL checks.
+  uses locale keys; a Spanish search-output regression covers the rendered
+  output. Focused client and i18n package suites pass in Docker. The full
+  accessible line-oriented TUI now uses shared translations for its menu,
+  command descriptions, and prompts in all six locales; its Spanish interaction
+  regression passes. The full wrapped `make test` gate and repository-wide
+  `golangci-lint` both passed on 2026-12-03 after the preceding client changes,
+  including Go, security, script, binary, API, Tor/I2P, and remote libSQL checks;
+  lint reported zero issues. The latest accessible-TUI change still needs the
+  final full test and lint gates.
   Remaining: localize all other human-facing CLI output; translate and audit
   every human-facing server, client, API, GraphQL, and email string; wire
   language selection through all binary and API response paths; integrate the
-  locale formatters across every
-  user-facing timestamp and number output. The full E2E suite passes its PART
-  16 responsive and RTL checks across 28 routes, 14 viewport sizes, both
+  locale formatters across every user-facing timestamp and number output. The
+  full E2E suite passes its PART 16 responsive and RTL checks across 28 routes,
+  14 viewport sizes, both
   themes, and English/Arabic; axe-core reports no WCAG 2.1 A/AA violations on
   the mobile viewport matrix. Manual screen-reader acceptance and full WCAG
   conformance are not claimed complete.
