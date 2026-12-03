@@ -190,9 +190,15 @@ coverage before synchronizing the sitemap and user documentation.
   GUI, passes the value to the API, and documents the precedence. The optional
   GUI client now localizes its window title, setup labels, command names,
   validation, progress, health results, and dialogs through the shared six-
-  language catalogue. GUI-tagged package and locale tests pass in Docker; full
-  GUI feature parity, keyboard navigation, native accessibility, and desktop
-  acceptance remain incomplete. Relevant
+  language catalogue. GUI command results now render localized text for search,
+  whatis, apropos, statistics, sections, and platforms; statistics have stable
+  ordering. GUI-tagged package and locale tests pass in Docker; full GUI feature
+  parity, keyboard navigation, native accessibility, and desktop acceptance
+  remain incomplete. CLI output/display/limit/API-version/server-URL/token-file
+  validation now uses the selected locale, with configuration language
+  precedence and Spanish validation regressions. Focused client and locale
+  tests pass in Docker. The CLI guide now documents localized GUI result text.
+  Relevant
   files: `src/client/`,
   `docs/`. The server now exposes `/api/autodiscover` with the resolved API
   version, public origins, optional minimum CLI version, and explicitly
@@ -1067,17 +1073,36 @@ coverage before synchronizing the sitemap and user documentation.
   uses locale keys; platform statistics and client command error prefixes now
   use the same translations, with Spanish output coverage. The optional GUI
   setup labels, command names, validation, progress, health results, and dialogs
-  also use the shared six-language catalogue; GUI-tagged tests cover all six
-  locale labels and validation messages. Focused client, GUI-tagged, and i18n
-  package suites pass in Docker. The full
+  also use the shared six-language catalogue; search, whatis, apropos, statistics,
+  sections, and platform results render localized text with deterministic
+  statistics ordering. GUI-tagged tests cover all six locale labels and
+  validation messages. Client output/display/limit/API-version/server-URL and
+  token-file validation now resolve the selected language before reporting
+  errors; configuration language precedence has regression coverage. Command
+  usage errors and the accessible-menu dependency error now use locale keys in
+  all six files, with a Spanish stderr regression. Focused client, GUI-tagged,
+  and i18n package suites pass in Docker. Server CLI parse and validation
+  guidance for port, mode, base URL, color, and unexpected arguments now uses
+  shared keys in all six locales; tests verify each translated port error.
+  Email maintenance prompts, SMTP/template errors, recipient/template labels,
+  and preview status messages now use six-language keys; parser and locale
+  regressions pass in Docker. Security maintenance usage/errors and the
+  researcher status webhook subject/body now use all six locales; a Spanish
+  webhook regression and the CLI/i18n package tests pass in Docker. Other server
+  startup/maintenance output and the full CLI surface remain to be localized.
+  The full
   accessible line-oriented TUI now uses shared translations for its menu,
   command descriptions, and prompts in all six locales; its Spanish interaction
   regression passes. The TUI setup wizard and inline setup prompts now use
   shared translations, preserve both setup flows, and send the chosen language
   on setup health/auth requests; Spanish prompt and request-header regressions
   pass. The full wrapped `make test` gate and repository-wide `golangci-lint`
-  both pass on 2026-12-03 after these changes, including Go, security, script,
+  both pass on 2026-12-03 after the prior client localization changes, including
+  Go, security, script,
   binary, API, Tor/I2P, and remote libSQL checks; lint reports zero issues.
+  Later server CLI, email-maintenance, and security-maintenance edits pass
+  focused package tests. The full test and lint gates must be rerun after these
+  changes and after the remaining implementation work.
   Remaining: localize all other human-facing CLI output; translate and audit
   every human-facing server, client, API, GraphQL, and email string; wire
   language selection through all binary and API response paths; integrate the

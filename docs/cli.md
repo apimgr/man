@@ -279,3 +279,7 @@ The interactive menu provides man-page lookup, search, whatis, apropos,
 statistics, sections, platforms, and health views. Select a result to open its
 man page; `Esc` returns to the command menu and `q` returns to the menu or quits
 from the menu.
+
+The optional GUI exposes those same eight commands through native controls.
+Search, whatis, apropos, statistics, section, platform, and health results use
+the selected interface language; man-page content remains in its source text.
