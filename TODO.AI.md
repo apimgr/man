@@ -501,7 +501,14 @@ coverage before synchronizing the sitemap and user documentation.
   direct handler writes), and hot-reload. Disabling audit logging now suppresses
   both JSONL and SQLite mirror writes; re-enabling through configuration reload
   initializes the authoritative writer if needed. Focused configuration/store tests
-  cover the defaults and filtering behavior.
+  cover the defaults and filtering behavior. Audit detail fields whose names
+  indicate secrets, passwords, credentials, tokens, keys, SMTP values, DSNs,
+  connection strings, email addresses, or financial data are now redacted
+  recursively at the store boundary and in
+  direct JSONL writes; malformed or non-object details are replaced with a safe
+  marker. Configuration changed-key names and the permitted short token-prefix
+  hash remain available. Regression coverage checks the authoritative JSONL
+  entry, SQLite mirror, sensitive-field redaction, and malformed details.
   Root-mode audit directory/file group ownership and `2750`/`0640` permissions
   use AI.md's narrow early-config peek and pass focused tests. A producer audit
   verified request-driven source, actor, and client-IP metadata across token,
@@ -919,8 +926,14 @@ coverage before synchronizing the sitemap and user documentation.
   failure. Remote SQLite data and archived `app_secrets` rows now seed in one
   remote transaction; existing remote secret rows remain authoritative. A
   remote restore without a SQLite archive still applies secrets in its own
-  transaction only when the live table is empty. Remaining: complete restore
-  compatibility/authorization and extraction acceptance behavior. Remote
+  transaction only when the live table is empty. Encrypted CLI restores now
+  require the separate new scheduled-backup password from
+  `CASMAN_BACKUP_PASSWORD_NEW` or secure matching prompts, encrypt it into
+  restored `secrets.yml` as `enc:v1:`, and abort before applying staged files if
+  it is missing or invalid. External certificate and key files with the same
+  basename now restore to distinct paths, and config rewrites wait until all
+  archive files have been extracted. Remaining: complete restore acceptance
+  against the full PART 21 contract and resolve any gaps found. Remote
   key-mismatch handling compares the archived installation secret and PGP
   fingerprint with live remote rows, emits one `restore.key_material_kept`
   warning, and skips archived `pgp.*` files; unit tests cover comparison and
