@@ -52,11 +52,11 @@ when related unit tests or builds pass.
   rows, and some source pins lack release/license verification.
 - **Preferences, tokens, and offline/export flows:** Dynamic preference values
   now round-trip. The service-worker cache and retry paths are implemented,
-  but the latest successful E2E run has not verified the offline fallback after
-  the client network-state handoff change. A prior run returned the unavailable
-  variant while the page reported offline; the next run timed out before page
-  setup during heavy shared Docker load. The full preferences/consent/token
-  contract and no-JavaScript export/print matrix remain open. The earlier
+  and the focused browser acceptance now verifies cached public pages, offline
+  private-page fallback, and online server-unavailable fallback after the
+  service worker acknowledges the browser network state. The full
+  preferences/consent/token contract and no-JavaScript export/print matrix
+  remain open. The earlier
   `.copied` versus `.is-copied` AI.md wording is resolved in the current spec;
   TODO.API.md has no unresolved entry for it.
 - **Discovery and SEO:** Discovery uses explicit OpenAPI metadata and sitemap
