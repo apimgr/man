@@ -31,6 +31,7 @@
 - Read the cited AI.md PARTs before editing this area.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
+- A remote libSQL database is authoritative in normal operation and for conflicts. During an outage, writes already acknowledged by its local SQLite mirror remain locally authoritative until replay succeeds.
 
 ---
 For complete details, see AI.md PART 9, 10, 11, 31.

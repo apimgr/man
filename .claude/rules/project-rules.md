@@ -31,6 +31,7 @@
 - Read the cited AI.md PARTs before editing this area.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
+- Configuration drop-ins are under `server.d/`; branding content is stored in merged configuration and branding assets under `{data_dir}/assets/`.
 
 ---
 For complete details, see AI.md PART 2, 3, 4.

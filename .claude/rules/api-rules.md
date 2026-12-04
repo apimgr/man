@@ -31,6 +31,7 @@
 - Read the cited AI.md PARTs before editing this area.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
+- The server is a single instance; do not add cluster or node-list API behavior. Keep generated API discovery limited to the explicit route inventory.
 
 ---
 For complete details, see AI.md PART 13, 14, 15.

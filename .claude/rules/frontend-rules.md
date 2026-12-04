@@ -13,6 +13,11 @@
 - Source about/help content from IDEA.md and keep every server page fully functional.
 - Use `.site-main` for the single page-shell `<main>` flex item; do not style the bare `main` selector or use CSS ID selectors.
 - Successful POST actions use 303 except previews, one-time-secret flows, and browser-owned working-copy actions, which return 200 with `no-store` and no server-side persistence.
+- Every template class must resolve to a project stylesheet rule, a cataloged primitive/utility/component, a project component from IDEA.md, or a hook-only class beside a styled class. The CSS and embedded-template class checks are part of the Go test gate.
+- Use the PART 16 class catalog exactly: copy feedback state is `.copy-btn.is-copied`; page headings use `.page-title` and optional `.page-lead`; loading hooks use `data-js-action` and `dataset.jsAction`.
+- The header stays on one row at every width (`.site-header` and `.site-header-actions` use `flex-wrap: nowrap`). Cookie policy and Manage Preferences are links; decline/accept are cataloged secondary/primary small buttons.
+- On service-worker navigation failure or timeout, retry once before fallback. The localized synthesized page distinguishes real offline (`navigator.onLine === false`) from an unresponsive site, includes `color-scheme: dark light`, retries by a 10-second meta refresh, and links back to the requested page.
+- Use `.nav-checkbox`, `.nav-toggle`, and `.nav-panel` for the CSS navigation drawer. JavaScript hooks use `data-js-*`; keep hook-only classes off structural blocks unless a styled catalog class supplies their presentation.
 
 ## KEY DECISIONS (pre-answered)
 

@@ -32,6 +32,8 @@
 - Read the cited AI.md PARTs before editing this area.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
+- The Go CSS/template lint parses embedded project stylesheets and HTML templates, rejecting unstyled or uncataloged structural classes; preserve its documented hook-only exceptions.
+- Verify the service-worker navigation retry and synthesized offline/unresponsive fallback behavior, including localization, automatic refresh, and return navigation.
 
 ---
 For complete details, see AI.md PART 28, 29, 30.

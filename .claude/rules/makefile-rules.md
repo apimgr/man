@@ -29,6 +29,7 @@
 - Read the cited AI.md PARTs before editing this area.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
+- Keep `make test` aligned with the pure-Go stylesheet and embedded-template class lint gate; browser E2E/accessibility review remains its separately specified tier.
 
 ---
 For complete details, see AI.md PART 25.

@@ -8,11 +8,17 @@
 - Never let invalid configuration terminate a server that can still serve requests.
 
 ## CRITICAL - ALWAYS DO
-- Keep operator settings file-backed in server.yml, ordered yaml.d drop-ins, and secrets.yml.
+- Keep operator settings file-backed in server.yml, ordered server.d drop-ins, and secrets.yml.
 - Apply defaults, merge maps recursively, replace lists/scalars as whole values, and validate invalid values back to defaults with one warning.
 - Keep restart-only settings and runtime reload behavior aligned with PART 12.
 - Keep libSQL credentials in the separate secret token field; normalize legacy URL tokens without exposing them, and use the system trust store for private CAs.
 - A rejected database URL never falls back to SQLite or blocks startup: maintenance mode serves health and retries the saved URL.
+
+## CURRENT SPEC DETAILS
+
+- `server.yml` is the base, ordered `server.d/` drop-ins override it, and `secrets.yml` holds credentials; the server does not otherwise move settings between files.
+- Database initialization accepts `DB_TYPE`, `DB_HOST`, and `DB_TOKEN`; `DB_TOKEN` is stored in `secrets.yml`. Existing saved configuration takes precedence after first-run seeding.
+- Branding settings live in the merged configuration; branding images are under `{data_dir}/assets/` and are not synchronized as configuration.
 
 ## KEY DECISIONS (pre-answered)
 

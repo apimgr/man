@@ -31,6 +31,7 @@
 - User-facing dates use locale layouts; server requests resolve Tor UTC, user timezone, then server timezone, while CLI/TUI use local time.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
+- The current architecture is single-server: there is no cluster mode, node election, or cluster-join flow; clients target `server.primary`.
 
 ---
 For complete details, see AI.md PART 0, 1.

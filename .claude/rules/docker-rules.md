@@ -31,6 +31,7 @@
 - Read the cited AI.md PARTs before editing this area.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
+- Container startup remains single-server; do not add cluster discovery, joining, or orchestration assumptions to image defaults.
 
 ---
 For complete details, see AI.md PART 26.
