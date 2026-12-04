@@ -958,10 +958,10 @@ coverage before synchronizing the sitemap and user documentation.
   reports exit `69` when Incus cannot find `qemu-system-x86_64`; libvirt and
   VirtualBox are unavailable locally. Successful cold-boot VM acceptance on
   any supported backend remains unverified and requires a host with that
-  backend and its required image inputs. Alpine 3.25.0 was released on
-  2026-12-03 and the project test defaults were updated, but the configured
-  Incus `images:` remote does not yet publish the `alpine/3.25` alias, so the
-  updated OpenRC guest test cannot run until that image becomes available.
+  backend and its required image inputs. The Incus runner falls back to the
+  previous Alpine image and upgrades it through the official 3.25 repositories
+  when the configured remote lacks the stable alias; the complete systemd and
+  OpenRC lifecycle suite passed on 2026-12-04.
   Docker and Incus now test every operator route with missing, wrong, owner,
   linked, operator, and query-string credentials; both also run health, two
   read commands, and the expected unknown-page failure with a linked CLI token.
