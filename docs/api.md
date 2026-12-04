@@ -113,7 +113,7 @@ MCP returns a JSON-RPC error with the same details in its `data` field.
 | `/api/v1/server/metrics` | GET | Prometheus metrics; requires its service Bearer token unless unauthenticated access is explicitly configured |
 | `/api/v1/server/metrics/prometheus` | GET | Explicit Prometheus service endpoint; same exposition and token as `/api/v1/server/metrics` |
 | `/api/v1/server/metrics/grafana` | GET | Grafana dashboard JSON; requires the Grafana service Bearer token |
-| `/api/v1/server/metrics/loki` | GET | Loki-compatible recent request events; requires the Loki service Bearer token |
+| `/api/v1/server/metrics/loki` | GET | Read-only outbound Loki delivery status; requires the Loki service Bearer token |
 | `/api/metrics` | GET | Unversioned Prometheus metrics alias |
 | `/api/metrics/{prometheus,grafana,loki}` | GET | Unversioned metrics service aliases |
 | `/api/v1/server/swagger` | GET | OpenAPI document |
@@ -134,8 +134,6 @@ MCP returns a JSON-RPC error with the same details in its `data` field.
 | `/api/v1/server/security` | GET | Dynamic RFC 9116 contacts, expiry, PGP availability, policy, thanks, and report URLs |
 | `/api/v1/server/security/policy` | GET | Public security disclosure policy |
 | `/api/v1/server/security/thanks` | GET | Public researcher acknowledgments |
-
-The homepage endpoint returns `{"ok":true,"data":{"title":"...","description":"...","sections":[]}}` when IDEA.md does not define structured homepage sections. The root page renders this same localized title, description, and section model alongside the live catalog search, popular pages, and browse data.
 | `/api/v1/server/preferences` | GET, POST | Read or update guest theme, language, and validated `casman_pref_{key}` cookies |
 | `/api/v1/server/preferences/bookmarks` | GET | Describe browser-local bookmark storage, native import, and browser-generated export |
 | `/api/v1/server/preferences/sync` | GET | Export guest preferences as a URL and short code |
@@ -150,6 +148,13 @@ The homepage endpoint returns `{"ok":true,"data":{"title":"...","description":".
 | `/api/v1/server/preferences/tokens/{id}/rotate` | POST | Rotate a linked token; requires the primary bearer token |
 | `/api/v1` | GET | Discovery-only API root; returns the same discovery envelope as `/api/autodiscover`; `/api/v1/` redirects here |
 
+The Loki metrics resource reports exactly `enabled`, `state`, `queue_depth`,
+`last_success_at`, and `last_failure_code`. It never returns log lines, target
+URLs, tenant identifiers, credentials, or raw error text. The versioned and
+unversioned service aliases use the same status handler.
+
+The homepage endpoint returns `{"ok":true,"data":{"title":"...","description":"...","sections":[]}}` when IDEA.md does not define structured homepage sections. The root page renders this same localized title, description, and section model alongside the live catalog search, popular pages, and browse data.
+
 `GET /api/autodiscover` and `GET /api/v1` return the same standard
 `{"ok":true,"data":{...}}` discovery envelope. The data includes the server
 name and version, `api.current_version`, the request origin followed by
@@ -162,7 +167,7 @@ is true. Overlay requests receive an empty `urls` list.
 
 CLI release binaries are served from `{data_dir}/cli` by default. The server
 publishes only files whose SHA-256 matches `sha256.txt`; configure
-`cli.binary_download.require_auth: true` in `yaml.d/maintenance.yml` to require
+`cli.binary_download.require_auth: true` in `server.d/maintenance.yml` to require
 a valid Bearer token for downloads.
 
 `GET /api/v1/server/privacy` returns the deployment's cookie categories, data
@@ -210,7 +215,7 @@ to a standard token, and the project guidance Markdown shown on
 The public help endpoint returns the resolved language's configured Markdown
 from `server.pages.help.content`, falling back to its `default` entry and then
 the built-in help text. See [configuration](configuration.md#interface-languages)
-for the `yaml.d/pages.yml` format.
+for the `server.d/pages.yml` format.
 
 ### Search Parameters
 

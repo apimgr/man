@@ -79,9 +79,11 @@ See [API Reference](api.md) for token routes and the MCP transport.
 - Metrics endpoints are internal and use separate Bearer credentials for
   Prometheus, Grafana, and Loki. Tokens are generated into the private
   `secrets.yml` file. Restrict these paths to trusted monitoring clients at the
-  firewall or reverse proxy as a second layer of protection. Loki output is
-  bounded by the configured entry count and age, excludes request headers,
-  query strings, and bodies, and redacts credential-like path values.
+  firewall or reverse proxy as a second layer of protection. The Loki metrics
+  endpoint exposes only outbound delivery status and never returns log content,
+  target details, or credentials. Optional outbound Loki and syslog sinks use
+  bounded asynchronous queues and redact configured secrets before delivery;
+  Loki credentials belong only in `secrets.yml`.
 - CORS uses one policy across routes. Wildcard origins never allow credentials;
   configure exact origins when browser credentials are required.
 - Forwarded host, scheme, port, path, and client-IP headers are honored only
@@ -93,7 +95,7 @@ See [API Reference](api.md) for token routes and the MCP transport.
 ### IP and domain blocklists
 
 The server maintains the built-in FireHOL Level 1 IP list and any enabled
-sources in `server.security.blocklists` from `yaml.d/security.yml`. Sources
+sources in `server.security.blocklists` from `server.d/security.yml`. Sources
 must use HTTPS. IP entries that overlap private, loopback, link-local, shared
 carrier-grade NAT, or trusted proxy ranges are skipped. Domain entries support
 exact hosts and `*.example.com` subdomain rules; public-suffix wildcards are

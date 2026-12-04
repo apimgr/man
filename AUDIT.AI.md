@@ -47,9 +47,11 @@ when related unit tests or builds pass.
   acceptance remains open.
 - **Catalog provenance and coverage:** The catalog is reproducibly built from
   tracked sources, and the selected source families use latest-stable pins.
-  Coverage is still incomplete: source families remain unpinned or unimported,
-  source/license provenance and original roff/mdoc are missing for existing
-  rows, and some source pins lack release/license verification.
+  Existing imported rows retain source/license provenance and original
+  roff/mdoc where required. Coverage is still incomplete: source families
+  remain unpinned or unimported, some candidate components are excluded until
+  their licenses can be represented accurately, and source pins still need
+  release/license verification. See TODO.AI.md's catalog inventory.
 - **Preferences, tokens, and offline/export flows:** Dynamic preference values
   now round-trip. The service-worker cache and retry paths are implemented,
   and the focused browser acceptance now verifies cached public pages, offline
@@ -72,10 +74,12 @@ when related unit tests or builds pass.
   authenticated CLI/operator-token acceptance remain to be verified.
 - **Localization and accessibility:** Locale infrastructure and six catalogs
   exist. Required locale availability, generated CLI completion codes, and
-  config defaults now derive from the shared registry. Human-facing strings
-  remain untranslated across server, CLI, API, GraphQL, email, and docs;
-  resolved-language propagation, localized formatting, RTL,
-  keyboard/screen-reader behavior, and WCAG/tool checks remain incomplete.
+  config defaults now derive from the shared registry. Extensive localization
+  now covers server pages, CLI/TUI/GUI, API, GraphQL, email, docs, formatting,
+  RTL layouts, and error responses. The remaining work is a complete audit for
+  missed human-facing strings and language propagation, plus manual
+  screen-reader acceptance and full accessibility conformance. See the
+  PART 30 backlog in TODO.AI.md.
 
 ## Corrected in this alignment run
 
@@ -84,7 +88,7 @@ when related unit tests or builds pass.
   directory; both now use the stable project temp root and per-run children.
 - [x] **Configuration documentation:** The operations and integrations guides
   described Tor and I2P settings as `server.yml` settings; they now name
-  `yaml.d/tor.yml` and `yaml.d/i2p.yml` and explain the configuration split.
+  `server.d/tor.yml` and `server.d/i2p.yml` and explain the configuration split.
 - [x] **Obsolete EPUB temp cleanup:** The disk-pressure loop and configuration
   guide still described cleaning disk-backed EPUB exports; the server call was
   removed and the guide now describes in-memory EPUB generation.

@@ -25,7 +25,7 @@ MCP authentication. See [API Reference](api.md#mcp-streamable-http) for the
 request contract and token-management exclusions. The public
 `/server/help/mcp` page shows the resolved endpoint, client
 configuration examples, and live tool list. Its project guidance is stored in
-`yaml.d/pages.yml` at `server.pages.help.mcp` and describes casman's catalog
+`server.d/pages.yml` at `server.pages.help.mcp` and describes casman's catalog
 operations.
 
 ## Browser and discovery
@@ -59,8 +59,8 @@ operations.
 
 Tor hidden-service startup is attempted automatically when a `tor` executable
 is available on `PATH`; its data directory, virtual port, and bootstrap timeout
-are configured in `yaml.d/tor.yml`. I2P serves an eepsite at an `http://`
-`.b32.i2p` address. Configure its settings in `yaml.d/i2p.yml`;
+are configured in `server.d/tor.yml`. I2P serves an eepsite at an `http://`
+`.b32.i2p` address. Configure its settings in `server.d/i2p.yml`;
 `server.i2p.enabled` (or `I2P_ENABLED` / `--i2p`) opts in on a host or VM. It
 defaults on in an application container and off elsewhere. When enabled,
 casman manages a dedicated `i2pd` process if available, otherwise it can use a

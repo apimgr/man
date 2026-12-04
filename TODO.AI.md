@@ -546,7 +546,7 @@ coverage before synchronizing the sitemap and user documentation.
   and verify a constraint error does not trigger maintenance; middleware tests
   cover the reason and protocol response. Required filesystem read/write
   failures now enter maintenance with `filesystem_read` or `filesystem_write`;
-  retries probe `server.yml`, `yaml.d/*`, and writes in configured config, data,
+  retries probe `server.yml`, `server.d/*`, and writes in configured config, data,
   database, log, backup, SSL, and security directories. Health reports filesystem
   failures under the disk check, and middleware rejects writes with 503. Focused
   tests cover filesystem detection, exhaustion, recovery, health, and the
@@ -606,10 +606,12 @@ coverage before synchronizing the sitemap and user documentation.
   removed while active files are preserved. Exhaustion-notification delivery
   is covered by the one-time SMTP capture acceptance above. Remaining audit
   work is IDEA-driven policy tightening and the full audit-event integration
-  matrix. Current AI.md also requires optional bounded asynchronous Loki and
-  RFC 5424 syslog delivery with secret redaction, backpressure, retries, and
-  TLS; these sinks and backup/restore of referenced syslog TLS files are not
-  implemented or covered yet.
+  matrix. Optional remote Loki and RFC 5424 syslog delivery now use independent
+  bounded asynchronous queues, secret redaction, retries, drop counters, and
+  per-sink debug forwarding. The Loki metrics endpoint is status-only, and
+  syslog TLS material is backed up and restored at its configured path.
+  Focused tests cover config, logging, backup, metrics, and server integration;
+  the full test gate passed after the implementation.
   Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
@@ -900,7 +902,7 @@ coverage before synchronizing the sitemap and user documentation.
   caches/probes the backup directory, and enforces configured restore limits
   before modifying live files. Encrypted restore now rejects Argon2id archive
   parameters above AI.md's 65,536 KiB, 3-iteration, and 4-lane ceilings before
-  deriving a key, with boundary regression coverage. Backups include `yaml.d/`
+  deriving a key, with boundary regression coverage. Backups include `server.d/`
   and `assets/`, store `secrets.yml` with the operator token and backup
   encryption password blanked, always collect referenced cache TLS files and
   external listener certificates, and support `--include-ssl` and

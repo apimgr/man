@@ -7,14 +7,14 @@ default directory is `/etc/casapps/casman` for root, `/config` in a container,
 and the platform's user configuration directory for an unprivileged process.
 The `--config` and `--data` flags override the corresponding directories.
 Configuration merges built-in defaults, `server.yml`, byte-wise sorted
-`yaml.d/*.yml` and `yaml.d/*.yaml` drop-ins, then `secrets.yml`. Maps merge
+`server.d/*.yml` and `server.d/*.yaml` drop-ins, then `secrets.yml`. Maps merge
 recursively; a later scalar or list replaces the earlier value. Null,
 duplicate, or wrongly typed keys reset to defaults with a file and line
 warning. An unparseable file keeps its last known good contents during reload;
 when no good copy exists, it is ignored and the error is logged. Files are
 loaded in byte-wise filename order, with later values winning. The startup log
 lists loaded drop-ins, and debug logging identifies overridden keys without
-logging secret values. Config files use mode `0600` and `yaml.d/` uses mode
+logging secret values. Config files use mode `0600` and `server.d/` uses mode
 `0700`.
 
 ### File ownership and migration
@@ -23,7 +23,7 @@ logging secret values. Config files use mode `0600` and `yaml.d/` uses mode
 `server.fqdn`, `server.mode`, `server.api_version`, `server.baseurl`,
 `server.pidfile`, `server.daemonize`, `server.debug.*`, `server.database`,
 `server.cache`, `server.ssl`, and `server.trusted_proxies`. Other settings
-belong in area files under `yaml.d/`:
+belong in area files under `server.d/`:
 
 | File | Settings |
 |------|----------|
@@ -54,16 +54,16 @@ configuration remains active. The server writes only node settings back to
 `server.yml`, with its standard header; secrets and shared settings are not
 written there.
 
-The loader accepts only regular YAML files directly in `yaml.d/`; a symlink is
+The loader accepts only regular YAML files directly in `server.d/`; a symlink is
 followed only if its resolved target remains inside that directory. Hidden
 files, backup files, other extensions, and subdirectories are ignored. The
-watcher observes `server.yml`, `yaml.d/`, `secrets.yml`, and `assets/`; changes
+watcher observes `server.yml`, `server.d/`, `secrets.yml`, and `assets/`; changes
 are re-merged, and malformed files retain their last good content.
 
 ### Audit log access
 
 System-mode deployments can grant one existing group read-only access to the
-compliance audit log through `yaml.d/logs.yml`:
+compliance audit log through `server.d/logs.yml`:
 
 ```yaml
 server:
@@ -81,6 +81,49 @@ recursively changed. An unknown group leaves the audit log private and
 produces one warning. Without a group, system-mode audit files remain `0600`.
 User-mode deployments keep the log directory at `0700` and the configured audit
 file at `0600`.
+
+### Remote log delivery
+
+Remote delivery is optional and disabled by default. Local files remain the
+canonical record. Loki and syslog use independent bounded queues, retry
+transient failures, and redact configured credentials before forwarding.
+Queue overflow drops the newest event and increments a drop counter. Debug
+events are excluded unless the individual sink sets `forward_debug: true`.
+
+```yaml
+server:
+  logs:
+    remote:
+      loki:
+        enabled: true
+        push_url: https://logs.example.com/loki/api/v1/push
+        tenant_id: production
+        labels:
+          service: casman
+          environment: production
+        batch_size: 1000
+        flush_interval: 1s
+        queue_capacity: 10000
+      syslog:
+        enabled: true
+        address: logs.example.com
+        transport: tls
+        app_name: casman
+        facility: user
+        tls:
+          verify_peer: true
+          ca_file: collector-ca.pem
+```
+
+Store Loki bearer or Basic credentials only in `secrets.yml`; never put them
+in `push_url`. Loki push URLs must end in `/loki/api/v1/push`; labels are
+restricted to low-cardinality service and environment values. Syslog supports
+UDP (port 514), octet-counted TCP (port 514), and TLS (port 6514). TLS verifies
+the peer by default, requires TLS 1.2 or newer, and can use an optional CA and
+mutual TLS client certificate. TLS files are resolved under
+`{config_dir}/ssl/`, the private key is mode `0600`, and backups preserve
+referenced files at their configured paths. Plain UDP/TCP do not authenticate
+or encrypt the collector connection.
 
 Audit logging is enabled by default. Its categories can be disabled
 independently; unspecified categories remain enabled. Token-use events are
@@ -107,7 +150,7 @@ logging creates the authoritative JSONL writer when it was not active.
 ## Compliance standards and audit retention
 
 All standards are disabled by default in `server.compliance` under
-`yaml.d/privacy.yml`. Enabling GDPR, CCPA, HIPAA, SOC 2, PCI-DSS, or ISO 27001
+`server.d/privacy.yml`. Enabling GDPR, CCPA, HIPAA, SOC 2, PCI-DSS, or ISO 27001
 enforces its minimum audit retention even when the configured audit retention
 is shorter or count-based. The strictest enabled minimum applies: one year for
 GDPR, CCPA, SOC 2, and PCI-DSS; three years for ISO 27001; and six years for
@@ -150,13 +193,13 @@ Locale date, time, number, percentage, and currency formatting comes from the
 embedded language catalogue and CLDR formatting data.
 
 On first startup, project-specific MCP guidance is written to
-`yaml.d/pages.yml` as `server.pages.help.mcp`. It documents casman's real search,
+`server.d/pages.yml` as `server.pages.help.mcp`. It documents casman's real search,
 page retrieval, and comparison tools. Edit that Markdown to extend the guidance;
 updates apply on configuration reload. The page always supplies built-in
 project guidance when the setting is empty.
 
 ```yaml
-# yaml.d/pages.yml
+# server.d/pages.yml
 server:
   pages:
     help:
@@ -167,12 +210,12 @@ server:
 ```
 
 Operator-authored help content may be one Markdown string for every language
-or a language map in `yaml.d/pages.yml`. A map selects the resolved request
+or a language map in `server.d/pages.yml`. A map selects the resolved request
 language, then its `default` entry; if neither is present, the built-in help
 remains available. The same selected content is returned by the help API.
 
 ```yaml
-# yaml.d/pages.yml
+# server.d/pages.yml
 server:
   pages:
     help:
@@ -188,11 +231,11 @@ requests. `exempt_paths` accepts frontend path globs for operator-declared
 callbacks. API and compatibility routes stay outside this middleware.
 
 The public report form uses a built-in challenge by default. An operator may
-select a clearnet provider in `yaml.d/pages.yml`; provider credentials are kept
+select a clearnet provider in `server.d/pages.yml`; provider credentials are kept
 in `secrets.yml`:
 
 ```yaml
-# yaml.d/pages.yml
+# server.d/pages.yml
 server:
   pages:
     contact:
@@ -220,7 +263,7 @@ When selecting a third-party provider, update the privacy page's third-party
 service disclosure to describe the provider and data sent.
 
 Browser reporting and response security headers are configured under `web` in
-`yaml.d/web.yml`. Both weighted report windows apply to every attempt across
+`server.d/web.yml`. Both weighted report windows apply to every attempt across
 all report types and are shared through the configured rate-limit backend:
 
 ```yaml
@@ -360,13 +403,13 @@ explicitly set to false). Every enabled `/debug/*` route requires the operator
 token as a Bearer credential. `server.debug.pprof` gates pprof routes and
 `runtime_endpoints` gates runtime diagnostics; query, cache, body logging, and
 profiling settings apply only while debug is enabled. Branding and SEO belong
-in `yaml.d/branding.yml`; web settings
-and CORS belong in `yaml.d/web.yml`; rate limits, tokens, and security settings
-belong in `yaml.d/security.yml`; report and help pages belong in
-`yaml.d/pages.yml`; and `web.*` LLM discovery options belong in
-`yaml.d/web.yml`. Maintenance, scheduler, server update, backup, restore, and
-top-level `cli` settings belong in `yaml.d/maintenance.yml`. Notification
-settings belong in `yaml.d/notifications.yml`. The `server.fqdn` field is an
+in `server.d/branding.yml`; web settings
+and CORS belong in `server.d/web.yml`; rate limits, tokens, and security settings
+belong in `server.d/security.yml`; report and help pages belong in
+`server.d/pages.yml`; and `web.*` LLM discovery options belong in
+`server.d/web.yml`. Maintenance, scheduler, server update, backup, restore, and
+top-level `cli` settings belong in `server.d/maintenance.yml`. Notification
+settings belong in `server.d/notifications.yml`. The `server.fqdn` field is an
 operator reference value; public URL and email identity use the runtime FQDN
 resolver and never fall back to `localhost`. Credentials belong in
 `secrets.yml`. Every file uses the same dotted YAML paths as the merged
@@ -375,7 +418,7 @@ configuration.
 ## Public WebUI toasts
 
 Visitor-facing toast placement and dismissal timing belong in
-`server.notifications.webui` in `yaml.d/notifications.yml`:
+`server.notifications.webui` in `server.d/notifications.yml`:
 
 ```yaml
 server:
@@ -395,7 +438,7 @@ runtime stylesheet and asset stamp without storing visitor notification state.
 ## Email notifications
 
 Configure the SMTP relay and sender under `server.notifications.email` in
-`yaml.d/notifications.yml`. `SMTP_*` environment variables override matching
+`server.d/notifications.yml`. `SMTP_*` environment variables override matching
 file settings. The SMTP password is stored in `secrets.yml`; do not put it in
 the notification area file.
 
@@ -492,7 +535,7 @@ server:
 ```
 
 Their cadence is configured under `server.scheduler.tasks.database_check` and
-`server.scheduler.tasks.disk_check` in `yaml.d/maintenance.yml`; defaults are
+`server.scheduler.tasks.disk_check` in `server.d/maintenance.yml`; defaults are
 `@every 1m` and `@every 5m`, respectively.
 
 Email templates are embedded and can be overridden with files in
@@ -552,7 +595,7 @@ Database connection and write failures, plus required configuration and
 storage path read/write failures, enter maintenance. The server keeps health
 checks available and rejects writes with `503`; reads continue where the
 remaining dependencies can serve them. Filesystem probes cover `server.yml`,
-`yaml.d/*`, and configured config, data, database, log, backup, SSL, and
+`server.d/*`, and configured config, data, database, log, backup, SSL, and
 security directories. Health reports filesystem incidents under `checks.disk`
 and keeps the database result independent.
 
@@ -602,13 +645,13 @@ enable TLS; `tls_ca`, `tls_cert`, and `tls_key` name files in
 fields. Rate-limit counters remain in SQLite unless an external cache is
 selected.
 
-`server.rate_limit` in `yaml.d/security.yml` configures per-IP or per-Bearer-token
+`server.rate_limit` in `server.d/security.yml` configures per-IP or per-Bearer-token
 read and write windows, a health endpoint window, a stricter owner-token action
 window, and an absolute burst ceiling per IP or valid Bearer token. Repeated invalid Bearer credentials are
 counted per IP and lock that IP out for the `auth_failures.window` duration
 after `auth_failures.requests` failures. Windows are seconds.
 
-`server.limits` belongs in `yaml.d/security.yml`:
+`server.limits` belongs in `server.d/security.yml`:
 
 ```yaml
 server:
@@ -625,7 +668,7 @@ and emit a warning. A valid body-size change applies to new requests on reload.
 Timeout changes replace the active HTTP server over the existing listener and
 gracefully drain existing requests without a restart.
 
-Site-wide announcements are configured in `yaml.d/web.yml` under
+Site-wide announcements are configured in `server.d/web.yml` under
 `web.announcements`. Active messages render above the site header; `start` and
 `end` are optional UTC RFC 3339 timestamps. Dismissals are stored in the
 visitor's `dismissed_announcements` cookie. A message can be shown again by
@@ -656,7 +699,7 @@ details. Up to ten `custom_sections` may be appended; each section has a title
 of 1–80 characters and Markdown content of at most 4096 characters. HTML is
 escaped, and links may use HTTPS or relative paths.
 
-Branding and SEO settings belong in `yaml.d/branding.yml`, not `server.yml`.
+Branding and SEO settings belong in `server.d/branding.yml`, not `server.yml`.
 The file is a normal config drop-in:
 
 ```yaml
@@ -716,7 +759,7 @@ variables, including the project name and version. An empty or absent fragment
 uses the built-in page chrome without additional branding.
 
 `server.branding.content.about`, `privacy`, and `terms` customize the public
-information pages in `yaml.d/branding.yml`. About and Privacy content extends
+information pages in `server.d/branding.yml`. About and Privacy content extends
 the built-in page; Privacy content appears after the rights and consent
 controls and before Contact. Terms content replaces the built-in terms. Each
 entry accepts `md` (the default), `html`, or `txt`; header and footer remain
@@ -768,7 +811,7 @@ and 512 px square variants, and OpenGraph images generate a centered 1200 by
 
 ## Privacy settings
 
-`server.privacy` in `yaml.d/privacy.yml` describes the deployment's data
+`server.privacy` in `server.d/privacy.yml` describes the deployment's data
 handling. `server.privacy.data.sold` defaults to `false`; when it is `true`,
 the privacy page and preferences page show a CCPA opt-out control. Both forms
 update the same browser-local `ccpa_opt_out` cookie through a CSRF-protected
@@ -787,7 +830,7 @@ behavior.
 
 ## IP and domain blocklists
 
-Configure blocklists in `yaml.d/security.yml`:
+Configure blocklists in `server.d/security.yml`:
 
 ```yaml
 server:
@@ -1089,15 +1132,13 @@ server:
       allow_unauthenticated: false
     include_system: true
     include_runtime: true
-    loki:
-      max_entries: 1000
-      max_age: 1h
 ```
 
-The Loki endpoint streams recent structured HTTP request events and retains at
-most `max_entries` events younger than `max_age`. Events include the normalized
-route, method, status, duration, and byte counts. Request headers, query
-strings, and bodies are not recorded; credential-like path values are redacted.
+`/server/metrics/loki` is a read-only delivery-status endpoint for the outbound
+Loki sink, not a query or push API. It reports `enabled`, `state`, `queue_depth`,
+`last_success_at`, and `last_failure_code`; it performs no network probe and
+never returns log content, a target URL, tenant ID, credentials, or raw errors.
+Prometheus exposes the cumulative dropped-event count for each remote sink.
 
 When enabled, a host-resource collector samples CPU, memory, and the filesystem
 containing the configured data directory every 30 seconds. Runtime metrics use

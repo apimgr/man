@@ -2,7 +2,7 @@
 
 casman is a read-only public man page service. It has no admin web UI, user
 accounts, setup wizard, or admin API endpoints. Configure the node-specific
-settings in `server.yml`, shared and feature settings in `yaml.d/`, and
+settings in `server.yml`, shared and feature settings in `server.d/`, and
 credentials in `secrets.yml`; environment variables and supported `casman`
 command-line flags override the corresponding settings.
 Versioned API examples use the default `/api/v1` prefix; `server.api_version`
@@ -48,9 +48,10 @@ container start does not print the token; it remains in the private
   `/server/metrics/{prometheus,grafana,loki}` paths, root aliases under
   `/metrics`, and API aliases at `/api/v1/server/metrics` and `/api/metrics`
   use separate Bearer tokens stored in `secrets.yml`.
-  Restrict access to monitoring clients. The Loki endpoint returns bounded,
-  structured HTTP request events with request headers, query strings, and
-  bodies excluded and credential-like path values redacted. Prometheus also
+  Restrict access to monitoring clients. The Loki endpoint returns only local
+  outbound delivery status (`enabled`, `state`, `queue_depth`,
+  `last_success_at`, and `last_failure_code`); it never exposes log content,
+  destination details, or credentials. Prometheus also
   exports host-resource, scheduler, catalog-size, and man-page API request
   metrics, plus Go runtime and garbage-collection totals when enabled; the
   generated Grafana dashboard includes panels for those families.
@@ -71,6 +72,12 @@ both; `keep` accepts a count, an age such as `30d` or `12m`, `none`, or
 `forever`. Retained archives can be gzip-compressed. On Unix, `SIGUSR1` reopens
 log files after external rotation, `SIGUSR2` writes a safe status summary, and
 `SIGHUP` is ignored because configuration files reload automatically.
+
+Optional remote Loki and RFC 5424 syslog sinks deliver selected local log
+events asynchronously. Each sink has a bounded queue, redacts configured
+secrets, retries transient failures, and drops new events when its queue is
+full. Remote delivery never delays an application request. See
+[Configuration](configuration.md) for setup and TLS options.
 
 ## Configuration and maintenance
 
@@ -104,7 +111,7 @@ casman --update branch beta
 casman --update rollback
 ```
 
-The channel is stored in `yaml.d/maintenance.yml`. Scheduled checks run daily
+The channel is stored in `server.d/maintenance.yml`. Scheduled checks run daily
 at 06:00 and honor `server.update.defer_days`; manual checks and installs
 always use the newest eligible channel release. Automatic installation is
 disabled by default. On Unix, only a server that started as root can stage an
