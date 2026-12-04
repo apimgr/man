@@ -37,8 +37,9 @@ when related unit tests or builds pass.
 - **Audit log:** JSONL chaining, rotation, source/actor metadata, and file
   ownership/permissions have focused coverage. Remaining work includes
   connection/write/filesystem maintenance policy, IDEA-driven policy, and
-  integration coverage for every specified event family. The startup-order
-  contradiction is tracked in `/root/Projects/github/apimgr/TODO.API.md`.
+  integration coverage for every specified event family. The current AI.md
+  no longer has the previously noted startup-order contradiction, and
+  TODO.API.md has no unresolved entry for it.
 - **API contract and serialization:** Dynamic preference cookies now
   validate, import additively, and round-trip through API reads and sync.
   OpenAPI request/response schemas and conditional contact fields now share the
@@ -50,10 +51,14 @@ when related unit tests or builds pass.
   source/license provenance and original roff/mdoc are missing for existing
   rows, and some source pins lack release/license verification.
 - **Preferences, tokens, and offline/export flows:** Dynamic preference values
-  now round-trip, and the public offline behavior is exercised. The full
-  preferences/consent/token contract and no-JavaScript export/print matrix
-  remain open, including the documented consent-form contradiction tracked in
-  TODO.API.md.
+  now round-trip. The service-worker cache and retry paths are implemented,
+  but the latest successful E2E run has not verified the offline fallback after
+  the client network-state handoff change. A prior run returned the unavailable
+  variant while the page reported offline; the next run timed out before page
+  setup during heavy shared Docker load. The full preferences/consent/token
+  contract and no-JavaScript export/print matrix remain open. The earlier
+  `.copied` versus `.is-copied` AI.md wording is resolved in the current spec;
+  TODO.API.md has no unresolved entry for it.
 - **Discovery and SEO:** Discovery uses explicit OpenAPI metadata and sitemap
   URLs use trustworthy catalog timestamps. Authoritative dates for static
   pages and complete live-route acceptance for sitemap, robots, feeds, SEO
