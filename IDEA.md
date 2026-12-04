@@ -84,7 +84,7 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 | GET, POST | `/api/v1/server/graphql` | Public | Read-only GraphQL query endpoint; POST accepts JSON or form data, GET accepts query parameters. |
 | GET | `/api/v1/server/security/policy` | Public | Public security disclosure policy. |
 | GET, POST | `/api/v1/server/preferences` | Public | Read or update browser preference values. |
-| GET | `/api/v1/server/preferences/bookmarks` | Public | Describe browser-local bookmark storage and its native import/export controls; saved records remain in the browser. |
+| GET | `/api/v1/server/preferences/bookmarks` | Public | Describe browser-local bookmark storage and its native import/export controls; normal-use saved records remain in the browser. |
 | GET | `/api/v1/server/preferences/sync` | Public | Export browser preferences as a URL and short code. |
 | GET | `/api/v1/server/preferences/sync/import` | Public | Import preferences from query values or a short code. |
 | GET | `/api/v1/server/preferences/tokens` | Primary bearer | List masked owner and linked token metadata. |
@@ -750,9 +750,12 @@ Save favorite man pages locally without requiring an account.
 
 Bookmark export is available only when JavaScript can read localStorage. After
 the visitor explicitly selects Export JSON, the browser creates the file
-locally; bookmark data is never sent to the server. Import keeps a native file
-picker and multipart form so a visitor can submit a bookmark file without
-JavaScript.
+locally. This browser-local export never sends bookmark data to the server.
+Without JavaScript, visitors can explicitly select a JSON bookmark file and
+edit that request's working copy using server-rendered forms. The server
+validates and processes the selected file in memory, returns the updated file,
+and retains no bookmark data. A visitor can also add the current manual page to
+a new file or a selected existing file.
 
 ### Whatis / Apropos
 

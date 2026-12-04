@@ -85,6 +85,29 @@ See [API Reference](api.md) for token routes and the MCP transport.
 - CORS uses one policy across routes. Wildcard origins never allow credentials;
   configure exact origins when browser credentials are required.
 
+### IP and domain blocklists
+
+The server maintains the built-in FireHOL Level 1 IP list and any enabled
+sources in `server.security.blocklists` from `yaml.d/security.yml`. Sources
+must use HTTPS. IP entries that overlap private, loopback, link-local, shared
+carrier-grade NAT, or trusted proxy ranges are skipped. Domain entries support
+exact hosts and `*.example.com` subdomain rules; public-suffix wildcards are
+discarded. Domain checks cover the request Origin (or Referer when Origin is
+absent), submitted email domains, and URL fields in request bodies. They never
+use the server's Host header or client reverse DNS.
+
+Updates run daily and are independently cached under
+`{data_dir}/security/blocklists/`. Each source has a 72-hour freshness window,
+an hourly attempt throttle, bounded compressed and expanded download sizes,
+and an atomic replacement. A failed refresh keeps the last good rules active
+and marks only that source degraded. Missing or stale lists fail open, so a
+list outage does not prevent startup. The master `enabled` switch controls
+enforcement; `auto_update: false` disables scheduled refreshes but still allows
+the first download of a missing source. The default action is a translated
+403 response; `drop` closes the connection. `log_blocked` controls security
+event logging. See [Configuration](configuration.md) for the YAML fields and
+source formats.
+
 ## Reporting vulnerabilities
 
 Source-code vulnerabilities belong in [GitHub private vulnerability
@@ -201,7 +224,10 @@ rotation (`audit.log` uses `audit.anchor`). On startup,
 the server verifies the active file and records a critical audit event when it
 detects a broken chain. With the current default `keep: none`, the closed file
 is deleted after the anchor is persisted. Read and filter the file locally,
-for example with `jq`; it is not exposed through a web route.
+for example with `jq`; it is not exposed through a web route. The SQLite
+`audit_log` table is a best-effort query mirror; the JSONL file remains
+authoritative if the records differ, and the mirror can be dropped without
+altering the file.
 
 PGP key and security-report maintenance events use the same writer. Keep the
 log directory private and include it in the deployment's operational
@@ -221,11 +247,14 @@ records only the first eight characters of the old and new addresses.
 
 ## Data and privacy
 
-Bookmarks, browsing history, display preferences, and consent choices are
-browser-side features; they do not require an account. The preferences page can
-reset its site cookies and browser storage. Server request logs and operational
-data are managed by the deployment. Review the deployment's log retention and
-backup settings before making the service available to users.
+Bookmarks, browsing history, display preferences, and consent choices do not
+require an account. In normal browser use, bookmark records and browsing
+history stay in browser storage. The optional no-JavaScript bookmark editor
+processes only the JSON file a visitor explicitly selects, in request memory;
+it stores no bookmark data. The preferences page can reset its site cookies
+and browser storage. Server request logs and operational data are managed by
+the deployment. Review the deployment's log retention and backup settings
+before making the service available to users.
 
 Until consent is recorded, server-rendered public pages display a cookie
 banner. Its accept and decline forms work without JavaScript and post to

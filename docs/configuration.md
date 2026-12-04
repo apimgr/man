@@ -82,6 +82,45 @@ produces one warning. Without a group, system-mode audit files remain `0600`.
 User-mode deployments keep the log directory at `0700` and the configured audit
 file at `0600`.
 
+Audit logging is enabled by default. Its categories can be disabled
+independently; unspecified categories remain enabled. Token-use events are
+disabled by default because they can create a high-volume trail:
+
+```yaml
+server:
+  logs:
+    audit:
+      enabled: true
+      events:
+        configuration: true
+        security: true
+        backup: true
+        server: true
+      token_usage: false
+```
+
+These settings apply to both the authoritative JSONL file and the queryable
+SQLite audit mirror, and changes take effect on configuration reload. Setting
+`enabled: false` suppresses new events in both stores. Re-enabling audit
+logging creates the authoritative JSONL writer when it was not active.
+
+## Compliance standards and audit retention
+
+All standards are disabled by default in `server.compliance` under
+`yaml.d/privacy.yml`. Enabling GDPR, CCPA, HIPAA, SOC 2, PCI-DSS, or ISO 27001
+enforces its minimum audit retention even when the configured audit retention
+is shorter or count-based. The strictest enabled minimum applies: one year for
+GDPR, CCPA, SOC 2, and PCI-DSS; three years for ISO 27001; and six years for
+HIPAA. A longer age-based retention or `forever` remains in effect. Compliance
+mode also requires encrypted backups, so configure
+`server.backup.encryption_password` before enabling a standard.
+
+Operators can run `casman --maintenance compliance report` to inspect enabled
+standards, effective audit retention, aggregate data counts, recent compliance
+events, the latest backup, and audit-chain integrity. Owner data export and
+deletion use `casman --maintenance data export` and
+`casman --maintenance data delete`; see the [CLI reference](cli.md#data-export-deletion-and-compliance-report).
+
 ## Interface languages
 
 The interface catalogue is embedded in both the server and CLI. Configure the
@@ -331,6 +370,26 @@ operator reference value; public URL and email identity use the runtime FQDN
 resolver and never fall back to `localhost`. Credentials belong in
 `secrets.yml`. Every file uses the same dotted YAML paths as the merged
 configuration.
+
+## Public WebUI toasts
+
+Visitor-facing toast placement and dismissal timing belong in
+`server.notifications.webui` in `yaml.d/notifications.yml`:
+
+```yaml
+server:
+  notifications:
+    webui:
+      position: top-right
+      duration: 3
+      warning_duration: 5
+```
+
+`position` accepts `top-right`, `top-left`, `bottom-right`, or `bottom-left`.
+`duration` controls success and info toasts; `warning_duration` controls
+warnings. A duration of `0` leaves that toast visible until dismissed. Error
+toasts always require manual dismissal. Configuration changes update the
+runtime stylesheet and asset stamp without storing visitor notification state.
 
 ## Email notifications
 
@@ -700,6 +759,39 @@ The `/server/dpo` page and the privacy page use this same public contact. If no
 public email is configured, those pages link to `/server/security`. See
 [`docs/security.md`](security.md) for the consent, cookie, and privacy-signal
 behavior.
+
+## IP and domain blocklists
+
+Configure blocklists in `yaml.d/security.yml`:
+
+```yaml
+server:
+  security:
+    blocklists:
+      enabled: true
+      auto_update: true
+      action: reject
+      reject_message: ""
+      log_blocked: true
+      extra_sources:
+        - id: example_domains
+          type: domain
+          url: https://example.org/domains.txt
+          format: auto
+          enabled: true
+```
+
+The built-in `firehol_level1` source is always included when enforcement is
+enabled. Extra source IDs must be unique lowercase names; source types are
+`ip` or `domain`, and formats are `auto`, `plain`, `cidr`, or `hosts` (`cidr`
+and `hosts` are IP-only). URLs must use HTTPS. Downloads are limited to 64 MiB
+transferred and 256 MiB expanded. Sources refresh daily, with a one-hour
+per-source attempt throttle and a 72-hour freshness limit. Failed updates keep
+the last good file and report a degraded source check without preventing
+startup. `auto_update: false` disables scheduled refreshes but does not prevent
+the first download of a missing source. `action: drop` closes matching
+connections; `reject` returns 403. See [Security](security.md) for filtering
+and domain-matching behavior.
 
 ## Secrets
 

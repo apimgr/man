@@ -77,7 +77,12 @@ coverage before synchronizing the sitemap and user documentation.
   pass on 2026-12-03; strict MkDocs validation also passes. The current
   production release rebuild passes for all 16 binaries across eight targets,
   and both checksum manifests verify the binaries, source archive, and version
-  file. Native Darwin, FreeBSD, and Windows runtime acceptance is still open.
+  file. After moving the PWA install card from the homepage to `/server/help`,
+  the full wrapped `make test` gate passes; the PWA E2E verifies static browser
+  instructions, prompt lifecycle, and the standalone stylesheet rule. The
+  updated suite, repository-wide golangci-lint, strict MkDocs build, and fresh
+  eight-target production release all pass. Native Darwin, FreeBSD, and Windows
+  runtime acceptance is still open.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
   and pass focused Docker tests. The current AI.md confines the early audit
   group read to system mode and ignores a configured group in user mode. Darwin
@@ -451,143 +456,12 @@ coverage before synchronizing the sitemap and user documentation.
   notice. Database connection, critical write, and required filesystem failure
   detection/recovery are implemented with focused coverage; filesystem recovery
   also passes live HTTP E2E, and remote database disconnect/recovery passes its
-  sqld integration. The live SQLite write-failure transition and complete
-  provider delivery acceptance matrix remain open.
+  sqld integration. Live SQLite write-failure recovery, disk-pressure cleanup,
+  and one-time exhaustion notification now have focused acceptance coverage.
+  The complete provider delivery acceptance matrix remains open.
   Relevant files:
   `src/server/handler/contact*.go`, `src/server/securityreport/`,
   `src/config/`, `src/smtp/`.
-- [ ] Complete the page-by-page server form and feature-interaction audit. API
-  text negotiation is implemented across every API route. The
-  middleware now strips API `.txt` suffixes and serializes buffered JSON
-  responses into text for `.txt`, `Accept: text/plain`, and detected HTTP
-  tools; explicit JSON still wins over client detection, while unsupported
-  API `Accept` values fall through to client detection as required by PART 14.
-  Shared exact media-type parsing now handles multiple `Accept` field values,
-  parameters, and quality values without
-  treating lookalike strings as explicit choices; regressions cover curl with
-  `Accept: text/html`, `application/jsonp`, `application/json;q=0`, and a
-  parameterized JSON type. A registry-driven regression now sends `.txt` to
-  every eligible API operation, and also requests `Accept: text/plain` on each
-  operation; it verifies path stripping, text content type, and the declared
-  binary-route behavior. Browser-report protocol routes remain excluded;
-  native Prometheus metrics routes are checked for raw text passthrough. An
-  `.txt` suffix on an MCP alias remains JSON-RPC as PART 11/14 require. Exact
-  media-type parsing is
-  shared by middleware, health/page handlers, and preference negotiation.
-  `docs/api.md` now states the unsupported-header fallback, exact matching,
-  parameters, and zero-quality behavior.
-  Focused Docker negotiation and route-registry tests pass, and the full
-  wrapped Docker `make test` gate passes on 2026-12-03 at 63.6% coverage.
-  The serializer now
-  orders bound response models, flattens nested object lists, honors dotted
-  primary paths, and has scalar/model regression cases. OpenAPI operations now
-  have concrete request and response models, explicit descriptions/messages/
-  primary fields, parameter and body schemas, plus a completeness regression.
-  Shared HTTP client detection now distinguishes the versioned interactive CLI,
-  text browsers, and HTTP tools. API negotiation sends text to HTTP tools and
-  text browsers; an empty User-Agent receives API text but defaults to frontend
-  HTML, while frontend HTTP-tool requests convert rendered HTML to formatted
-  text and explicit Accept headers retain priority. The client now identifies
-  itself with the required versioned User-Agent. Regression tests cover these
-  client classes, frontend conversion, and client identification. Text browsers
-  receive script-free server-rendered HTML with their native forms retained.
-  E2E now checks every public server page with a Lynx user agent for the
-  no-JavaScript marker, HTML response, and absence of scripts, JavaScript URLs,
-  and inline event handlers. Browser acceptance now covers preference reset
-  and its managed-cookie cleanup, CCPA opt-in and opt-out, bookmark clearing,
-  clipboard success and failure feedback for copy, copy-link, and copy-page
-  controls, and shared-header theme persistence. A complete page-by-page audit
-  of every form and feature interaction remains open. The E2E server-page route
-  matrix now exercises HTML, text, and JSON responses for every registered
-  page with a JSON pair; the GraphQL documentation route uses a valid read-only
-  query. Its first run exposed that a GET without `query` did not match PART 14:
-  it now returns the specified 422 GraphQL response JSON, with unit and E2E
-  regression coverage, and `docs/api.md` documents that behavior. The service
-  worker now caches eligible pages under synthetic theme/language/consent
-  variant keys, while bookmarked man pages are fetched only after explicit
-  export because their own forms exclude them from offline caching. The full
-  browser E2E suite, including bookmark export/import, filesystem-maintenance
-  recovery over HTTP, every registered server page, and the complete Part 16
-  matrix, passes on 2026-12-03. iOS install diagnostics are explicit, and the component-gallery
-  hover test moves the pointer away before capturing its default-style baseline.
-  Recursive model schemas are bounded and covered for pointer, slice, and map
-  cycles. Dynamic `{project_name}_pref_{key}` cookies now validate, import
-  additively, appear in API reads, and round-trip through preference sync; the
-  API guide documents this behavior. OpenAPI schemas describe dynamic
-  preference keys in both request and response models, with a regression for
-  the shared response contract. Contact request schemas now use conditional
-  `oneOf` variants for report type, review step, security mode, and CAPTCHA
-  alternatives; regression coverage verifies the variants from the shared route
-  contract used by OpenAPI and MCP. Docker E2E acceptance now submits the
-  no-JavaScript owner-token forms for issuance, one-use reveal, masking, primary
-  rotation, restore, linked-token creation, rename and revoke; it verifies
-  credential invalidation and the revoked-history row. The preference-sync form
-  now has a consented export/import round trip, verifies additive preference
-  cookies and excludes consent/CCPA state, and confirms imports write nothing
-  without preference consent. Contact antispam and shared write limits are
-  raised only in the E2E fixture, keeping honeypot confirmation isolated from
-  earlier browser submissions while production defaults remain unchanged.
-  Browser-local bookmark import now has multipart HTTP acceptance for
-  CSRF-protected success, normalized JSON attachment output, and invalid
-  payload rejection; its focused wrapped Docker E2E test passes on 2026-12-03.
-  The prescribed full browser E2E suite passes on 2026-12-03, including the
-  complete Part 16 matrix; remaining acceptance is the page-by-page form and
-  feature-interaction inventory beyond the forms covered above. The browse hub, section,
-  and OS pages now map to matching paginated REST endpoints, and the GraphQL
-  `browse` query exposes the same catalog result shape; focused routing, schema,
-  and GraphQL tests cover these pairs. JSON error responses from handler helpers
-  now normalize to the canonical envelope, request IDs remain in headers, and
-  the PART 13 bare-health-response exception is preserved; tests cover unknown
-  API routes, unavailable database errors, health, and browser-report
-  validation. Middleware rejections now use canonical API envelopes, GraphQL
-  error maps, or MCP errors according to the AI.md protocol exception; API 405
-  responses include an `Allow` header. Focused tests cover oversized bodies,
-  path traversal, blocked IPs, maintenance mode, and route-specific errors.
-  `/healthz` is an opt-in root alias, disabled by default and enabled only by
-  `server.healthz.root.enabled`; it directly mounts the canonical health
-  handler and requires restart when toggled. Config and route tests cover the
-  default, enabled methods, and canonical route.
-  Contact API validation, CAPTCHA outage, rate-limit, and review errors now keep
-  fresh retry tokens and CAPTCHA descriptors inside canonical `details`; focused
-  tests verify the error envelope has no ad-hoc top-level fields.
-  The one-use researcher status page returns 406 when JSON is requested; a
-  regression verifies its status and token cannot leak through that surface.
-  The homepage now pairs with `/api/{api_version}/homepage`; the response uses
-  the localized title, description, and sections model shared with the root
-  HTML page, validates section IDs and link URLs, and is documented in the API
-  guide. Regression tests cover every registered HTML page pair and homepage
-  JSON negotiation. The API root returns the same discovery envelope as
-  `/api/autodiscover`. The E2E fixture publishes a checksum-verified CLI
-  binary; acceptance verifies exact bytes for text Accept and curl clients,
-  plus the `.txt` error response. API contact schemas model
-  report/security variants, submit/confirm requirements and both documented
-  CAPTCHA proof choices. JSON accepts `captcha_response` or
-  `captcha_id`+`captcha_answer`, while browser-only CAPTCHA field names remain
-  confined to form submissions. Focused schema, decoder and router tests pass.
-  Server setup now mounts from the route registry using operation-ID handler
-  bindings, and each registry route carries validated, required path-parameter
-  schemas separately from query parameters. Canonical API definitions are now
-  `Route` values in `canonicalRouteDefinitions`; constructor-time schema and
-  GraphQL enrichment updates those registry values. OpenAPI documents and the
-  Swagger UI are generated from the registry, while llms.txt and text
-  serialization consume those same values. The duplicate OpenAPI `Operation`
-  route table and `operationContracts` metadata table have been removed.
-  Regression coverage checks registry updates across OpenAPI, discovery, and
-  text output.
-  PART 29 cross-check found and corrected an integrations-page claim that
-  webhooks were unavailable; the guide now describes signed outbound role
-  webhooks, links to their configuration reference, and clarifies that inbound
-  webhook endpoints are unavailable. The strict MkDocs build passes. The full
-  E2E gate now passes, including the Part 16 browser matrix, every registered
-  server page, and filesystem-maintenance recovery. The unknown-route
-  regression compares rendered content with the locale catalogue. The full
-  page-by-page form and feature-interaction inventory remains open. The audit
-  also found that the browser-local bookmark manager's list, remove, clear, and
-  export controls are JavaScript-only; define and implement a no-JavaScript
-  workflow that preserves browser-only bookmark storage.
-  Relevant files:
-  `src/server/middleware.go`, `src/server/api_text.go`, `src/server/server.go`,
-  `src/server/handler/`, `src/swagger/`, `src/graphql/`.
 - [ ] Implement the PART 11 audit-log contract. The current SQLite `audit_log`
   table remains a queryable mirror. The authoritative JSONL writer now appends
   ULID entries with a SHA-256 chain, verifies current-file and anchor integrity,
@@ -613,6 +487,12 @@ coverage before synchronizing the sitemap and user documentation.
   rotate, update, and revoke events now accept request audit metadata at the
   store boundary; web/API/MCP source, actor identity, and client IP are carried
   through those handlers, and a regression checks anonymous API issuance.
+  Audit category switches and the disabled-by-default token-usage switch now
+  load from configuration, apply at the shared store boundary (including
+  direct handler writes), and hot-reload. Disabling audit logging now suppresses
+  both JSONL and SQLite mirror writes; re-enabling through configuration reload
+  initializes the authoritative writer if needed. Focused configuration/store tests
+  cover the defaults and filtering behavior.
   Root-mode audit directory/file group ownership and `2750`/`0640` permissions
   use AI.md's narrow early-config peek and pass focused tests. A producer audit
   verified request-driven source, actor, and client-IP metadata across token,
@@ -658,9 +538,13 @@ coverage before synchronizing the sitemap and user documentation.
   E2E test now replaces the isolated data path with a file, observes the
   `filesystem_write` maintenance health response and active retry state, restores
   the directory, and verifies automatic recovery over HTTP. The remote sqld
-  integration covers database connection loss and recovery. Remaining
-  maintenance acceptance is the live SQLite write-failure transition, disk-
-  pressure cleanup behavior, and exhaustion notification delivery.
+  integration covers database connection loss and recovery. A live SQLite
+  write-failure regression verifies HTTP maintenance entry, health visibility,
+  automatic recovery, and audit transitions. Disk-pressure regressions verify
+  threshold/cooldown behavior and log, EPUB-temp, and backup retention. An SMTP
+  capture regression verifies the exhaustion notice is delivered once and
+  explicitly requests operator action. Remaining maintenance acceptance is the
+  complete provider delivery matrix.
   Disk-pressure cleanup now uses configurable threshold and log retention,
   removes managed expired log archives, EPUB export temp directories older than
   24 hours, and backups beyond their configured retention, then reports bytes
@@ -676,10 +560,13 @@ coverage before synchronizing the sitemap and user documentation.
   consumption, and operator notification.
   AI.md's SSL-expiry and Tor-address-regeneration events now have production
   emitters with sanitized details and event tests. Additional event-specific
-  regressions now cover self-healing exhaustion, backup disk-space skipping
+  regressions now cover self-healing exhaustion audit and notification, backup disk-space skipping
   and archive-verification failure, and scheduler-task disable. The focused
-  Docker server, Tor, backup, and CLI package tests pass. Remaining: apply
-  IDEA-driven policy tightening and complete the audit-event integration
+  Docker server, Tor, backup, and CLI package tests pass. The full prescribed
+  `make test` gate also passes, including vet, staticcheck, govulncheck,
+  license/script checks, all packages at 64.8% total coverage, and Docker
+  binary/API/browser/CLI plus Tor, I2P, and remote libSQL checks. Remaining:
+  apply IDEA-driven policy tightening and complete the audit-event integration
   matrix.
   The scheduler suppresses its generic failure event for daily and hourly
   backup tasks, whose backup manager already records `backup.failed`; tests
@@ -694,8 +581,16 @@ coverage before synchronizing the sitemap and user documentation.
   the configured audit filename; unsafe early filenames fall back to
   `audit.log`. Focused tests cover configured-name permissions and unsafe-name
   fallback. End-to-end maintenance transitions pass for filesystem failure and
-  remote database disconnect/recovery; SQLite write failure remains to be
-  exercised through the live server.
+  remote database disconnect/recovery. A new HTTP integration regression
+  triggers an actual SQLite `SQLITE_READONLY` write through the store, verifies
+  the `database_write` 503 response and health read path, waits for automatic
+  recovery, then confirms the write path and both authoritative audit events.
+  Disk-pressure cleanup now has regressions for threshold/cooldown and for
+  configured log, temporary EPUB, and backup retention; expired files are
+  removed while active files are preserved. Exhaustion-notification delivery
+  is covered by the one-time SMTP capture acceptance above. Remaining audit
+  work is IDEA-driven policy tightening and the full audit-event integration
+  matrix.
   Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
@@ -1018,6 +913,15 @@ coverage before synchronizing the sitemap and user documentation.
   `src/cli/`, `src/server/`, `src/config/`.
 
 ## Medium (P2)
+
+- [ ] Implement AI.md PART 17 IP/domain blocklist sources. The scheduled
+  `blocklist_update` task is currently a placeholder and no configured source
+  manager, cache, freshness checks, atomic updates, request-domain matching, or
+  `blocklist_{id}` health checks exist. Implement the built-in FireHOL source
+  and configured sources, plus the documented refresh and fail-open behavior.
+  The AI.md master-disable switch conflicts with its “built-in source always
+  active” language; that policy contradiction is recorded in
+  `~/Projects/github/apimgr/TODO.API.md`.
 
 - [ ] Finish overlay-network compliance. Tor now uses the PART 32 torrc and
   control-port process with a dedicated PROXY-protocol backend listener, and

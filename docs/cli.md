@@ -117,6 +117,42 @@ can run the command for read-only recovery guidance. Restore the matching
 `server.yml` and `secrets.yml` from a trusted backup before restarting a
 recovered installation. This command does not run a web setup wizard.
 
+## Data export, deletion, and compliance report
+
+Sensitive maintenance commands require the configured `server.token` or root:
+
+```bash
+casman --maintenance token list
+casman --maintenance token revoke TOKEN_PREFIX [--yes]
+casman --maintenance data export --owner TOKEN_PREFIX [--output FILE]
+casman --maintenance data delete --owner TOKEN_PREFIX [--yes]
+casman --maintenance compliance report
+```
+
+`token list` prints token prefixes, kind, owner, name, creation/last-use times,
+and status. It never prints a raw token. Revoking a linked token asks for its
+prefix; revoking a primary token deletes its owner and all of that owner's
+tokens. Primary-token revocation asks for the owner ID. `--yes` skips the
+confirmation prompt for scripts.
+
+The owner prefix is printed by `casman --maintenance token list`. Export writes
+one JSON file with mode `0600`; the default name is
+`casman-export-OWNER_ID-YYYYMMDD.json` in the current directory. Use
+`--output -` to write JSON to stdout. The export contains the owner's
+timestamps, token metadata, and owned resources in API form. It never contains
+token values or hashes, other owners' data, audit entries, or security reports.
+
+Deletion prompts for the exact owner ID before removing the owner and all
+cascading tokens in one transaction. `--yes` skips that prompt for scripts;
+authorization is still required. No resource kinds are retained by this
+project. The command reports deleted and anonymized item counts and records
+the request and completion in the append-only audit log.
+
+The compliance report prints enabled standards, effective audit retention,
+aggregate owner/resource/token/security-report counts, compliance-event counts
+for the previous 30 days, the newest backup time, and audit-chain integrity.
+It does not print personal data.
+
 ## Configuration
 
 On Unix-like systems, the CLI uses `~/.config/casapps/casman/cli.yml`,

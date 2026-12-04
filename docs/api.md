@@ -136,7 +136,7 @@ MCP returns a JSON-RPC error with the same details in its `data` field.
 
 The homepage endpoint returns `{"ok":true,"data":{"title":"...","description":"...","sections":[]}}` when IDEA.md does not define structured homepage sections. The root page renders this same localized title, description, and section model alongside the live catalog search, popular pages, and browse data.
 | `/api/v1/server/preferences` | GET, POST | Read or update guest theme, language, and validated `casman_pref_{key}` cookies |
-| `/api/v1/server/preferences/bookmarks` | GET | Describe browser-local bookmark storage and native multipart import; browser export is generated locally after an explicit action |
+| `/api/v1/server/preferences/bookmarks` | GET | Describe browser-local bookmark storage, native import, and browser-generated export |
 | `/api/v1/server/preferences/sync` | GET | Export guest preferences as a URL and short code |
 | `/api/v1/server/preferences/sync/import` | GET | Import guest preferences from query parameters or a short code |
 | `/api/v1/server/preferences/tokens` | GET | List masked owner and linked token metadata; requires the primary bearer token |
@@ -329,6 +329,7 @@ token routes require a Bearer header and ignore cookies.
 | POST | `/server/contact` | Submit and confirm a contact or abuse report |
 | POST | `/server/preferences` | Save display preferences and reset optional cookies |
 | POST | `/server/preferences/bookmarks/import` | Import a bookmark file |
+| POST | `/server/preferences/bookmarks/manage` | Edit an explicitly uploaded bookmark JSON working copy without retaining it |
 | POST | `/server/preferences/sync` | Import preferences from a URL or short code |
 | GET | `/server/preferences/sync/import` | Open the preference import confirmation |
 | POST | `/server/preferences/token/reveal` | Reveal the primary owner token |
@@ -358,6 +359,10 @@ The health JSON always reports `features.geoip` as the string `active` and
 reports `geoip_asn`, `geoip_country`, `geoip_city_ipv4`, and `geoip_city_ipv6`
 checks. Each check is `ok` or `degraded`; a missing or stale database degrades
 overall health while GeoIP remains fail-open. GeoIP has no disabled state.
+When blocklists are enabled, `checks` also includes one `blocklist_{id}` field
+per active source. Missing, stale, or recently failed sources report
+`degraded` and make overall health degraded while requests continue using any
+last-known-good rules.
 When Redis or Valkey is unavailable and persistent rate-limit counters are
 serving requests, `checks.cache` remains `ok` and `features.cache.fallback` is
 `true`; without that fallback, cache failure degrades health.
@@ -415,15 +420,18 @@ merges validated imports into this browser. Export is available only after
 JavaScript attaches its handler and the visitor explicitly selects Export; the
 JSON file is generated in the browser. Tags and timestamps remain local; only
 the public page paths needed to build the separate bundle are requested after
-the visitor starts that action. The separate
-bookmarked-pages HTML book is also generated in the browser after an explicit
-action. It requests each public man-page URL without credentials, then removes
-active elements, event attributes, and external images from the standalone
-document. Import uses a native multipart POST form with a CSRF token and a
-1 MiB upload limit. Without JavaScript, the server validates the selected file
-and returns normalized JSON as an attachment; invalid payloads receive HTTP
-400. With JavaScript, the validated records are merged into localStorage.
-Import responses are not cached and set `Referrer-Policy: no-referrer` and
+the visitor starts that action. The separate bookmarked-pages HTML book is
+also generated in the browser after an explicit action. It requests each
+public man-page URL without credentials, then removes active elements, event
+attributes, and external images from the standalone document. Native multipart
+POST forms include a CSRF token and enforce a 1 MiB bookmark-file limit. With
+JavaScript, a selected file is validated and merged into localStorage. Without
+JavaScript, a visitor can select a JSON file for a stateless working copy and
+use server-rendered add, remove, clear, and export forms. The server processes
+the explicit upload in memory, returns the updated file, and retains no
+bookmark data. A man page also offers a no-JavaScript form to add that page to
+a new file or an explicitly selected existing file. Transfer responses are
+not cached and set `Referrer-Policy: no-referrer` and
 `X-Content-Type-Options: nosniff`.
 The server also serves its embedded interface catalogue at
 `/locales/{lang}.json`; supported UI locales are English, Spanish, French,
