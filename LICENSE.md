@@ -80,7 +80,6 @@ This software includes the following third-party packages from the shipped Go pa
 | github.com/baidubce/bce-sdk-go | v0.9.265 | Apache-2.0 | Baidu, Inc.; The Go Authors; Velero contributors |
 | github.com/benbjohnson/clock | v1.3.5 | MIT | 2014 Ben Johnson |
 | github.com/beorn7/perks/quantile | v1.0.1 | MIT | 2013 Blake Mizerany |
-| github.com/bmaupin/go-epub | v1.1.0 | MIT | 2016 bmaupin |
 | github.com/bodgit/tsig | v1.2.2 | BSD-3-Clause | 2018, Matt Dainty |
 | github.com/boombuler/barcode | v1.0.1 | MIT | 2014 Florian Sundermann |
 | github.com/cenkalti/backoff/v4 | v4.3.0 | MIT | 2014 Cenk Altı; HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER |

@@ -71,3 +71,15 @@ when related unit tests or builds pass.
   remain untranslated across server, CLI, API, GraphQL, email, and docs;
   resolved-language propagation, localized formatting, RTL,
   keyboard/screen-reader behavior, and WCAG/tool checks remain incomplete.
+
+## Corrected in this alignment run
+
+- [x] **Build and test temp paths:** Makefile scratch and coverage data used
+  bare `/tmp` or `/var/tmp` fallbacks and omitted the canonical `runs/`
+  directory; both now use the stable project temp root and per-run children.
+- [x] **Configuration documentation:** The operations and integrations guides
+  described Tor and I2P settings as `server.yml` settings; they now name
+  `yaml.d/tor.yml` and `yaml.d/i2p.yml` and explain the configuration split.
+- [x] **Obsolete EPUB temp cleanup:** The disk-pressure loop and configuration
+  guide still described cleaning disk-backed EPUB exports; the server call was
+  removed and the guide now describes in-memory EPUB generation.

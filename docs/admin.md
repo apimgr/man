@@ -1,9 +1,10 @@
 # Server Operations
 
 casman is a read-only public man page service. It has no admin web UI, user
-accounts, setup wizard, or admin API endpoints. Configure and operate
-the server through `server.yml`, environment variables, and the `casman`
-command line.
+accounts, setup wizard, or admin API endpoints. Configure the node-specific
+settings in `server.yml`, shared and feature settings in `yaml.d/`, and
+credentials in `secrets.yml`; environment variables and supported `casman`
+command-line flags override the corresponding settings.
 Versioned API examples use the default `/api/v1` prefix; `server.api_version`
 in `server.yml` controls the canonical versioned routes.
 

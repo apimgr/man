@@ -7,7 +7,6 @@ These are verbatim upstream NOTICE files and supplemental license files for the 
 | `github.com/Azure/azure-sdk-for-go` | `v68.0.0+incompatible` | [`NOTICE.txt`](./github.com/Azure/azure-sdk-for-go/v68.0.0+incompatible/NOTICE.txt) |
 | `github.com/aws/aws-sdk-go-v2` | `v1.41.6` | [`NOTICE.txt`](./github.com/aws/aws-sdk-go-v2/v1.41.6/NOTICE.txt) |
 | `github.com/aws/smithy-go` | `v1.25.0` | [`NOTICE`](./github.com/aws/smithy-go/v1.25.0/NOTICE) |
-| `github.com/bmaupin/go-epub` | `v1.1.0` | [`NOTICE`](./github.com/bmaupin/go-epub/v1.1.0/NOTICE) |
 | `github.com/pquerna/otp` | `v1.5.0` | [`NOTICE`](./github.com/pquerna/otp/v1.5.0/NOTICE) |
 | `github.com/prometheus/client_golang` | `v1.20.5` | [`NOTICE`](./github.com/prometheus/client_golang/v1.20.5/NOTICE) |
 | `github.com/prometheus/client_model` | `v0.6.1` | [`NOTICE`](./github.com/prometheus/client_model/v0.6.1/NOTICE) |

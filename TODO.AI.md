@@ -873,10 +873,11 @@ coverage before synchronizing the sitemap and user documentation.
   from silently falling back to SQLite. Failed remote initialization now marks
   server health as `database_connection` maintenance and yields HTTP 503 on the
   health endpoint. The updated configuration, store, handler, and static CSS
-  focused Docker tests pass. Still required: resolve the AI.md database URL
-  restart-versus-hot-reload contradiction recorded in `TODO.API.md`, implement
-  retries and corrected-URL recovery, and verify connector behavior with the
-  full remote libSQL integration matrix.
+  focused Docker tests pass. Database URL changes now remain restart-required
+  during maintenance as PART 5 and PART 14 specify; a regression proves the
+  corrected URL is used when a new config manager loads after restart. Still
+  required: implement retries for the configured connection and verify
+  connector behavior with the full remote libSQL integration matrix.
   Relevant files: `src/server/store/`, `src/server/server.go`,
   `src/server/handler/`, `src/server/securityreport/`, `src/ssl/`, and
   `src/backup/`.

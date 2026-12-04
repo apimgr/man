@@ -59,9 +59,10 @@ operations.
 
 Tor hidden-service startup is attempted automatically when a `tor` executable
 is available on `PATH`; its data directory, virtual port, and bootstrap timeout
-can be configured in `server.yml`. I2P serves an eepsite at an `http://` `.b32.i2p`
-address. `server.i2p.enabled` (or `I2P_ENABLED` / `--i2p`) opts in on a host or
-VM; it defaults on in an application container and off elsewhere. When enabled,
+are configured in `yaml.d/tor.yml`. I2P serves an eepsite at an `http://`
+`.b32.i2p` address. Configure its settings in `yaml.d/i2p.yml`;
+`server.i2p.enabled` (or `I2P_ENABLED` / `--i2p`) opts in on a host or VM. It
+defaults on in an application container and off elsewhere. When enabled,
 casman manages a dedicated `i2pd` process if available, otherwise it can use a
 reachable SAM bridge. The destination key persists under `{data_dir}/i2p/site/`.
 The `.b32.i2p` address is shown in health and help when the service is running;

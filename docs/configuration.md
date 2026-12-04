@@ -557,11 +557,10 @@ security directories. Health reports filesystem incidents under `checks.disk`
 and keeps the database result independent.
 
 When a configured volume reaches `cleanup.disk_threshold`, maintenance cleanup
-removes managed log archives older than `cleanup.log_retention_days`, stale
-EPUB export temp directories older than 24 hours, and backups beyond the
-configured backup retention. It logs the space recovered. The cleanup uses the
-configured storage paths; it does not move application data to a different
-directory.
+removes managed log archives older than `cleanup.log_retention_days` and
+backups beyond the configured backup retention. EPUB exports are assembled in
+memory and leave no persistent temporary directories. Cleanup logs the space
+recovered and does not move application data to a different directory.
 
 Self-healing retries every `retry_interval` (a positive Go duration; default
 `30s`). `max_attempts: 0` retries forever. A positive cap stops retries after
