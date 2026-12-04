@@ -606,7 +606,10 @@ coverage before synchronizing the sitemap and user documentation.
   removed while active files are preserved. Exhaustion-notification delivery
   is covered by the one-time SMTP capture acceptance above. Remaining audit
   work is IDEA-driven policy tightening and the full audit-event integration
-  matrix.
+  matrix. Current AI.md also requires optional bounded asynchronous Loki and
+  RFC 5424 syslog delivery with secret redaction, backpressure, retries, and
+  TLS; these sinks and backup/restore of referenced syslog TLS files are not
+  implemented or covered yet.
   Relevant files:
   `src/server/store/`,
   `src/server/requestinfo/`, `src/server/handler/`, `src/cli/`, and
