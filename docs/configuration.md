@@ -626,6 +626,31 @@ and emit a warning. A valid body-size change applies to new requests on reload.
 Timeout changes replace the active HTTP server over the existing listener and
 gracefully drain existing requests without a restart.
 
+Site-wide announcements are configured in `yaml.d/web.yml` under
+`web.announcements`. Active messages render above the site header; `start` and
+`end` are optional UTC RFC 3339 timestamps. Dismissals are stored in the
+visitor's `dismissed_announcements` cookie. A message can be shown again by
+changing its `id` or clearing that cookie.
+
+```yaml
+web:
+  announcements:
+    enabled: true
+    messages:
+      - id: maintenance-2026-12
+        type: warning
+        title: Scheduled maintenance
+        message: The service will be unavailable during the maintenance window.
+        start: "2026-12-10T02:00:00Z"
+        end: "2026-12-10T03:00:00Z"
+        dismissible: true
+```
+
+Types are `info`, `warning`, `error`, and `success`; omitted types default to
+`info`. Invalid entries and duplicate IDs are ignored with a warning.
+Dismissal uses a server-rendered form, so it works without JavaScript. The
+form is omitted on `/server/preferences` to preserve that page's form contract.
+
 `web.llms.include_endpoints` controls whether `llms.txt` lists API operations
 (default `true`). `include_schemas` adds the available parameter and response
 details. Up to ten `custom_sections` may be appended; each section has a title

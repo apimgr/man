@@ -116,6 +116,31 @@ can run the command for read-only recovery guidance. Restore the matching
 `server.yml` and `secrets.yml` from a trusted backup before restarting a
 recovered installation. This command does not run a web setup wizard.
 
+## Tor maintenance
+
+The server owns its Tor process. Tor maintenance commands contact the local
+server over its loopback-only internal control endpoints; they do not expose a
+public Tor configuration API.
+
+```bash
+casman --maintenance tor status
+casman --maintenance tor validate
+casman --maintenance tor restart
+casman --maintenance tor regenerate [--yes]
+casman --maintenance tor vanity start --prefix PREFIX [--workers N]
+casman --maintenance tor vanity stop
+casman --maintenance tor vanity apply [ADDRESS] [--yes]
+casman --maintenance tor import-keys /absolute/key/directory [--yes]
+```
+
+`status` and `validate` can read local Tor state when the server is stopped.
+Restart, regenerate, vanity search, apply, and key import require the server
+to be running. Key replacement prompts for confirmation; `--yes` confirms it
+for automation. Vanity prefixes use 1–6 lowercase base32 characters (`a-z`,
+`2-7`), and workers may range from one to the number of logical CPUs. Search
+results remain in the configured Tor data directory until applied. Key
+material is never printed by the CLI.
+
 ## Data export, deletion, and compliance report
 
 Sensitive maintenance commands require the configured `server.token` or root:

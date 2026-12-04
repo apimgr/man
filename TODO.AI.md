@@ -6,13 +6,6 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## High (P1)
 
-- [ ] Run and resolve the PART 14 route drift test added in
-  `src/server/route_drift_test.go`. It parses the current AI.md/IDEA.md
-  inventories and compares explicit methods and paths against the router and
-  OpenAPI document, including prefixes, optional segments, aliases, internal
-  route visibility, and the required IDEA.md inventory sections. Correct any
-  mismatches exposed by the primary session's prescribed Docker test gate.
-
 - [ ] Finish PART 8 startup sequencing across every entry path. The CLI now
   freezes paths, prepares root-owned directories and private modes before the
   early config peek, daemonizes before binding, binds privileged HTTP sockets,
@@ -943,11 +936,18 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## Medium (P2)
 
-- [ ] Finish overlay-network compliance. Tor now uses the PART 32 torrc and
+- [ ] Finish overlay-network compliance. Tor uses the PART 32 torrc and
   control-port process with a dedicated PROXY-protocol backend listener, and
   Docker runtime health checks cover its hidden service. I2P now has a SAM
   client, eepsite key persistence, tunnel/status lifecycle, and configuration;
   finish checking the documented container/VM/host defaults and runtime health.
+  AI.md PART 31.1 loopback-only Tor control endpoints and the
+  `--maintenance tor` CLI are implemented, including config validation,
+  restart, key regeneration/import, and persisted vanity-key search/apply.
+  CLI localization and reference documentation have been added; status reports
+  control-protocol bootstrap percentage and circuit readiness. Focused Docker
+  tests pass. The surrounding I2P host-default, runtime-health, and complete
+  verification review is still open.
   `tests/virt.sh` now implements Incus, libvirt, and VirtualBox backends,
   cloud-init SSH provisioning for non-Incus images, exact-name cleanup, and the
   complete shared guest service/overlay lifecycle from `tests/incus.sh`; the
@@ -997,9 +997,17 @@ coverage before synchronizing the sitemap and user documentation.
   discovery strings now use locale keys, and feed caches vary by language
   inputs. The health response sources project branding from `server.branding.*`,
   and its HTML title uses the request language. Runtime description and
-  response-string audits remain open, including route summaries in `llms.txt`;
-  the AI.md registry contract does not define summary translation keys and
-  that omission is recorded in `/root/Projects/github/apimgr/TODO.API.md`.
+  response-string audits remain open. Route-registry summaries in `llms.txt`
+  remain fixed English as PART 30 requires; the surrounding discovery headings
+  and instructions follow the request language.
+  Contact form titles, field labels, displayed enum labels, validation failures,
+  security overview content, preference-sync plain-text labels, man-page TOC
+  synopsis, and Tor/I2P access sections now use the selected locale. Contact
+  webhook summaries and public security-report acknowledgments are localized;
+  Spanish regressions cover the form, security page, plain-text preference
+  export, and empty `apropos` query. Remaining audits include the full
+  Swagger/OpenAPI descriptions and GraphQL schema descriptions, plus other
+  handler/export response strings and complete accessibility acceptance.
   A build-time regression scans literal Go translation calls and embedded HTML
   template keys for references missing from `en.json`.
   Default enabled-language settings and server bash/zsh/fish/PowerShell
