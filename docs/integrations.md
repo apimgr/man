@@ -24,9 +24,10 @@ Requests are stateless and return one JSON response. Cookies are not used for
 MCP authentication. See [API Reference](api.md#mcp-streamable-http) for the
 request contract and token-management exclusions. The public
 `/server/help/mcp` page shows the resolved endpoint, client
-configuration examples, and live tool list. Its project guidance is stored in
-`server.d/pages.yml` at `server.pages.help.mcp` and describes casman's catalog
-operations.
+configuration examples, and live tool list. Built-in guidance describes
+casman's catalog operations. Operators may extend it through
+`server.pages.help.mcp` in `server.yml` or any `server.d/` drop-in; the server
+does not generate a drop-in for the default content.
 
 ## Browser and discovery
 

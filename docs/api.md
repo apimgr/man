@@ -214,8 +214,9 @@ to a standard token, and the project guidance Markdown shown on
 
 The public help endpoint returns the resolved language's configured Markdown
 from `server.pages.help.content`, falling back to its `default` entry and then
-the built-in help text. See [configuration](configuration.md#interface-languages)
-for the `server.d/pages.yml` format.
+the built-in help text. Operators may set it in `server.yml` or any
+`server.d/` drop-in. See [configuration](configuration.md#interface-languages)
+for the YAML format.
 
 ### Search Parameters
 

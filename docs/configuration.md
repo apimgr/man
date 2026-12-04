@@ -7,7 +7,8 @@ default directory is `/etc/casapps/casman` for root, `/config` in a container,
 and the platform's user configuration directory for an unprivileged process.
 The `--config` and `--data` flags override the corresponding directories.
 Configuration merges built-in defaults, `server.yml`, byte-wise sorted
-`server.d/*.yml` and `server.d/*.yaml` drop-ins, then `secrets.yml`. Maps merge
+`server.d/*.yml` and `server.d/*.yaml` drop-ins, then `secrets.yml`. `server.yml`
+is the base and every drop-in may override any non-credential setting. Maps merge
 recursively; a later scalar or list replaces the earlier value. Null,
 duplicate, or wrongly typed keys reset to defaults with a file and line
 warning. An unparseable file keeps its last known good contents during reload;
@@ -19,11 +20,9 @@ logging secret values. Config files use mode `0600` and `server.d/` uses mode
 
 ### File ownership and migration
 
-`server.yml` holds this node's settings: `server.port`, `server.address`,
-`server.fqdn`, `server.mode`, `server.api_version`, `server.baseurl`,
-`server.pidfile`, `server.daemonize`, `server.debug.*`, `server.database`,
-`server.cache`, `server.ssl`, and `server.trusted_proxies`. Other settings
-belong in area files under `server.d/`:
+Any non-credential setting may be kept in `server.yml` or in a drop-in. Drop-ins
+are optional; choose descriptive names such as these when they help organize
+operator-managed configuration:
 
 | File | Settings |
 |------|----------|
@@ -40,22 +39,22 @@ belong in area files under `server.d/`:
 | `i2p.yml` | `server.i2p` |
 | `maintenance.yml` | Maintenance, scheduler, update, backup, restore, import, and top-level `cli` settings |
 | `app.yml` | Other project-defined settings |
-| `secrets.yml` | Credentials only |
+| `secrets.yml` | Credentials only; managed by the server |
 
-An existing `server.yaml` is renamed to `server.yml` on startup. After the
-full configuration is loaded, legacy settings still in `server.yml` are
-split into their area files and credentials are moved to `secrets.yml`.
-Migration backs up the original as `server.yml.bak`, writes area files
-atomically, and removes source values only after confirming the merged value
-is preserved. A drop-in that already defines a moved setting remains
-authoritative and is not shadowed by a generated area file. If the config
-directory is read-only, migration is skipped with a warning and the merged
-configuration remains active. The server writes only node settings back to
-`server.yml`, with its standard header; secrets and shared settings are not
-written there.
+An existing `server.yaml` is renamed to `server.yml` on startup. Older
+deployments used `yaml.d/`; when `server.d/` is absent, it is renamed once to
+`server.d/`. If both exist, `server.d/` wins and `yaml.d/` is ignored with one
+warning. When the config directory is read-only, the old directory remains in
+place and is read as `server.d/`, with one warning. Legacy setting names are
+renamed or removed in the same file where they are found after a byte-for-byte
+`.bak` backup; settings are never split or moved between `server.yml` and
+drop-ins. Credential settings found outside `secrets.yml` are the exception and
+are moved there. The server creates `server.yml` and `secrets.yml` on first run
+and never creates a drop-in. The header on a new `server.yml` is documented in
+AI.md; edits to an existing file preserve its own header.
 
-The loader accepts only regular YAML files directly in `server.d/`; a symlink is
-followed only if its resolved target remains inside that directory. Hidden
+The loader reads YAML files directly in `server.d/` and reads symlinked files
+through their links; `server.d/` may itself be a symlink. Hidden
 files, backup files, other extensions, and subdirectories are ignored. The
 watcher observes `server.yml`, `server.d/`, `secrets.yml`, and `assets/`; changes
 are re-merged, and malformed files retain their last good content.
@@ -192,14 +191,13 @@ timestamps. CLI and TUI timestamps use the client machine's local timezone.
 Locale date, time, number, percentage, and currency formatting comes from the
 embedded language catalogue and CLDR formatting data.
 
-On first startup, project-specific MCP guidance is written to
-`server.d/pages.yml` as `server.pages.help.mcp`. It documents casman's real search,
-page retrieval, and comparison tools. Edit that Markdown to extend the guidance;
-updates apply on configuration reload. The page always supplies built-in
-project guidance when the setting is empty.
+The MCP help page includes built-in project guidance for casman's search, page
+retrieval, and comparison tools. An operator may extend it with
+`server.pages.help.mcp` in `server.yml` or any drop-in. The server does not
+create a drop-in for this default; an empty value uses the built-in guidance.
 
 ```yaml
-# server.d/pages.yml
+# Optional operator-authored drop-in, for example server.d/help.yml
 server:
   pages:
     help:
@@ -210,12 +208,12 @@ server:
 ```
 
 Operator-authored help content may be one Markdown string for every language
-or a language map in `server.d/pages.yml`. A map selects the resolved request
+or a language map in `server.yml` or a drop-in. A map selects the resolved request
 language, then its `default` entry; if neither is present, the built-in help
 remains available. The same selected content is returned by the help API.
 
 ```yaml
-# server.d/pages.yml
+# Optional operator-authored drop-in, for example server.d/help.yml
 server:
   pages:
     help:
@@ -231,11 +229,11 @@ requests. `exempt_paths` accepts frontend path globs for operator-declared
 callbacks. API and compatibility routes stay outside this middleware.
 
 The public report form uses a built-in challenge by default. An operator may
-select a clearnet provider in `server.d/pages.yml`; provider credentials are kept
+select a clearnet provider in `server.yml` or a drop-in; provider credentials are kept
 in `secrets.yml`:
 
 ```yaml
-# server.d/pages.yml
+# Optional operator-authored drop-in, for example server.d/contact.yml
 server:
   pages:
     contact:
@@ -403,13 +401,10 @@ explicitly set to false). Every enabled `/debug/*` route requires the operator
 token as a Bearer credential. `server.debug.pprof` gates pprof routes and
 `runtime_endpoints` gates runtime diagnostics; query, cache, body logging, and
 profiling settings apply only while debug is enabled. Branding and SEO belong
-in `server.d/branding.yml`; web settings
-and CORS belong in `server.d/web.yml`; rate limits, tokens, and security settings
-belong in `server.d/security.yml`; report and help pages belong in
-`server.d/pages.yml`; and `web.*` LLM discovery options belong in
-`server.d/web.yml`. Maintenance, scheduler, server update, backup, restore, and
-top-level `cli` settings belong in `server.d/maintenance.yml`. Notification
-settings belong in `server.d/notifications.yml`. The `server.fqdn` field is an
+in any configuration layer, including `server.yml` and drop-ins. Descriptive
+drop-in filenames such as `branding.yml`, `web.yml`, `security.yml`,
+`pages.yml`, `maintenance.yml`, and `notifications.yml` are conventions only;
+each may contain any setting. The `server.fqdn` field is an
 operator reference value; public URL and email identity use the runtime FQDN
 resolver and never fall back to `localhost`. Credentials belong in
 `secrets.yml`. Every file uses the same dotted YAML paths as the merged
@@ -699,8 +694,8 @@ details. Up to ten `custom_sections` may be appended; each section has a title
 of 1–80 characters and Markdown content of at most 4096 characters. HTML is
 escaped, and links may use HTTPS or relative paths.
 
-Branding and SEO settings belong in `server.d/branding.yml`, not `server.yml`.
-The file is a normal config drop-in:
+Branding and SEO settings may be placed in `server.yml` or any drop-in. For
+example, an operator may use `server.d/branding.yml`:
 
 ```yaml
 server:
@@ -759,7 +754,7 @@ variables, including the project name and version. An empty or absent fragment
 uses the built-in page chrome without additional branding.
 
 `server.branding.content.about`, `privacy`, and `terms` customize the public
-information pages in `server.d/branding.yml`. About and Privacy content extends
+information pages. About and Privacy content extends
 the built-in page; Privacy content appears after the rights and consent
 controls and before Contact. Terms content replaces the built-in terms. Each
 entry accepts `md` (the default), `html`, or `txt`; header and footer remain
