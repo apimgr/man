@@ -185,7 +185,7 @@ Docker, Python 3, and Git, and pulls the configured Go and browser images
 before each run. This check is on demand and is not part of `make test`.
 `tests/run_tests.sh` runs the basic Docker binary-validation tier.
 `tests/incus.sh` requires both Docker and Incus. Its default `all` mode runs
-the full service lifecycle in Debian Trixie with systemd and Alpine 3.24 with
+the full service lifecycle in Debian Trixie with systemd and Alpine 3.25 with
 OpenRC, sequentially; pass `systemd` or `openrc` to run one mode. Each mode
 checks service installation and enablement, start, restart, stop/start,
 container restart persistence, disable, re-install, and uninstall. Overlay
@@ -196,7 +196,7 @@ make unsuccessful bootstrap fail the test.
 `tests/virt.sh` is the standalone clean-OS VM tier. It supports Incus with
 QEMU/KVM, libvirt, and VirtualBox; auto-detects the first usable backend or
 accepts `VIRT_BACKEND=incus|libvirt|virtualbox`. Incus downloads Debian Trixie
-and Alpine 3.24 images. libvirt and VirtualBox require readable cloud-init
+and Alpine 3.25 images. libvirt and VirtualBox require readable cloud-init
 images in `VIRT_IMAGE_SYSTEMD` and `VIRT_IMAGE_OPENRC`; VirtualBox also requires
 `cloud-localds` to create SSH seed media. A VM run shares the full Incus guest
 service and overlay suite, checks the guest kernel and I2P default, then runs a

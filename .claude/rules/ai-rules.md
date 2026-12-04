@@ -9,6 +9,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Read the exact relevant AI.md sections before each implementation area and follow their cross-references.
+- Recheck current spec fingerprints at every required checkpoint; after compaction, re-read only changed sections.
 - Keep IDEA.md, code, tests, docs, and generated references aligned; update IDEA.md when product behavior changes.
 - Finish each resolved unit of work, verify it, and record project work using TODO.AI.md rules.
 
@@ -27,9 +28,9 @@
 
 ## QUICK REFERENCE
 
-- Read the cited AI.md PARTs before editing this area.
+- User-facing dates use locale layouts; server requests resolve Tor UTC, user timezone, then server timezone, while CLI/TUI use local time.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 0, 1.
+For complete details, see AI.md PART 0, 1.

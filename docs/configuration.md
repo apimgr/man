@@ -142,10 +142,11 @@ selected separately with `--lang`, then `defaults.lang` in `cli.yml`; when that
 setting is `auto` or unset, the CLI checks `LC_ALL` before `LANG`. Unsupported
 language values silently fall back to English.
 
-Server-rendered timestamps use the process `TZ` environment variable as an
-IANA timezone, defaulting to `America/New_York` when unset or invalid. Requests
-served through the trusted Tor listener always receive UTC timestamps. Locale
-date, time, number, percentage, and currency formatting comes from the
+Server-rendered pages and email notifications use the process `TZ` environment
+variable as an IANA timezone, defaulting to `America/New_York` when unset or
+invalid. Requests served through the trusted Tor listener always receive UTC
+timestamps. CLI and TUI timestamps use the client machine's local timezone.
+Locale date, time, number, percentage, and currency formatting comes from the
 embedded language catalogue and CLDR formatting data.
 
 On first startup, project-specific MCP guidance is written to
@@ -793,6 +794,34 @@ the first download of a missing source. `action: drop` closes matching
 connections; `reject` returns 403. See [Security](security.md) for filtering
 and domain-matching behavior.
 
+## Trusted proxies
+
+`server.trusted_proxies` is a node setting in `server.yml`:
+
+```yaml
+server:
+  trusted_proxies:
+    additional:
+      - 198.51.100.0/24
+      - edge.internal.example
+    client_ip_header: auto
+```
+
+Loopback, private, unique-local, and link-local proxy networks are trusted by
+default, along with the `/24` or `/64` containing a specific configured listen
+address. `additional` accepts individual IPs, CIDRs, and DNS names; DNS results
+are loaded at startup and refreshed every five minutes. `client_ip_header`
+is `auto` (the first present header in the documented order) or a pinned
+`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `True-Client-IP`,
+`X-Real-IP`, or `X-Client-IP` header. Forwarded chains are walked from the
+nearest proxy toward the client, skipping only trusted hops, with at most the
+rightmost 32 hops examined. Invalid hops stop the walk at the nearest valid
+address. Proxy headers from other peers are ignored. DNS refresh failures
+preserve the last successful addresses. If the default `[::]` listener cannot
+be created because IPv6 is unavailable, the server logs one warning and falls
+back to `0.0.0.0`; an explicit IPv4 address remains IPv4-only. See
+[Security](security.md) for the trust boundary.
+
 ## Secrets
 
 On first startup, the server creates `{config_dir}/secrets.yml` with an
@@ -874,13 +903,19 @@ take precedence over saved port and address values unless their CLI flags are
 set.
 
 SQLite is the default database. For a remote libSQL/Turso database, set
-`server.database.driver: libsql` and provide a `libsql://` URL with its
-`authToken` query parameter, or an `https://` URL with
-`server.database.token` in `secrets.yml`. The `turso` driver name is an alias.
-Connection-pool settings apply to both drivers; invalid values use the defaults
-shown above. Remote libSQL connections are recycled after at most ten seconds
-to avoid reusing expired Hrana streams. Local database files are created under
-`{data_dir}/db/` with owner-only permissions.
+`server.database.driver: libsql`, provide a `libsql://` or `https://` URL, and
+store its token as `server.database.token` in `secrets.yml`. A self-hosted
+`http://` URL is accepted only for loopback or private-network addresses.
+Legacy URL tokens (`authToken`, `auth_token`, or `jwt`) are moved to the
+separate token field during configuration loading; the saved URL no longer
+contains them. The driver rejects those token parameters and `tls` in its URL.
+Private CA certificates for HTTPS libSQL endpoints must be in the host system
+trust store; `tls_ca` does not configure the pure-Go libSQL driver. The
+`turso` driver name is an alias. Connection-pool settings apply to both drivers;
+invalid values use the defaults shown above. Remote libSQL connections are
+recycled after at most five seconds to avoid reusing expired Hrana streams.
+Local database files are created under `{data_dir}/db/` with owner-only
+permissions.
 
 The remote database can use a separate local SQLite read cache. It is disabled
 by default; when enabled, it keeps synchronized application data for fresh

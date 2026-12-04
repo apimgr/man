@@ -10,6 +10,7 @@
 ## CRITICAL - ALWAYS DO
 - Build stripped, reproducible binaries with the required names and build metadata.
 - Handle immediate-exit and service/maintenance commands before server startup.
+- Do not describe the full-screen TUI as an accessible path; provide accessible CLI commands and document GUI accessibility gaps.
 - Keep daemon re-exec arguments free of the daemon flag and preserve the child marker.
 
 ## KEY DECISIONS (pre-answered)
@@ -32,4 +33,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 7, 8, 32.
+For complete details, see AI.md PART 7, 8, 32.

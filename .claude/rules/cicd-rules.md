@@ -11,6 +11,7 @@
 - Run the required workflow jobs in the specified Go container and dependency order.
 - Keep lint, tests, security scans, build dependencies, image scanning, and coverage enforcement aligned across providers.
 - Validate workflow YAML and required permissions before completion.
+- On Windows, updater attempt state is handed to the restarted service through the protected pending record; validate this recovery path with the release workflow.
 
 ## KEY DECISIONS (pre-answered)
 
@@ -32,4 +33,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 27.
+For complete details, see AI.md PART 27.

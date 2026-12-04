@@ -27,9 +27,10 @@
 
 ## QUICK REFERENCE
 
+- This file is a summary only; read the current AI.md PART before making a change and apply any newer requirement.
 - Read the cited AI.md PARTs before editing this area.
 - Follow all referenced sections and return to the point where the reference was encountered.
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 2, 3, 4.
+For complete details, see AI.md PART 2, 3, 4.

@@ -11,6 +11,8 @@
 - Keep operator settings file-backed in server.yml, ordered yaml.d drop-ins, and secrets.yml.
 - Apply defaults, merge maps recursively, replace lists/scalars as whole values, and validate invalid values back to defaults with one warning.
 - Keep restart-only settings and runtime reload behavior aligned with PART 12.
+- Keep libSQL credentials in the separate secret token field; normalize legacy URL tokens without exposing them, and use the system trust store for private CAs.
+- A rejected database URL never falls back to SQLite or blocks startup: maintenance mode serves health and retries the saved URL.
 
 ## KEY DECISIONS (pre-answered)
 
@@ -32,4 +34,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 5, 6, 12.
+For complete details, see AI.md PART 5, 6, 12.

@@ -6,7 +6,7 @@ The versioned API examples below use the default `/api/v1` prefix. Set
 `server.api_version` in `server.yml` to use another version.
 
 - REST API: `/api/v1/`; see [API Reference](api.md).
-- OpenAPI JSON: `/api/v1/openapi`.
+- OpenAPI JSON: `/api/v1/server/swagger`.
 - Server-rendered API documentation: `/server/docs/swagger`.
 - GraphQL query form: `/server/docs/graphql`; queries use `/api/v1/server/graphql`.
 - Atom updates: `/feed.xml`, with platform and section filters.

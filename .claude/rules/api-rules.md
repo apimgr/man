@@ -11,6 +11,7 @@
 - Keep health/version behavior and API versioning consistent with the spec.
 - Validate request input, use documented status codes, and keep OpenAPI/GraphQL references synchronized.
 - Use the specified TLS profile, listener modes, and in-process ACME challenge handling.
+- Treat only explicit method/path inventory rows as routes; page routes stay out of OpenAPI, and INTERNAL routes stay out of public discovery surfaces.
 
 ## KEY DECISIONS (pre-answered)
 
@@ -32,4 +33,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 13, 14, 15.
+For complete details, see AI.md PART 13, 14, 15.

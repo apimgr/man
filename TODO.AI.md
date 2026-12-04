@@ -6,6 +6,13 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## High (P1)
 
+- [ ] Run and resolve the PART 14 route drift test added in
+  `src/server/route_drift_test.go`. It parses the current AI.md/IDEA.md
+  inventories and compares explicit methods and paths against the router and
+  OpenAPI document, including prefixes, optional segments, aliases, internal
+  route visibility, and the required IDEA.md inventory sections. Correct any
+  mismatches exposed by the primary session's prescribed Docker test gate.
+
 - [ ] Finish PART 8 startup sequencing across every entry path. The CLI now
   freezes paths, prepares root-owned directories and private modes before the
   early config peek, daemonizes before binding, binds privileged HTTP sockets,
@@ -208,9 +215,12 @@ coverage before synchronizing the sitemap and user documentation.
   TUI operation errors render on the bottom status line without replacing the
   active view. The translation scanner checks literal GUI/TUI wrapper calls,
   and missing runtime translations use a localized fallback rather than
-  exposing catalog keys. GUI/TUI/i18n package tests pass in Docker; full GUI
-  feature parity, keyboard navigation, native accessibility, and desktop
-  acceptance remain incomplete. CLI output/display/limit/API-version/server-URL/token-file
+  exposing catalog keys. GUI/TUI/i18n package tests pass in Docker. The GUI's
+  eight-command inventory and Tab/Shift+Tab navigation are implemented; README
+  and CLI docs identify the toolkit's lack of a native screen-reader bridge
+  and point screen-reader users to direct CLI commands; the full-screen TUI
+  redraws the screen and is not the screen-reader path. Native desktop runtime
+  acceptance remains unverified. CLI output/display/limit/API-version/server-URL/token-file
   validation now uses the selected locale, with configuration language
   precedence and Spanish validation regressions. Focused client and locale
   tests pass in Docker. The CLI guide now documents localized GUI result text.
@@ -251,19 +261,17 @@ coverage before synchronizing the sitemap and user documentation.
   The full `go test ./src/client/... -count=1` suite and
   `golangci-lint run ./src/client/...` pass in Docker after the current
   configuration, setup, and accessibility changes.
-  A line-oriented accessible TUI is now available with `tui.accessible` or
-  `CASMAN_TUI_ACCESSIBLE`; it exposes the same command handlers without
-  terminal redraws or ANSI color, and first-run setup uses line prompts. The
-  README documents that native screen-reader integration for the optional GUI
-  is not verified. Remaining: complete CLI/TUI/GUI acceptance, test the
-  accessible TUI with screen readers across supported terminals, implement or
-  verify GUI accessibility adapters, and audit the install path across
-  supported OSes. The GUI now builds one command-specific view for each of the
+  The README and CLI documentation state that the optional GUI toolkit does
+  not yet provide a native screen-reader bridge, that the full-screen TUI is
+  not the screen-reader path, and that direct CLI commands are supported.
+  Remaining: complete CLI/TUI/GUI acceptance and audit the install path across
+  supported OSes. The GUI now builds one
+  command-specific view for each of the
   eight help-listed server commands; its setup screen exposes configurable
   save/default choices and per-user login autostart on supported desktop OSes.
   Command inventory/input requirements and platform autostart file behavior
-  have regression tests. Native desktop interaction and accessibility
-  acceptance remain outstanding.
+  have regression tests. Native desktop interaction acceptance remains
+  outstanding.
   The server-side PART 22 updater now has
   release-channel selection, persisted scheduled/manual check results,
   privileged Unix startup verification and replacement, protected rollback
@@ -281,10 +289,18 @@ coverage before synchronizing the sitemap and user documentation.
   for interrupted activation, partially completed cleanup, and preservation of
   recovery evidence on restore failure; recovery removes its journal before a
   system backup so a second recovery remains possible. The updater test binary
-  cross-compiles for amd64 and arm64. Still
-  required: verify Windows rollback-slot ACL behavior and lifecycle on a
-  Windows runtime, and run the complete prescribed test, lint, build and
-  documentation gates.
+  cross-compiles for amd64 and arm64. The Windows VSA handoff now grants access
+  only on the pending-record files, pre-creates the consumed form, and atomically
+  renames it over the record so the service does not need Program Files directory
+  write access. The elevated manual updater now waits up to 60 seconds for the
+  VSA candidate's readiness marker, finalizes on success, and restores/restarts
+  the prior service on timeout; the CLI records `update.installed` and
+  `update.failed` audit events. Windows runtime acceptance of the VSA ACL and
+  recovery lifecycle, the required operator notification for this standalone
+  manual-update path, and the complete prescribed test, lint, build and
+  documentation gates remain required. The SCM dispatcher
+  reports pending/running/stopping states, uses a cancellable server context,
+  and signals Running after listener readiness; runtime acceptance is pending.
 - [ ] Complete validation and parity review of the required five-provider CI/CD
   set. GitHub, GitLab, Gitea, Forgejo, and Jenkins configurations now exist;
   a local parity review found and fixed two gaps: GitLab coverage tests now run
@@ -721,13 +737,16 @@ coverage before synchronizing the sitemap and user documentation.
     family-wide SPDX license; per-file terms and notices are unresolved, and
     package commits do not identify one macOS point release. `developer_cmds` now has its latest upstream tag pinned, but per-file
     license and notice review remains unresolved, so it stays excluded.
-  * Ubuntu 26.10, Debian 13.8, and Alpine 3.24.4 are the latest stable
+  * Ubuntu 26.10, Debian 13.8, and Alpine 3.25.0 are the latest stable
     release inputs confirmed by their upstream release pages. Their package
     sets still require immutable snapshots, exact package versions,
     source-package copyright metadata, and per-file license evaluation. The
-    Alpine 3.24-stable aports tree is now pinned to commit
-    `e45fa001e34b089f289562905536e6a371323c10`, with its archive digest in the
-    source manifest. Void remains rolling; its current package-template tree
+    Alpine 3.25-stable aports tree is pinned to commit
+    `e15def72c31f60e6e3c9baa649c3ecb41b20e182`, with verified archive digest
+    `8e6dd990219955607cb278f9c7f1df83bc386b804d0c7a754e539081da772540` in the
+    source manifest. The Incus and VM OpenRC defaults plus README and
+    development instructions now use Alpine 3.25. Void remains rolling; its
+    current package-template tree
     is pinned to commit `8f4fa614461590f066db7482a5e3fc2bc111e449`, with the
     archive digest recorded, but package revisions and license evaluation are
     still unresolved. These snapshots do not yet have source-package importers.
@@ -743,7 +762,7 @@ coverage before synchronizing the sitemap and user documentation.
     [FreeBSD releases](https://www.freebsd.org/releases/),
     [OpenBSD 8.0](https://www.openbsd.org/80.html),
     [NetBSD formal releases](https://www.netbsd.org/releases/formal.html),
-    [pinned Alpine package sources](https://gitlab.alpinelinux.org/alpine/aports/-/commit/e45fa001e34b089f289562905536e6a371323c10),
+    [pinned Alpine package sources](https://gitlab.alpinelinux.org/alpine/aports/-/commit/e15def72c31f60e6e3c9baa649c3ecb41b20e182),
     [pinned Void package sources](https://github.com/void-linux/void-packages/commit/8f4fa614461590f066db7482a5e3fc2bc111e449).
   * Die.net and Mankier are aggregating mirrors with mixed origins and no
     standalone redistribution grant; do not scrape them. POSIX/IEEE material
@@ -855,6 +874,16 @@ coverage before synchronizing the sitemap and user documentation.
   extraction; mismatches are logged as `restore.key_material_kept` and archived
   `pgp.*` files are skipped. The real sqld integration test now also verifies
   cache sync and database recovery.
+  Latest AI.md alignment moves libSQL auth tokens out of legacy URL queries,
+  supplies them through connector options, rejects URL token/TLS parameters,
+  limits plain HTTP to private addresses, and prevents invalid database URLs
+  from silently falling back to SQLite. Failed remote initialization now marks
+  server health as `database_connection` maintenance and yields HTTP 503 on the
+  health endpoint. The updated configuration, store, handler, and static CSS
+  focused Docker tests pass. Still required: resolve the AI.md database URL
+  restart-versus-hot-reload contradiction recorded in `TODO.API.md`, implement
+  retries and corrected-URL recovery, and verify connector behavior with the
+  full remote libSQL integration matrix.
   Relevant files: `src/server/store/`, `src/server/server.go`,
   `src/server/handler/`, `src/server/securityreport/`, `src/ssl/`, and
   `src/backup/`.
@@ -914,15 +943,6 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## Medium (P2)
 
-- [ ] Implement AI.md PART 17 IP/domain blocklist sources. The scheduled
-  `blocklist_update` task is currently a placeholder and no configured source
-  manager, cache, freshness checks, atomic updates, request-domain matching, or
-  `blocklist_{id}` health checks exist. Implement the built-in FireHOL source
-  and configured sources, plus the documented refresh and fail-open behavior.
-  The AI.md master-disable switch conflicts with its “built-in source always
-  active” language; that policy contradiction is recorded in
-  `~/Projects/github/apimgr/TODO.API.md`.
-
 - [ ] Finish overlay-network compliance. Tor now uses the PART 32 torrc and
   control-port process with a dedicated PROXY-protocol backend listener, and
   Docker runtime health checks cover its hidden service. I2P now has a SAM
@@ -937,7 +957,10 @@ coverage before synchronizing the sitemap and user documentation.
   reports exit `69` when Incus cannot find `qemu-system-x86_64`; libvirt and
   VirtualBox are unavailable locally. Successful cold-boot VM acceptance on
   any supported backend remains unverified and requires a host with that
-  backend and its required image inputs.
+  backend and its required image inputs. Alpine 3.25.0 was released on
+  2026-12-03 and the project test defaults were updated, but the configured
+  Incus `images:` remote does not yet publish the `alpine/3.25` alias, so the
+  updated OpenRC guest test cannot run until that image becomes available.
   Docker and Incus now test every operator route with missing, wrong, owner,
   linked, operator, and query-string credentials; both also run health, two
   read commands, and the expected unknown-page failure with a linked CLI token.
@@ -963,8 +986,20 @@ coverage before synchronizing the sitemap and user documentation.
   translations. README, configuration, CLI, and translator documentation now
   list the same six supported interface languages.
   The translator guide now states AI.md's full-coverage and locale-key parity
-  requirements instead of suggesting that a locale may be partially supported;
-  runtime description and response-string audits remain open.
+  requirements instead of suggesting that a locale may be partially supported.
+  Metrics authentication failures now use the request-language
+  `errors.unauthorized` message in both handlers; Spanish response regressions
+  pass in Docker. Plain-text homepage output now translates the description and
+  labels and formats counts for the resolved locale; the Spanish response
+  regression passes in Docker. The saved-bookmarks HTML export now uses the
+  page language and translated title, heading, and contents label; its static
+  asset regression passes in Docker. Atom, RSS, JSON Feed, and static `llms.txt`
+  discovery strings now use locale keys, and feed caches vary by language
+  inputs. The health response sources project branding from `server.branding.*`,
+  and its HTML title uses the request language. Runtime description and
+  response-string audits remain open, including route summaries in `llms.txt`;
+  the AI.md registry contract does not define summary translation keys and
+  that omission is recorded in `/root/Projects/github/apimgr/TODO.API.md`.
   A build-time regression scans literal Go translation calls and embedded HTML
   template keys for references missing from `en.json`.
   Default enabled-language settings and server bash/zsh/fish/PowerShell
@@ -1029,6 +1064,19 @@ coverage before synchronizing the sitemap and user documentation.
   researcher status webhook subject/body now use all six locales; a Spanish
   webhook regression and the CLI/i18n package tests pass in Docker. Other server
   startup/maintenance output and the full CLI surface remain to be localized.
+  Zsh completion option descriptions now derive from the selected locale's
+  server CLI help; the six-locale regression and focused Docker CLI/i18n suites
+  pass.
+  Security-report maintenance list/show output now formats stored timestamps
+  using the selected locale's datetime layout and configured CLI timezone;
+  six-locale format regressions and the focused Docker CLI/i18n suites pass.
+  Token inventory output now localizes token kinds, states, and never-used
+  values, and formats created/last-used timestamps with the same locale layout;
+  all six locales pass the inventory regression in the focused Docker suites.
+  CLI status/compliance timestamps and security-report email dates now use the
+  selected locale's datetime layout. Email previews use the CLI language, and
+  notifier, report-acknowledgment, and maintenance email regressions pass in
+  Docker across the focused CLI, notify, handler, and i18n packages.
   Service start/stop/restart/reload/status/install/disable/uninstall output,
   prompts, and invalid-command guidance now use the resolved CLI language; six-
   locale message tests and CLI/i18n package tests pass in Docker. Uninstall
@@ -1052,7 +1100,16 @@ coverage before synchronizing the sitemap and user documentation.
   shutdown now use the selected locale; a six-locale placeholder regression
   and focused CLI/i18n Docker suites pass. Pre-config startup errors use the
   explicit language or process locale; errors after configuration load use
-  the resolved server language.
+  the resolved server language. Startup-log text and invalid PORT/MODE
+  environment warnings now use those localized messages; the Linux/BSD
+  privilege-drop notice uses the resolved startup language. Maintenance config
+  errors/unknown commands, update usage, PGP keyserver deferral, and backup
+  audit warnings also use localized messages. Atom, RSS, and
+  JSON Feed metadata now use request-language keys and vary caches by Cookie
+  and Accept-Language, with Spanish output coverage. The health response now
+  sources project name, tagline, and description from branding config as PART
+  13 requires, and the health page title is localized. Focused CLI, server,
+  handler, template, and locale Docker tests pass for these changes.
   Registered server-page templates resolve their visible text through the
   locale catalogue. CCPA/consent, bookmark, static, feed, manifest, branding,
   template-render, and locale-route HTTP errors now use request-language keys.
@@ -1070,9 +1127,9 @@ coverage before synchronizing the sitemap and user documentation.
   repository-wide golangci-lint reports zero issues, and strict MkDocs
   validation passes after the
   API error example update. CLI help now names the translated screen-reader
-  path (`display.mode: tui` and `tui.accessible: true` in `cli.yml`, or direct
-  CLI commands) in all six catalogues; README and CLI documentation explain
-  that the GUI is optional and has no verified native screen-reader adapter.
+  path (direct CLI commands; the full-screen TUI redraws the screen) in all six
+  catalogues; README and CLI documentation explain that the GUI is optional
+  and has no verified native screen-reader adapter.
   The help-path regression verifies all six locale strings.
   The server now maps common middleware
   and handler API failures to canonical, localized error responses, including
@@ -1126,10 +1183,8 @@ coverage before synchronizing the sitemap and user documentation.
   Server Fish and PowerShell completion descriptions now reuse their
   selected-language help text instead of hard-coded English; six-locale Fish
   and Spanish PowerShell output regressions pass in Docker.
-  The full
-  accessible line-oriented TUI now uses shared translations for its menu,
-  command descriptions, and prompts in all six locales; its Spanish interaction
-  regression passes. The TUI setup wizard and inline setup prompts now use
+  The full-screen TUI uses shared translations for its menu and command
+  descriptions in all six locales. The TUI setup wizard and inline setup prompts now use
   shared translations, preserve both setup flows, and send the chosen language
   on setup health/auth requests; Spanish prompt and request-header regressions
   pass. GUI setup now supports per-user login autostart on Linux, macOS, and
@@ -1156,8 +1211,8 @@ coverage before synchronizing the sitemap and user documentation.
   update. One earlier 4 GiB invocation was killed during coverage (`Error
   137`) without a test failure report; the 8 GiB run passed.
   Remaining: the `gogpu/ui` toolkit does not provide native OS accessibility
-  adapters; apply the current AI.md interim rule and complete screenreader
-  behavior through accessible TUI/CLI coverage without forcing the GUI. Also localize
+  adapters; follow AI.md's interim rule and complete screen-reader behavior
+  through direct CLI commands without forcing the GUI. Also localize
   all other human-facing CLI output; translate and audit every human-facing
   server, client, API, GraphQL, and email string; wire language selection
   through all binary and API response paths; integrate the
@@ -1165,7 +1220,10 @@ coverage before synchronizing the sitemap and user documentation.
   full E2E suite passes its PART 16 responsive and RTL checks across 28 routes,
   14 viewport sizes, both
   themes, and English/Arabic; axe-core reports no WCAG 2.1 A/AA violations on
-  the mobile viewport matrix. Manual screen-reader acceptance and full WCAG
-  conformance are not claimed complete.
+  the mobile viewport matrix. Contact-form validation now marks only affected
+  fields with `aria-invalid`, links them to the localized error text with
+  `aria-describedby`, and has field-identification and template regressions.
+  Manual screen-reader acceptance and full WCAG conformance are not claimed
+  complete.
   Relevant files: `src/common/i18n/`, `src/server/`, `src/client/`,
   `src/graphql/`, `src/config/`, `docs/`, `README.md`.

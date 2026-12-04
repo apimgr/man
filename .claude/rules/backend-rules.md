@@ -10,6 +10,7 @@
 ## CRITICAL - ALWAYS DO
 - Return actionable errors and degrade optional dependencies while keeping available routes online.
 - Use the specified database schema, migrations, encryption, audit, and logging behavior.
+- Pass libSQL auth through its connector option; never append credentials or TLS settings to its URL.
 - Run Tor/I2P as optional managed features according to their distinct enablement rules.
 
 ## KEY DECISIONS (pre-answered)
@@ -32,4 +33,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 9, 10, 11, 31.
+For complete details, see AI.md PART 9, 10, 11, 31.

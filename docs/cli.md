@@ -92,7 +92,6 @@ casman-cli stats
 | `CASMAN_TUI_THEME` | TUI theme (`dark`, `light`, `system`) |
 | `CASMAN_TUI_MOUSE` | Enable or disable mouse input |
 | `CASMAN_TUI_UNICODE` | Enable or disable Unicode UI characters |
-| `CASMAN_TUI_ACCESSIBLE` | Use the line-oriented screen-reader-friendly TUI |
 
 ## Exit Codes
 
@@ -135,6 +134,10 @@ prefix; revoking a primary token deletes its owner and all of that owner's
 tokens. Primary-token revocation asks for the owner ID. `--yes` skips the
 confirmation prompt for scripts.
 
+Server maintenance timestamps use the command's selected language and the
+client machine's local timezone.
+Inventory labels, token kinds, and token states follow that same language.
+
 The owner prefix is printed by `casman --maintenance token list`. Export writes
 one JSON file with mode `0600`; the default name is
 `casman-export-OWNER_ID-YYYYMMDD.json` in the current directory. Use
@@ -175,11 +178,11 @@ unavailable. Setting it to `false` forces command mode even when
 `display.mode` is `gui` or `tui`. Build the optional
 desktop client separately with `-tags gui`; its runtime graphics loader makes
 it platform specific and it is not the static CLI artifact.
-For screen-reader use, set `display.mode: tui` and `tui.accessible: true` in
-`cli.yml`, or run CLI commands directly. There is no UI-mode command-line flag,
-and the GUI is never required; every GUI command is also available through the
-TUI and CLI. `CASMAN_TUI_ACCESSIBLE=true` selects the line-oriented TUI with
-sequential prompts and plain output.
+For screen-reader use, run the direct CLI commands, whose output is plain and
+line-oriented. The full-screen TUI redraws the screen and is not the
+screen-reader path. There is no UI-mode command-line flag, and the GUI is never
+required; every GUI command is also available through the TUI and CLI. The
+native GUI toolkit does not yet provide a platform screen-reader bridge.
 The standard Makefile targets build the server and static client; optional GUI
 artifacts use the `gui` build tag in a platform-appropriate Docker build.
 Custom config files are secured as files, while their parent directories are
@@ -258,14 +261,10 @@ it for the command, and `CASMAN_LIMIT` overrides the config value. The CLI
 passes the selected limit to the server search API.
 
 The `tui` section supports `enabled` (default `true`), `theme` (`dark`,
-`light`, or `system`), `mouse` (default `true`), `unicode` (default
-`true`), and `accessible` (default `false`). Set `tui.accessible: true` or
-`CASMAN_TUI_ACCESSIBLE=true` for a line-oriented menu that prints each option
-and result in document order without cursor redraws or ANSI color. It exposes
-the same eight commands in the same order as the standard TUI and uses the
-regular CLI command handlers. The accessible setting selects this terminal UI
-instead of the optional GUI when both would otherwise be available. First-run
-setup also uses line-oriented prompts.
+`light`, or `system`), `mouse` (default `true`), and `unicode` (default
+`true`). First-run setup uses line-oriented prompts. For screen-reader access,
+use direct CLI commands; the full-screen TUI redraws the screen and is not the
+screen-reader path.
 The matching environment variables are `CASMAN_TUI_ENABLED`,
 `CASMAN_TUI_THEME`, `CASMAN_TUI_MOUSE`, and `CASMAN_TUI_UNICODE`. Setting
 `tui.enabled: false` disables both GUI and TUI modes and keeps the client in

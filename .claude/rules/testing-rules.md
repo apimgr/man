@@ -11,6 +11,8 @@
 - Use the prescribed Docker/Incus test hierarchy and keep test artifacts in project-scoped temporary storage.
 - Maintain the required coverage floor and test supported OS, API routes, templates, security, and failure behavior.
 - Build MkDocs documentation and preserve I18N, RTL, keyboard, and accessibility requirements.
+- GUI accessibility gaps use CLI commands as the accessible path; the full-screen TUI is not the accessible fallback.
+- Keep route-drift parsing aligned with the exact AI.md inventory grammar and CSS lint constraints.
 
 ## KEY DECISIONS (pre-answered)
 
@@ -32,4 +34,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 28, 29, 30.
+For complete details, see AI.md PART 28, 29, 30.

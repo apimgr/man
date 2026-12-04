@@ -84,6 +84,11 @@ See [API Reference](api.md) for token routes and the MCP transport.
   query strings, and bodies, and redacts credential-like path values.
 - CORS uses one policy across routes. Wildcard origins never allow credentials;
   configure exact origins when browser credentials are required.
+- Forwarded host, scheme, port, path, and client-IP headers are honored only
+  from the original TCP peer when it belongs to `server.trusted_proxies`.
+  Client-IP chains are normalized and walked from right to left; untrusted
+  peers fall back to their socket address. See [Configuration](configuration.md)
+  for the default trusted ranges and the `additional` IP, CIDR, and DNS list.
 
 ### IP and domain blocklists
 

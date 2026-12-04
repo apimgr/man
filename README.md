@@ -130,11 +130,10 @@ casman-cli --server https://your-server.example.com
 casman-cli
 ```
 
-For screen-reader use, set `display.mode: tui` and `tui.accessible: true` in
-`cli.yml`, or use the CLI commands directly; there is no UI-mode flag, and the
-optional GUI is never required. `CASMAN_TUI_ACCESSIBLE=true` selects the same
-line-oriented terminal menu with numbered prompts and plain output. The GUI
-has not verified native screen-reader integration. See the
+For screen-reader use, run the direct CLI commands. The full-screen TUI redraws
+the screen and is not the screen-reader path. The optional GUI is never
+required, and its toolkit does not yet provide a native screen-reader bridge.
+See the
 [CLI guide](docs/cli.md#interactive-ui-mode).
 
 ## Configuration
@@ -255,7 +254,7 @@ Tor status prints a skip; set `REQUIRE_OVERLAY=1` to require healthy Tor.
 
 `tests/run_tests.sh` runs the basic Docker tier. `tests/incus.sh` requires
 Docker and Incus. Its default `all` mode runs the full service lifecycle in a
-Debian Trixie systemd container and an Alpine 3.24 OpenRC container, one after
+Debian Trixie systemd container and an Alpine 3.25 OpenRC container, one after
 the other. Pass `systemd` or `openrc` to run only one. The service checks cover
 installation, enable/start, restart, stop/start, container restart persistence,
 disable, re-install, and uninstall. The containers also check the Tor and
@@ -264,7 +263,7 @@ bootstrap; without it, the test reports a skip while still checking the
 contract. Set `REQUIRE_OVERLAY=1` to make unsuccessful Tor or I2P bootstrap a
 test failure.
 `tests/virt.sh` runs the full service lifecycle and overlay checks in a clean
-Debian Trixie systemd VM and Alpine 3.24 OpenRC VM, including a cold power
+Debian Trixie systemd VM and Alpine 3.25 OpenRC VM, including a cold power
 cycle. It auto-detects Incus with QEMU/KVM, libvirt, or VirtualBox, or accepts
 `VIRT_BACKEND=incus|libvirt|virtualbox`. Libvirt requires readable qcow2
 images in `VIRT_IMAGE_SYSTEMD` and `VIRT_IMAGE_OPENRC`; VirtualBox requires

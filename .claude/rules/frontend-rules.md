@@ -11,6 +11,8 @@
 - Render pages with server-side Go templates and progressive enhancement.
 - Use mobile-first responsive CSS, WCAG 2.1 AA accessibility, and 44px minimum touch targets.
 - Source about/help content from IDEA.md and keep every server page fully functional.
+- Use `.site-main` for the single page-shell `<main>` flex item; do not style the bare `main` selector or use CSS ID selectors.
+- Successful POST actions use 303 except previews, one-time-secret flows, and browser-owned working-copy actions, which return 200 with `no-store` and no server-side persistence.
 
 ## KEY DECISIONS (pre-answered)
 
@@ -32,4 +34,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 16.
+For complete details, see AI.md PART 16.

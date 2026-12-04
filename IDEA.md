@@ -56,8 +56,6 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|-------------------------------------|
-| GET | `/api/v1` | Public | Service name, version, and API endpoint links. |
-| GET | `/api/v1/server/healthz` | Public | Health status in JSON. |
 | GET | `/api/v1/stats` | Public | Catalog and usage statistics. |
 | GET | `/api/v1/sections` | Public | Section list and counts. |
 | GET | `/api/v1/platforms` | Public | Platform list and counts. |
@@ -79,26 +77,31 @@ All catalog reads are public and return JSON on `/api/` routes. The browser pref
 | GET | `/api/v1/apropos?q={term}` | Public | Search page descriptions. |
 | GET | `/api/v1/tldr/{name}` | Public | Short page summary and examples. |
 | GET | `/api/v1/export/formats` | Public | Supported page export formats. |
-| GET | `/api/v1/openapi` | Public | Machine-readable OpenAPI specification. |
-| GET | `/api/v1/server/swagger` | Public | OpenAPI compatibility route. |
-| GET, POST | `/api/v1/server/graphql` | Public | Read-only GraphQL query endpoint; POST accepts JSON or form data, GET accepts query parameters. |
-| GET | `/api/v1/server/security/policy` | Public | Public security disclosure policy. |
-| GET, POST | `/api/v1/server/preferences` | Public | Read or update browser preference values. |
 | GET | `/api/v1/server/preferences/bookmarks` | Public | Describe browser-local bookmark storage and its native import/export controls; normal-use saved records remain in the browser. |
-| GET | `/api/v1/server/preferences/sync` | Public | Export browser preferences as a URL and short code. |
-| GET | `/api/v1/server/preferences/sync/import` | Public | Import preferences from query values or a short code. |
-| GET | `/api/v1/server/preferences/tokens` | Primary bearer | List masked owner and linked token metadata. |
-| POST | `/api/v1/server/preferences/tokens/primary` | Public | Issue a new anonymous owner token; valid existing credentials receive conflict. |
-| POST | `/api/v1/server/preferences/tokens/primary/reveal` | Primary bearer | Reveal the primary owner token. |
-| POST | `/api/v1/server/preferences/tokens/primary/rotate` | Primary bearer | Rotate the primary token in place. |
-| DELETE | `/api/v1/server/preferences/tokens/primary` | Primary bearer | Revoke the owner and its linked tokens. |
-| POST | `/api/v1/server/preferences/tokens` | Primary bearer | Create one linked token. |
-| POST | `/api/v1/server/preferences/tokens/{id}/reveal` | Primary bearer | Reveal one linked token. |
-| POST | `/api/v1/server/preferences/tokens/{id}/rotate` | Primary bearer | Rotate one linked token in place. |
-| PATCH | `/api/v1/server/preferences/tokens/{id}` | Primary bearer | Rename a linked token or change its expiry. |
-| DELETE | `/api/v1/server/preferences/tokens/{id}` | Primary bearer | Revoke one linked token. |
-| GET | `/api/swagger` | Public | OpenAPI compatibility alias. |
-| GET, POST | `/api/graphql` | Public | Read-only GraphQL compatibility alias. |
+
+### Page routes
+
+The public catalog pages and browser-owned bookmark actions are the
+project-defined server-rendered routes. Template server pages and preference
+forms are inventoried in AI.md.
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/search` | GET | Search the catalog. |
+| `/browse` | GET | Browse the first page of the catalog. |
+| `/browse/{section}` | GET | Browse a manual section. |
+| `/browse/os/{os}` | GET | Browse pages for an operating system. |
+| `/man/{name}` | GET | Read the best matching manual page. |
+| `/man/{section}/{name}` | GET | Read a manual page by section and name. |
+| `/man/{os}/{section}/{name}` | GET | Read a manual page for one operating system. |
+| `/man/{lang}/{os}/{section}/{name}` | GET | Read an exact stored translation. |
+| `/compare/{name}` | GET | Compare a manual page across platforms. |
+| `/compare/{section}/{name}` | GET | Compare a manual page within one section. |
+| `/whatis/{name}` | GET | Show a one-line manual page description. |
+| `/apropos` | GET | Search manual page descriptions. |
+| `/server/preferences/bookmarks` | GET | Explain browser-local bookmarks and import/export controls. |
+| `/server/preferences/bookmarks/import` | POST | Import a browser-owned bookmark document. |
+| `/server/preferences/bookmarks/manage` | POST | Apply a browser-owned bookmark action. |
 
 ### MCP integration
 
@@ -1036,7 +1039,7 @@ Crawl-delay: 1
 # Exclude admin, API (except docs)
 Disallow: /admin/
 Disallow: /api/
-Allow: /api/v1/openapi
+Allow: /api
 ```
 
 ### SEO Meta Tags

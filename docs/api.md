@@ -114,7 +114,6 @@ MCP returns a JSON-RPC error with the same details in its `data` field.
 | `/api/v1/server/metrics/loki` | GET | Loki-compatible recent request events; requires the Loki service Bearer token |
 | `/api/metrics` | GET | Unversioned Prometheus metrics alias |
 | `/api/metrics/{prometheus,grafana,loki}` | GET | Unversioned metrics service aliases |
-| `/api/v1/openapi` | GET | OpenAPI document |
 | `/api/v1/server/swagger` | GET | OpenAPI document |
 | `/api/v1/server/graphql` | GET, POST | GraphQL query endpoint |
 | `/api/swagger` | GET | OpenAPI compatibility alias |
@@ -224,7 +223,7 @@ for the `yaml.d/pages.yml` format.
 ## OpenAPI
 
 Server-rendered Swagger UI: `/server/docs/swagger` on a running instance.
-The machine-readable OpenAPI document is available from `/api/v1/openapi` and
+The machine-readable OpenAPI document is available from
 `/api/v1/server/swagger`, with `/api/swagger` as the unversioned compatibility
 alias.
 
@@ -259,7 +258,6 @@ The schema is read-only and exposes these query fields:
 | `securityInfo` | — | Public security contact and disclosure information |
 | `securityPolicy` | — | Public vulnerability-disclosure policy |
 | `securityThanks` | — | Public researcher acknowledgments |
-| `openAPISpec` | — | Request-specific OpenAPI document |
 | `serverPage` | `path: String!` | Public server-page content and sections |
 | `manPage` | `name: String!`, optional `section`, `platform`, and `language` | Man-page formats, timestamps, references, and source URL, revision, and license metadata |
 | `search` | `query: String!`, optional `section`, `platform`, `page` (default `1`), `limit` (default `20`) | Search metadata and matching pages |

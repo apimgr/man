@@ -10,6 +10,7 @@
 ## CRITICAL - ALWAYS DO
 - Use the built-in scheduler with retries and task history.
 - Treat email, GeoIP, metrics, backup, and update providers as configured optional integrations with clear failure reporting.
+- The built-in FireHOL level 1 blocklist is active whenever blocklists are enabled; operators add extra sources separately.
 - Keep backup permissions, retention, and restore validation aligned with the spec.
 
 ## KEY DECISIONS (pre-answered)
@@ -32,4 +33,4 @@
 - Update paired docs and tests when behavior changes.
 
 ---
-For complete details, see AI.md AI.md PART 17-22.
+For complete details, see AI.md PART 17-22.
