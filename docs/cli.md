@@ -68,30 +68,15 @@ casman-cli stats
 | Variable | Description |
 |----------|-------------|
 | `CASMAN_SERVER_PRIMARY` | Default server URL |
-| `CASMAN_SERVER_API_VERSION` | API version prefix, such as `v1` |
 | `CASMAN_SERVER_TIMEOUT` | Per-request timeout; accepts Go durations or integer seconds |
-| `CASMAN_SERVER_RETRY` | Number of retries after a failed request |
-| `CASMAN_SERVER_RETRY_DELAY` | Delay between retries |
-| `CASMAN_DEBUG` | Enable debug logging |
 | `CASMAN_TOKEN` | Default API token |
-| `CASMAN_TOKEN_FILE` | Read the API token from a file |
 | `CASMAN_OUTPUT_FORMAT` | Output format (`table`, `json`, `plain`) |
-| `CASMAN_LIMIT` | Default maximum search results (positive integer; default `20`) |
 | `CASMAN_OUTPUT_COLOR` | Color preference (`auto`, `yes`, `no`) |
-| `CASMAN_OUTPUT_QUIET` | Suppress nonessential output (truthy/falsey values) |
-| `CASMAN_OUTPUT_VERBOSE` | Print request diagnostics (truthy/falsey values) |
-| `CASMAN_OUTPUT_PAGER` | Pager policy (`auto`, `always`, `never`) |
-| `CASMAN_CACHE_ENABLED` | Enable or disable response caching |
-| `CASMAN_CACHE_TTL` | Response cache lifetime |
-| `CASMAN_CACHE_MAX_SIZE` | Maximum cache size in bytes, KB, MB, or GB |
-| `CASMAN_LOGGING_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) |
-| `CASMAN_LOGGING_FILE` | Log file path |
-| `CASMAN_LOGGING_ROTATE` | Rotation schedule (`daily`, `weekly`, `monthly`, or `yearly`) with an optional size limit, such as `weekly,50MB` |
-| `CASMAN_LOGGING_KEEP` | Rotated-log retention (`none`, a file count, an age such as `4w`, or `forever`) |
-| `CASMAN_TUI_ENABLED` | Enable or disable automatic TUI mode |
-| `CASMAN_TUI_THEME` | TUI theme (`dark`, `light`, `system`) |
-| `CASMAN_TUI_MOUSE` | Enable or disable mouse input |
-| `CASMAN_TUI_UNICODE` | Enable or disable Unicode UI characters |
+| `CASMAN_OUTPUT_EMOJI` | Enable or disable decorative emoji output |
+| `CASMAN_DEBUG` | Enable debug logging |
+
+These are the complete client environment overrides. Other settings are read
+from `cli.yml` or command-line flags; there is no generic `CASMAN_*` mapping.
 
 ## Exit Codes
 
@@ -219,8 +204,8 @@ the config file. Public-site metadata is never used as a server address. If no
 server is available, an interactive display or full terminal opens setup, and
 a dumb or narrow terminal uses sequential prompts with hidden token input.
 Non-interactive use prints setup instructions. Token selection is
-`--token`, `--token-file`, `CASMAN_TOKEN`, `CASMAN_TOKEN_FILE`,
-`auth.token_file`, then `auth.token`.
+`--token`, `CASMAN_TOKEN`, `--token-file`, `auth.token_file`, then
+`auth.token`.
 An explicit `--token` remains local to the current run unless the selected
 server confirms it with `GET /api/v1/server/auth/check` and the configured
 token is empty or the server confirms that token is invalid with `401`.
@@ -241,8 +226,7 @@ loaded.
 The CLI checks its configured server's autodiscovery data at each invocation.
 Interactive runs prompt when an update is available. Non-interactive runs
 install silently only when `update.auto: true`; set that option to consent to
-automatic replacement. `CASMAN_UPDATE_AUTO` overrides that setting and accepts
-the same shared truthy/falsey values as other configuration booleans.
+automatic replacement.
 `casman-cli --update check` checks without installing,
 and `casman-cli --update yes` installs without prompting. A server-enforced
 minimum version blocks other requests until the CLI is updated. Updates are
@@ -263,37 +247,36 @@ match the server's configured API version),
 `timeout` (default `30s`), `retry` (default `3`), and `retry_delay` (default
 `1s`). The `auth` section supports `token` and `token_file`; relative token
 file paths are resolved beside the selected config file. `--token` takes
-precedence over `--token-file`; explicit CLI flags take precedence over
+precedence over `--token-file`; explicit flags take precedence over
 environment and config values. `CASMAN_TOKEN` takes precedence over
-`CASMAN_TOKEN_FILE` and `auth.token_file`, which take precedence over
-`auth.token`.
+`auth.token_file`, which takes precedence over `auth.token`.
 
 The `output` section supports `format` (default `table`), `color` (default
-`auto`), `pager` (default `auto`), `quiet` (default `false`), and `verbose`
-(default `false`). Paging is enabled in automatic mode only for an interactive
-terminal and when `TERM` is not `dumb`. Output format uses flag > environment
-> config precedence. Pager, quiet, and verbose use environment > config
-precedence. Color uses flag > `CASMAN_OUTPUT_COLOR`
-> config > terminal auto-detection; any nonempty `NO_COLOR` or `TERM=dumb`
-disables automatic color, while an explicit `yes` forces it. Color is applied
-to table headings; JSON and plain output remain free of ANSI escapes.
+`auto`), optional `emoji`, `pager` (default `auto`), `quiet` (default
+`false`), and `verbose` (default `false`). Paging is enabled in automatic mode
+only for an interactive terminal and when `TERM` is not `dumb`. Output format
+uses flag > `CASMAN_OUTPUT_FORMAT` > config precedence. Pager, quiet, and
+verbose are config-only. Color uses flag > `CASMAN_OUTPUT_COLOR` > config >
+terminal auto-detection; `TERM=dumb` disables color except for `--color=yes`,
+and an explicit color preference may override `NO_COLOR`. Emoji uses
+`CASMAN_OUTPUT_EMOJI` > config > automatic detection; an explicit value may
+override `NO_COLOR`, but emojis are always disabled for `TERM=dumb` and for
+non-terminal output. JSON and plain output remain free of ANSI escapes.
 `--output` is the only output-format flag. Quiet and verbose are configured
-through `output.quiet` and `output.verbose`, or their matching environment
-variables.
+through `output.quiet` and `output.verbose`.
 
 Search results use `defaults.limit` (default `20`). `--limit NUMBER` overrides
-it for the command, and `CASMAN_LIMIT` overrides the config value. The CLI
-passes the selected limit to the server search API.
+it for the command. The CLI passes the selected limit to the server search API.
 
 The `tui` section supports `enabled` (default `true`), `theme` (`dark`,
 `light`, or `system`), `mouse` (default `true`), and `unicode` (default
 `true`). First-run setup uses line-oriented prompts. For screen-reader access,
 use direct CLI commands; the full-screen TUI redraws the screen and is not the
 screen-reader path.
-The matching environment variables are `CASMAN_TUI_ENABLED`,
-`CASMAN_TUI_THEME`, `CASMAN_TUI_MOUSE`, and `CASMAN_TUI_UNICODE`. Setting
+These settings are config-only. A command always runs in CLI mode. Without a
+command, `display.mode: tui` opens the TUI instead of the GUI. Setting
 `tui.enabled: false` disables both GUI and TUI modes and keeps the client in
-command mode, even when `display.mode: gui` or `display.mode: tui` is configured.
+command mode.
 If first-run setup is needed on an interactive terminal, the client uses
 line-oriented prompts instead of the full-screen TUI wizard.
 

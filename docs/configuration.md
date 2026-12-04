@@ -941,12 +941,11 @@ recycled after at most five seconds to avoid reusing expired Hrana streams.
 Local database files are created under `{data_dir}/db/` with owner-only
 permissions.
 
-The remote database can use a separate local SQLite read cache. It is disabled
-by default; when enabled, it keeps synchronized application data for fresh
-reads and optional read-only operation during a remote outage. The cache is a
-derived copy, not a second source of truth, and excludes generated secrets,
-audit records, and request rate counters. Its directory is mode `0700` and its
-database file is mode `0600`.
+Every remote libSQL/Turso primary uses a local SQLite mirror for reads and
+writes during an outage. There is no enable or offline-mode switch. The mirror
+includes all standard schema tables except in-memory rate-limit counters;
+application secrets remain encrypted in the mirror. Its directory is mode
+`0700` and the database file is mode `0600`.
 
 ```yaml
 server:
@@ -954,28 +953,28 @@ server:
     driver: libsql
     url: ${DATABASE_URL}
     cache:
-      enabled: true
       path: "{data_dir}/db/cache.db"
       sync_interval: 30s
-      offline_mode: true
       max_age: 1h
 ```
 
-`offline_mode` defaults to `true` when the cache is enabled. A table is served
-from cache only after a successful sync and while its `max_age` freshness
-window remains valid; writes always require the remote database. After a
-successful remote write, the server refreshes the local cache before returning.
-A cache refresh failure does not undo the remote write; the server best-effort
-clears stale cache rows and a durable dirty marker blocks cached reads until a
-later synchronization succeeds. If the remote is unavailable and there is no
-usable cache, the server enters maintenance.
-Cache use is statement-scoped: reads through the database query helpers check
-the requested tables and freshness before falling back to cached rows. Callback
-reads using `DB.Read` continue to use the remote connection while offline,
-because arbitrary callback SQL cannot be checked against the cache exclusions.
-Man-page, browse, search, compare, and language routes return HTTP 503 when a
-required remote read is unavailable and no eligible cache can serve it; cached
-catalog reads remain available while the remote service is down.
+The mirror keeps every mirrored table synchronized in the background. While
+the remote is reachable, writes go to the remote first and update the mirror;
+if that mirror update fails, the remote success remains successful and stale
+local rows are removed or marked dirty. If the remote becomes unreachable and
+a complete mirror is available, the server enters `degraded` and serves reads
+and writes locally. Each local write and its `mirror_journal` entry commit in
+the same SQLite transaction. With no complete mirror, the server stays in
+maintenance until the remote recovers.
+
+When the remote returns, journal entries replay in sequence order, each in a
+separate remote transaction. A local change applies only if the remote row's
+`updated_at` still matches the recorded base value; otherwise the remote value
+wins and a `database.sync_conflict` audit entry records the table, row key, and
+timestamps without storing secret values. After the journal empties, the
+server fully refreshes the mirror. Writes receive HTTP `503` with
+`details.reason: database_sync` and `Retry-After: 5` during that refresh. The
+server leaves degraded mode only after the refresh succeeds.
 
 Other supported process settings include:
 

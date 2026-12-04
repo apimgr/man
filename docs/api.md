@@ -58,10 +58,12 @@ format.
 When the database or a required filesystem path is in maintenance, write
 requests receive `503` with `error: "MAINTENANCE"` and a `details.reason` of
 `database_schema_migration`, `database_connection`, `database_write`,
-`filesystem_read`, or `filesystem_write`. `details.self_healing` is `true` while
+`database_sync`, `filesystem_read`, or `filesystem_write`. During a remote
+database mirror's recovery full sync, writes receive `database_sync` and
+`Retry-After: 5`; other maintenance retries use `Retry-After: 30` while
+available. `details.self_healing` is `true` while
 retries remain and `false` after the configured attempt limit is exhausted.
-While retries remain, responses include `Retry-After: 30`; after retries are
-exhausted, the header is omitted. Responses always include
+After retries are exhausted, the header is omitted. Responses always include
 `X-Maintenance-Mode: true` and `X-Maintenance-Reason` with the same reason.
 Health checks remain available;
 read operations continue where the remaining database and filesystem paths
@@ -364,6 +366,11 @@ last-known-good rules.
 When Redis or Valkey is unavailable and persistent rate-limit counters are
 serving requests, `checks.cache` remains `ok` and `features.cache.fallback` is
 `true`; without that fallback, cache failure degrades health.
+When a remote database is unreachable and its complete local mirror serves
+reads and writes, health reports `status: degraded`,
+`checks.database: degraded`, and `features.database.fallback: true`. During the
+recovery full sync, requests receive `503` with `details.reason: database_sync`
+and `Retry-After: 5`; after the full sync, the database check returns to `ok`.
 
 Public information pages are available under `/server/about`, `/server/dpo`,
 `/server/help`, `/server/privacy`, `/server/terms`, `/server/security`,
