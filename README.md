@@ -30,7 +30,7 @@ casman is a self-contained man page application with an embedded collection of 6
 - **API Interfaces** - Versioned REST, GraphQL, and authenticated MCP Streamable HTTP
 - **Security Reporting** - RFC 9116 security contacts, disclosure policy, and encrypted private reports
 - **Operator Branding** - Localized, sanitized About and Privacy additions, configurable Terms, and shared header/footer content
-- **API Documentation** - Server-rendered OpenAPI route list and GraphQL query form
+- **API Documentation** - Localized OpenAPI schema descriptions and GraphQL type, field, and argument documentation
 
 Rebuild the embedded SQLite catalog by running `scripts/build_catalog.sh` from
 the repository checkout with Docker available. The script builds and runs the

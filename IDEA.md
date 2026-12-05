@@ -248,6 +248,8 @@ page:
 Section and platform names and descriptions are translated in interface and
 API metadata using the selected interface language. Their identifiers remain
 canonical so clients can filter and join catalog data consistently.
+OpenAPI operation, tag, parameter, request, response, and schema descriptions,
+along with GraphQL type, field, and argument descriptions, use that language too.
 
 ### URL Structure
 

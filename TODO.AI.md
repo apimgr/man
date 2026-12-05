@@ -1057,8 +1057,8 @@ coverage before synchronizing the sitemap and user documentation.
   descriptions. A locale-key regression audit covers every generated human
   description and each supported specific/shared key fallback. GraphQL custom
   types, fields, arguments, and the JSON scalar now all have localized schema
-  descriptions; regressions verify them in all six required languages. The
-  A full E2E run once recorded a homepage mobile-390 dark/en CLS value of
+  descriptions; regressions verify them in all six required languages. A
+  full E2E run once recorded a homepage mobile-390 dark/en CLS value of
   0.110; the targeted homepage matrix and a subsequent full E2E run both
   passed. Accessibility acceptance remains open for the other page states
   and checks.

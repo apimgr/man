@@ -230,11 +230,17 @@ func (h *Handler) schemaForLanguage(language string) (gql.Schema, error) {
 
 func buildSchema(version string, db *store.DB, language string) (gql.Schema, error) {
 	stringType := gql.String
-	jsonType := gql.NewScalar(gql.ScalarConfig{Name: "JSON", Serialize: func(value interface{}) interface{} { return value }})
+	jsonType := gql.NewScalar(gql.ScalarConfig{
+		Name: "JSON", Description: i18n.Translate(language, "graphql.json_description"),
+		Serialize: func(value interface{}) interface{} { return value },
+	})
 	stringList := gql.NewList(gql.String)
 	object := func(name string, fields gql.Fields) *gql.Object {
 		for field, definition := range fields {
 			definition.Description = i18n.TranslateFormat(language, "graphql.field_description", map[string]string{"field": field})
+			for argument, argumentDefinition := range definition.Args {
+				argumentDefinition.Description = i18n.TranslateFormat(language, "graphql.argument_description", map[string]string{"argument": argument})
+			}
 		}
 		return gql.NewObject(gql.ObjectConfig{
 			Name: name, Description: i18n.TranslateFormat(language, "graphql.type_description", map[string]string{"type": name}), Fields: fields,

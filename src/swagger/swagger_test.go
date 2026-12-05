@@ -37,11 +37,20 @@ func TestDocumentAtLanguageLocalizesOpenAPIMetadata(t *testing.T) {
 	if operation.Summary != "Obtener una página de manual por nombre" || operation.Description != "Devuelve la página de manual pública que mejor coincide con el nombre solicitado." {
 		t.Fatalf("localized operation metadata = %q / %q", operation.Summary, operation.Description)
 	}
+	if operation.XDescription != operation.Description {
+		t.Fatalf("localized operation x-description = %q, want %q", operation.XDescription, operation.Description)
+	}
 	if len(operation.Parameters) != 1 || operation.Parameters[0].Name != "name" || operation.Parameters[0].Description != "Nombre de la página de manual que se busca." {
 		t.Fatalf("localized operation parameters = %#v", operation.Parameters)
 	}
+	if operation.Parameters[0].XDescription != operation.Parameters[0].Description {
+		t.Fatalf("localized parameter x-description = %q, want %q", operation.Parameters[0].XDescription, operation.Parameters[0].Description)
+	}
 	if operation.Responses["200"].Description != "Página de manual coincidente." {
 		t.Fatalf("localized response description = %q", operation.Responses["200"].Description)
+	}
+	if operation.Responses["200"].XDescription != operation.Responses["200"].Description {
+		t.Fatalf("localized response x-description = %q, want %q", operation.Responses["200"].XDescription, operation.Responses["200"].Description)
 	}
 	if !schemaHasFieldDescription(operation.Responses["200"].Schema, "name") {
 		t.Fatal("localized response schema omits the name field description")
@@ -65,9 +74,61 @@ func TestDocumentAtLanguageTranslatesAllHumanDescriptions(t *testing.T) {
 	}
 	check("info", "title", english.Info.Title, spanish.Info.Title)
 	check("info", "description", english.Info.Description, spanish.Info.Description)
+	if spanish.Info.XDescription != spanish.Info.Description {
+		missing = append(missing, "info x-description")
+	}
 	for index, tag := range english.Tags {
 		check("tag "+tag.Name, "name", tag.Name, spanish.Tags[index].Name)
 		check("tag "+tag.Name, "description", tag.Description, spanish.Tags[index].Description)
+		if spanish.Tags[index].XDescription != spanish.Tags[index].Description {
+			missing = append(missing, "tag "+tag.Name+" x-description")
+		}
+	}
+	for index, server := range english.Servers {
+		if spanish.Servers[index].XDescription != spanish.Servers[index].Description {
+			missing = append(missing, "server x-description")
+		}
+		check("server", "description", server.Description, spanish.Servers[index].Description)
+	}
+	var checkSchema func(string, *Schema, *Schema)
+	checkSchema = func(path string, source, translated *Schema) {
+		if source == nil || translated == nil {
+			if source != translated {
+				missing = append(missing, path+" schema")
+			}
+			return
+		}
+		check(path, "schema description", source.Description, translated.Description)
+		if translated.XDescription != translated.Description {
+			missing = append(missing, path+" schema x-description")
+		}
+		for name, property := range source.Properties {
+			other, ok := translated.Properties[name]
+			if !ok {
+				missing = append(missing, path+"."+name+" schema")
+				continue
+			}
+			propertyCopy, otherCopy := property, other
+			checkSchema(path+"."+name, &propertyCopy, &otherCopy)
+		}
+		for name, property := range source.PatternProperties {
+			other, ok := translated.PatternProperties[name]
+			if !ok {
+				missing = append(missing, path+"."+name+" pattern schema")
+				continue
+			}
+			propertyCopy, otherCopy := property, other
+			checkSchema(path+"."+name, &propertyCopy, &otherCopy)
+		}
+		checkSchema(path+" items", source.Items, translated.Items)
+		checkSchema(path+" additional properties", source.AdditionalProperties, translated.AdditionalProperties)
+		if len(source.OneOf) != len(translated.OneOf) {
+			missing = append(missing, path+" oneOf schemas")
+			return
+		}
+		for index := range source.OneOf {
+			checkSchema(path+" oneOf", &source.OneOf[index], &translated.OneOf[index])
+		}
 	}
 	for path, item := range english.Paths {
 		localized := spanish.Paths[path]
@@ -77,12 +138,50 @@ func TestDocumentAtLanguageTranslatesAllHumanDescriptions(t *testing.T) {
 			check(name, "summary", operation.Summary, other.Summary)
 			check(name, "description", operation.Description, other.Description)
 			check(name, "message", operation.Message, other.Message)
+			if other.XDescription != other.Description {
+				missing = append(missing, name+" x-description")
+			}
+			if operation.RequestBody != nil {
+				otherBody := other.RequestBody
+				if otherBody == nil {
+					missing = append(missing, name+" request body")
+				} else {
+					check(name+" request body", "description", operation.RequestBody.Description, otherBody.Description)
+					if otherBody.XDescription != otherBody.Description {
+						missing = append(missing, name+" request body x-description")
+					}
+					for contentType, media := range operation.RequestBody.Content {
+						otherMedia, ok := otherBody.Content[contentType]
+						if !ok {
+							missing = append(missing, name+" request body content "+contentType)
+							continue
+						}
+						checkSchema(name+" request body "+contentType, media.Schema, otherMedia.Schema)
+					}
+				}
+			}
 			for index, parameter := range operation.Parameters {
 				check(name+" parameter "+parameter.Name, "description", parameter.Description, other.Parameters[index].Description)
+				if other.Parameters[index].XDescription != other.Parameters[index].Description {
+					missing = append(missing, name+" parameter "+parameter.Name+" x-description")
+				}
+				checkSchema(name+" parameter "+parameter.Name, &parameter.Schema, &other.Parameters[index].Schema)
 			}
 			for status, response := range operation.Responses {
 				localizedResponse := other.Responses[status]
 				check(name+" response "+status, "description", response.Description, localizedResponse.Description)
+				if localizedResponse.XDescription != localizedResponse.Description {
+					missing = append(missing, name+" response "+status+" x-description")
+				}
+				checkSchema(name+" response "+status, response.Schema, localizedResponse.Schema)
+				for contentType, media := range response.Content {
+					localizedMedia, ok := localizedResponse.Content[contentType]
+					if !ok {
+						missing = append(missing, name+" response content "+contentType)
+						continue
+					}
+					checkSchema(name+" response "+status+" "+contentType, media.Schema, localizedMedia.Schema)
+				}
 			}
 		}
 	}
@@ -91,6 +190,104 @@ func TestDocumentAtLanguageTranslatesAllHumanDescriptions(t *testing.T) {
 			missing = missing[:20]
 		}
 		t.Fatalf("OpenAPI descriptions still use English fallbacks: %v", missing)
+	}
+}
+
+func TestEveryOpenAPIDescriptionHasLocaleKeys(t *testing.T) {
+	h := New("1.0.0", "https://example.test")
+	keys := make(map[string]struct{})
+	alternatives := make([][]string, 0)
+	add := func(key string, value string) {
+		if strings.TrimSpace(value) != "" {
+			keys[key] = struct{}{}
+		}
+	}
+	addAlternative := func(value string, candidates ...string) {
+		if strings.TrimSpace(value) != "" {
+			alternatives = append(alternatives, candidates)
+		}
+	}
+	var addSchema func(*Schema, string)
+	addSchema = func(schema *Schema, field string) {
+		if schema == nil {
+			return
+		}
+		if field != "" {
+			keys["swagger.schema_fields."+field] = struct{}{}
+		}
+		for name, property := range schema.Properties {
+			addSchema(&property, name)
+		}
+		for name, property := range schema.PatternProperties {
+			addSchema(&property, name)
+		}
+		addSchema(schema.Items, field)
+		addSchema(schema.AdditionalProperties, field)
+		for index := range schema.OneOf {
+			addSchema(&schema.OneOf[index], field)
+		}
+	}
+	for _, route := range h.registry.Routes() {
+		if route.Internal || !h.isAPIRoute(route.Path) {
+			continue
+		}
+		add(swaggerOperationKey(route.OperationID, "summary"), route.Summary)
+		add(swaggerOperationKey(route.OperationID, "description"), route.Description)
+		add(swaggerOperationKey(route.OperationID, "message"), route.Message)
+		add(swaggerOperationKey(route.OperationID, "graphql_excluded_reason"), route.GraphQLExcludedReason)
+		for _, tag := range route.Tags {
+			key := swaggerTagKey(tag)
+			add(key+".name", tag)
+			add(key+".description", tag)
+		}
+		for _, parameter := range routePathAndQueryParameters(route) {
+			addAlternative(parameter.Description,
+				swaggerOperationKey(route.OperationID, "parameters."+parameter.Name),
+				"swagger.parameters."+parameter.Name,
+			)
+			addSchema(&parameter.Schema, "")
+		}
+		if route.RequestBody != nil {
+			add(swaggerOperationKey(route.OperationID, "request_body"), route.RequestBody.Description)
+			for _, media := range route.RequestBody.Content {
+				addSchema(media.Schema, "")
+			}
+		}
+		for status, response := range route.Responses {
+			addAlternative(response.Description,
+				swaggerOperationKey(route.OperationID, "responses."+status),
+				"swagger.responses."+status,
+			)
+			addSchema(response.Schema, "")
+			for _, media := range response.Content {
+				addSchema(media.Schema, "")
+			}
+		}
+	}
+	for _, key := range []string{"swagger.info.title", "swagger.info.description", "swagger.server.current_request_origin"} {
+		keys[key] = struct{}{}
+	}
+	for _, language := range i18n.RequiredLanguageCodes() {
+		if language == "en" {
+			continue
+		}
+		for key := range keys {
+			if _, ok := swaggerLookup(language, key); !ok {
+				t.Errorf("%s is missing OpenAPI translation key %s", language, key)
+			}
+		}
+		for _, candidates := range alternatives {
+			found := false
+			for _, key := range candidates {
+				if _, ok := swaggerLookup(language, key); ok {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s is missing OpenAPI translation alternatives %v", language, candidates)
+			}
+		}
 	}
 }
 

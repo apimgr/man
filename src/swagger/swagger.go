@@ -42,21 +42,24 @@ type SecurityScheme struct {
 
 // Info holds API information.
 type Info struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Version     string `json:"version"`
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	XDescription string `json:"x-description,omitempty"`
+	Version      string `json:"version"`
 }
 
 // Server holds server information.
 type Server struct {
-	URL         string `json:"url"`
-	Description string `json:"description"`
+	URL          string `json:"url"`
+	Description  string `json:"description"`
+	XDescription string `json:"x-description,omitempty"`
 }
 
 // Tag holds tag information.
 type Tag struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	XDescription string `json:"x-description,omitempty"`
 }
 
 // PathItem holds path operations.
@@ -73,6 +76,7 @@ type Operation struct {
 	OperationID           string                `json:"operationId,omitempty"`
 	Summary               string                `json:"summary"`
 	Description           string                `json:"description,omitempty"`
+	XDescription          string                `json:"x-description,omitempty"`
 	RequestModel          string                `json:"x-casman-request-model,omitempty"`
 	ResponseModel         string                `json:"x-casman-response-model,omitempty"`
 	Primary               string                `json:"x-casman-primary,omitempty"`
@@ -95,9 +99,10 @@ type Operation struct {
 
 // RequestBody describes an OpenAPI JSON request body.
 type RequestBody struct {
-	Description string               `json:"description,omitempty"`
-	Required    bool                 `json:"required,omitempty"`
-	Content     map[string]MediaType `json:"content"`
+	Description  string               `json:"description,omitempty"`
+	XDescription string               `json:"x-description,omitempty"`
+	Required     bool                 `json:"required,omitempty"`
+	Content      map[string]MediaType `json:"content"`
 }
 
 // MediaType describes the schema for one request content type.
@@ -170,17 +175,19 @@ type MCPAnnotations struct {
 
 // Parameter holds parameter details.
 type Parameter struct {
-	Name        string `json:"name"`
-	In          string `json:"in"`
-	Description string `json:"description,omitempty"`
-	Required    bool   `json:"required,omitempty"`
-	Schema      Schema `json:"schema"`
+	Name         string `json:"name"`
+	In           string `json:"in"`
+	Description  string `json:"description,omitempty"`
+	XDescription string `json:"x-description,omitempty"`
+	Required     bool   `json:"required,omitempty"`
+	Schema       Schema `json:"schema"`
 }
 
 // Schema holds schema details.
 type Schema struct {
 	Type                 string            `json:"type"`
 	Description          string            `json:"description,omitempty"`
+	XDescription         string            `json:"x-description,omitempty"`
 	Format               string            `json:"format,omitempty"`
 	Default              any               `json:"default,omitempty"`
 	MaxLength            int               `json:"maxLength,omitempty"`
@@ -204,9 +211,10 @@ type ContactCondition struct {
 
 // Response holds response details.
 type Response struct {
-	Description string               `json:"description"`
-	Schema      *Schema              `json:"schema,omitempty"`
-	Content     map[string]MediaType `json:"content,omitempty"`
+	Description  string               `json:"description"`
+	XDescription string               `json:"x-description,omitempty"`
+	Schema       *Schema              `json:"schema,omitempty"`
+	Content      map[string]MediaType `json:"content,omitempty"`
 }
 
 // Handler provides HTTP handlers for Swagger UI and spec.
@@ -1619,11 +1627,13 @@ func (h *Handler) DocumentAtLanguage(serverURL, language string) Spec {
 	spec := *h.spec
 	spec.Info.Title = swaggerText(language, "swagger.info.title", spec.Info.Title)
 	spec.Info.Description = swaggerText(language, "swagger.info.description", spec.Info.Description)
+	spec.Info.XDescription = spec.Info.Description
 	spec.Tags = append([]Tag(nil), spec.Tags...)
 	for index := range spec.Tags {
 		key := swaggerTagKey(spec.Tags[index].Name)
 		spec.Tags[index].Name = swaggerText(language, key+".name", spec.Tags[index].Name)
 		spec.Tags[index].Description = swaggerText(language, key+".description", spec.Tags[index].Description)
+		spec.Tags[index].XDescription = spec.Tags[index].Description
 	}
 	spec.Paths = make(map[string]PathItem)
 	for _, route := range h.registry.Routes() {
@@ -1635,6 +1645,7 @@ func (h *Handler) DocumentAtLanguage(serverURL, language string) Spec {
 		localized.Parameters = parameters
 		localized.Summary = swaggerText(language, swaggerOperationKey(route.OperationID, "summary"), localized.Summary)
 		localized.Description = swaggerText(language, swaggerOperationKey(route.OperationID, "description"), localized.Description)
+		localized.XDescription = localized.Description
 		localized.Message = swaggerText(language, swaggerOperationKey(route.OperationID, "message"), localized.Message)
 		localized.GraphQLExcludedReason = swaggerText(language, swaggerOperationKey(route.OperationID, "graphql_excluded_reason"), localized.GraphQLExcludedReason)
 		for index := range localized.Tags {
@@ -1642,10 +1653,12 @@ func (h *Handler) DocumentAtLanguage(serverURL, language string) Spec {
 		}
 		for index := range localized.Parameters {
 			localized.Parameters[index].Description = swaggerFieldText(language, swaggerOperationKey(route.OperationID, "parameters."+localized.Parameters[index].Name), "swagger.parameters."+localized.Parameters[index].Name, localized.Parameters[index].Description)
+			localized.Parameters[index].XDescription = localized.Parameters[index].Description
 			localized.Parameters[index].Schema = localizeSchema(language, localized.Parameters[index].Schema, "")
 		}
 		if localized.RequestBody != nil {
 			localized.RequestBody.Description = swaggerText(language, swaggerOperationKey(route.OperationID, "request_body"), localized.RequestBody.Description)
+			localized.RequestBody.XDescription = localized.RequestBody.Description
 			for contentType, media := range localized.RequestBody.Content {
 				media.Schema = localizeSchemaPointer(language, media.Schema, "")
 				localized.RequestBody.Content[contentType] = media
@@ -1653,6 +1666,7 @@ func (h *Handler) DocumentAtLanguage(serverURL, language string) Spec {
 		}
 		for status, response := range localized.Responses {
 			response.Description = swaggerFieldText(language, swaggerOperationKey(route.OperationID, "responses."+status), "swagger.responses."+status, response.Description)
+			response.XDescription = response.Description
 			for contentType, media := range response.Content {
 				media.Schema = localizeSchemaPointer(language, media.Schema, "")
 				response.Content[contentType] = media
@@ -1661,7 +1675,7 @@ func (h *Handler) DocumentAtLanguage(serverURL, language string) Spec {
 			localized.Responses[status] = response
 		}
 		operation := &Operation{
-			OperationID: localized.OperationID, Summary: localized.Summary, Description: localized.Description,
+			OperationID: localized.OperationID, Summary: localized.Summary, Description: localized.Description, XDescription: localized.XDescription,
 			RequestModel: localized.RequestModel, ResponseModel: localized.ResponseModel,
 			Primary: localized.Primary, Message: localized.Message, Tags: append([]string(nil), localized.Tags...),
 			Parameters: localized.Parameters, RequestBody: localized.RequestBody, Responses: localized.Responses,
@@ -1674,7 +1688,8 @@ func (h *Handler) DocumentAtLanguage(serverURL, language string) Spec {
 		setOperation(&item, route.Method, operation)
 		spec.Paths[route.Path] = item
 	}
-	spec.Servers = []Server{{URL: serverURL, Description: swaggerText(language, "swagger.server.current_request_origin", "Current request origin")}}
+	serverDescription := swaggerText(language, "swagger.server.current_request_origin", "Current request origin")
+	spec.Servers = []Server{{URL: serverURL, Description: serverDescription, XDescription: serverDescription}}
 	return spec
 }
 
@@ -1784,6 +1799,7 @@ func localizeSchema(language string, schema Schema, field string) Schema {
 	if field != "" {
 		schema.Description = swaggerText(language, "swagger.schema_fields."+field, field)
 	}
+	schema.XDescription = schema.Description
 	for name, property := range schema.Properties {
 		schema.Properties[name] = localizeSchema(language, property, name)
 	}
