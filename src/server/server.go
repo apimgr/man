@@ -1188,15 +1188,29 @@ func (s *Server) databaseSelfHealingHealthInfo() model.SelfHealingInfo {
 }
 
 func (s *Server) beginUnavailableDatabaseAttempt(cfg *config.Config) bool {
+	maxAttempts := cfg.Server.Maintenance.SelfHealing.MaxAttempts
 	s.databaseSelfHealingMu.Lock()
-	defer s.databaseSelfHealingMu.Unlock()
 	if s.databaseRecoveryExhausted {
+		s.databaseSelfHealingMu.Unlock()
+		return false
+	}
+	if maxAttempts > 0 && s.databaseRecoveryAttempts >= maxAttempts {
+		s.databaseRecoveryExhausted = true
+		s.databaseRecoveryNextAttempt = time.Time{}
+		notify := !s.databaseRecoveryNotified
+		s.databaseRecoveryNotified = true
+		attempts := s.databaseRecoveryAttempts
+		s.databaseSelfHealingMu.Unlock()
+		if notify {
+			s.recordSelfHealingExhausted(attempts, "database_connection")
+		}
 		return false
 	}
 	now := time.Now().UTC()
 	s.databaseRecoveryAttempts++
 	s.databaseRecoveryLastAttempt = now
 	s.databaseRecoveryNextAttempt = now.Add(selfHealingRetryInterval(cfg))
+	s.databaseSelfHealingMu.Unlock()
 	return true
 }
 

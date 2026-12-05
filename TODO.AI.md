@@ -912,6 +912,8 @@ coverage before synchronizing the sitemap and user documentation.
   tracks no-database recovery attempts, stops at `max_attempts`, and reports
   exhausted state through health, audit, and notification paths. A regression
   covers exhaustion, health output, and the operator-restart requirement.
+  A hot-reload regression also proves that lowering `max_attempts` at the
+  current attempt count exhausts recovery before another connection attempt.
   Verify connector behavior with the full remote libSQL integration matrix
   before closing this item.
   Relevant files: `src/server/store/`, `src/server/server.go`,

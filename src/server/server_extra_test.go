@@ -271,6 +271,37 @@ func TestUnavailableDatabaseRetryIntervalUsesConfiguredPolicy(t *testing.T) {
 	}
 }
 
+func TestUnavailableDatabaseHotReloadedCapPreventsExtraAttempt(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{}
+	cfg.Paths.ConfigDir = filepath.Join(root, "config")
+	cfg.Paths.DataDir = filepath.Join(root, "data")
+	cfg.Paths.CacheDir = filepath.Join(root, "cache")
+	cfg.Server.FQDN = "http://localhost"
+	cfg.Server.Maintenance.SelfHealing.RetryInterval = "1s"
+	cfg.Server.Database = config.DatabaseConfig{Driver: "libsql", URL: "libsql://"}
+	if err := os.MkdirAll(cfg.Paths.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handlers := handler.New(cfg, "v", "c", "d")
+	handlers.SetConfigSnapshot(cfg)
+	if err := handlers.InitWithDatabase(cfg.Server.Database); err == nil {
+		t.Fatal("invalid initial database URL unexpectedly initialized")
+	}
+	t.Cleanup(func() { _ = handlers.Close() })
+	server := &Server{cfg: cfg, handlers: handlers, version: "v", databaseRecoveryAttempts: 1}
+	corrected := *cfg
+	corrected.Server.Maintenance.SelfHealing.MaxAttempts = 1
+	corrected.Server.Database = config.DatabaseConfig{
+		Driver: "sqlite", URL: filepath.Join(cfg.Paths.DataDir, "server.db"), Path: filepath.Join(cfg.Paths.DataDir, "server.db"),
+	}
+	server.recoverUnavailableDatabase(&corrected)
+	state := server.databaseSelfHealingHealthInfo()
+	if !state.Exhausted || state.Enabled || state.Attempts != 1 || handlers.Database() != nil {
+		t.Fatalf("hot-reloaded cap state = %+v, database = %v", state, handlers.Database())
+	}
+}
+
 func TestSwaggerAndGraphQLPagesUseConfiguredSEO(t *testing.T) {
 	s := newRoutableServer(t)
 	s.cfg.Server.Branding.Title = "Configured project"
