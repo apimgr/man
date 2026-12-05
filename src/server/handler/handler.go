@@ -85,6 +85,7 @@ type Handlers struct {
 	geoIPHealthBackend     GeoIPHealthBackend
 	blocklistHealthBackend GeoIPHealthBackend
 	maintenanceHealth      func() *model.MaintenanceInfo
+	databaseSelfHealing    func() model.SelfHealingInfo
 }
 
 // SetSecurityLogger routes security events to the configured security log.
@@ -144,6 +145,13 @@ func (h *Handlers) SetBlocklistHealthBackend(backend GeoIPHealthBackend) {
 func (h *Handlers) SetMaintenanceHealth(provider func() *model.MaintenanceInfo) {
 	if h != nil {
 		h.maintenanceHealth = provider
+	}
+}
+
+// SetDatabaseSelfHealingHealth connects unavailable-database recovery state to health output.
+func (h *Handlers) SetDatabaseSelfHealingHealth(provider func() model.SelfHealingInfo) {
+	if h != nil {
+		h.databaseSelfHealing = provider
 	}
 }
 
@@ -1216,10 +1224,18 @@ func (h *Handlers) buildHealthResponse(language ...string) model.HealthResponse 
 	if h.Database() == nil {
 		dbStatus = "error"
 		if h.DatabaseUnavailable() {
+			selfHealing := model.SelfHealingInfo{Enabled: true}
+			if h.databaseSelfHealing != nil {
+				selfHealing = h.databaseSelfHealing()
+			}
+			message := i18n.Translate(lang, "health.maintenance.database_url_unavailable")
+			if selfHealing.Exhausted {
+				message += " " + i18n.Translate(lang, "health.maintenance.retry_exhausted")
+			}
 			maintenance = &model.MaintenanceInfo{
-				Reason: "database_connection", Message: i18n.Translate(lang, "health.maintenance.database_url_unavailable"),
+				Reason: "database_connection", Message: message,
 				Since:       h.startTime.UTC().Format(time.RFC3339),
-				SelfHealing: model.SelfHealingInfo{Enabled: true},
+				SelfHealing: selfHealing,
 			}
 		}
 	} else {

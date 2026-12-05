@@ -184,6 +184,93 @@ func TestUnavailableDatabaseRecoversAfterCorrectedConfiguration(t *testing.T) {
 	}
 }
 
+func TestUnavailableDatabaseSelfHealingHonorsMaxAttempts(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{}
+	cfg.Paths.ConfigDir = filepath.Join(root, "config")
+	cfg.Paths.DataDir = filepath.Join(root, "data")
+	cfg.Paths.CacheDir = filepath.Join(root, "cache")
+	cfg.Paths.LogDir = filepath.Join(root, "log")
+	cfg.Server.FQDN = "http://localhost"
+	cfg.Server.Maintenance.SelfHealing.RetryInterval = "1s"
+	cfg.Server.Maintenance.SelfHealing.MaxAttempts = 1
+	cfg.Server.Database = config.DatabaseConfig{Driver: "libsql", URL: "libsql://"}
+	if err := os.MkdirAll(cfg.Paths.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handlers := handler.New(cfg, "v", "c", "d")
+	handlers.SetConfigSnapshot(cfg)
+	if err := handlers.InitWithDatabase(cfg.Server.Database); err == nil {
+		t.Fatal("invalid initial database URL unexpectedly initialized")
+	}
+	t.Cleanup(func() { _ = handlers.Close() })
+	server := &Server{cfg: cfg, handlers: handlers, version: "v"}
+	handlers.SetDatabaseSelfHealingHealth(server.databaseSelfHealingHealthInfo)
+
+	server.recoverUnavailableDatabase(cfg)
+	state := server.databaseSelfHealingHealthInfo()
+	if !state.Exhausted || state.Enabled || state.Attempts != 1 || state.NextAttempt != nil || state.LastAttempt == nil {
+		t.Fatalf("exhausted recovery state = %+v", state)
+	}
+	auditBytes, err := os.ReadFile(cfg.AuditLogPath())
+	if err != nil {
+		t.Fatalf("read standalone audit log: %v", err)
+	}
+	if !strings.Contains(string(auditBytes), `"event":"server.self_healing_exhausted"`) {
+		t.Fatalf("standalone audit log omitted exhaustion event: %s", auditBytes)
+	}
+	corrected := *cfg
+	corrected.Server.Database = config.DatabaseConfig{
+		Driver: "sqlite", URL: filepath.Join(cfg.Paths.DataDir, "server.db"), Path: filepath.Join(cfg.Paths.DataDir, "server.db"),
+	}
+	server.recoverUnavailableDatabase(&corrected)
+	if !handlers.DatabaseUnavailable() || handlers.Database() != nil {
+		t.Fatal("exhausted self-healing retried without an operator restart")
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	handlers.Healthz(response, request)
+	var health model.HealthResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if health.Maintenance == nil || health.Maintenance.SelfHealing.Enabled != state.Enabled ||
+		health.Maintenance.SelfHealing.Exhausted != state.Exhausted ||
+		health.Maintenance.SelfHealing.Attempts != state.Attempts ||
+		health.Maintenance.SelfHealing.LastAttempt == nil ||
+		*health.Maintenance.SelfHealing.LastAttempt != *state.LastAttempt ||
+		health.Maintenance.SelfHealing.NextAttempt != nil {
+		t.Fatalf("health self-healing state = %+v, want %+v", health.Maintenance, state)
+	}
+}
+
+func TestUnavailableDatabaseRetryIntervalUsesConfiguredPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		cfg  *config.Config
+		want time.Duration
+	}{
+		{name: "default", cfg: &config.Config{}, want: 30 * time.Second},
+		{name: "custom", cfg: &config.Config{}, want: 17 * time.Second},
+		{name: "invalid falls back", cfg: &config.Config{}, want: 30 * time.Second},
+		{name: "nil falls back", want: 30 * time.Second},
+	} {
+		if test.name == "custom" {
+			test.cfg.Server.Maintenance.SelfHealing.RetryInterval = "17s"
+		}
+		if test.name == "invalid falls back" {
+			test.cfg.Server.Maintenance.SelfHealing.RetryInterval = "invalid"
+		}
+		t.Run(test.name, func(t *testing.T) {
+			if got := selfHealingRetryInterval(test.cfg); got != test.want {
+				t.Fatalf("retry interval = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
 func TestSwaggerAndGraphQLPagesUseConfiguredSEO(t *testing.T) {
 	s := newRoutableServer(t)
 	s.cfg.Server.Branding.Title = "Configured project"

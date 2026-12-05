@@ -334,13 +334,17 @@ coverage before synchronizing the sitemap and user documentation.
   The job-scoped Git config fixed the ownership failure. A follow-up hosted run
   confirmed that the generic byte-preserving attribute still checked out the
   0BSD text with LF endings, so the file now explicitly uses CRLF checkout
-  behavior. The full local `make test` gate passes with that rule; hosted
-  confirmation is still required. The same run's secret scan
-  failed on unverified URI/FTP examples in imported manuals and the embedded
+  behavior. The next hosted run passed test, secret scan, vulnerability scan,
+  workflow policy, and image scan, confirming the 0BSD checkout fix. Hosted
+  lint then found missing `LICENSE.md` attribution rows for shipped Go
+  packages; the ANTLR, coder/websocket, libSQL, x/exp, and x/mod rows are now
+  present, and the wrapped local license verifier passes. Await hosted
+  confirmation for this correction. The first commit's secret scan had also
+  found unverified URI/FTP examples in imported manuals and the embedded
   catalog. Inline comments cannot be added to the binary database, and editing
   upstream manual text would alter the retained sources; the AI.md policy
-  conflict is recorded in the user-authorized `TODO.API.md`. Confirm the
-  template resolution, then rerun the hosted secret scan and all CI jobs.
+  conflict is recorded in the user-authorized `TODO.API.md`. Keep that policy
+  issue visible while confirming current hosted scans.
   Review each provider's full build/test, security, release, and coverage
   behavior, then confirm on the
   respective hosted/self-hosted runners. Keep provider-specific limitations
@@ -904,12 +908,12 @@ coverage before synchronizing the sitemap and user documentation.
   focused Docker tests pass. Database URL changes now remain restart-required
   during maintenance as PART 5 and PART 14 specify; a regression proves the
   corrected URL is used when a new config manager loads after restart. Startup
-  now retries unavailable database initialization, but the retry loop polls
-  every five seconds instead of honoring the configured
-  `maintenance.self_healing.retry_interval`, and the no-database startup state
-  does not enforce or report `max_attempts`. Align this startup recovery state
-  with PART 5, add interval/exhaustion health coverage, and verify connector
-  behavior with the full remote libSQL integration matrix.
+  recovery now honors the configured `maintenance.self_healing.retry_interval`,
+  tracks no-database recovery attempts, stops at `max_attempts`, and reports
+  exhausted state through health, audit, and notification paths. A regression
+  covers exhaustion, health output, and the operator-restart requirement.
+  Verify connector behavior with the full remote libSQL integration matrix
+  before closing this item.
   Relevant files: `src/server/store/`, `src/server/server.go`,
   `src/server/handler/`, `src/server/securityreport/`, `src/ssl/`, and
   `src/backup/`.

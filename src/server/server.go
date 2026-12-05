@@ -112,6 +112,12 @@ type Server struct {
 	runStartedAt                  time.Time
 	runStopOnce                   sync.Once
 	databaseRecoveryMu            sync.Mutex
+	databaseSelfHealingMu         sync.RWMutex
+	databaseRecoveryAttempts      int
+	databaseRecoveryLastAttempt   time.Time
+	databaseRecoveryNextAttempt   time.Time
+	databaseRecoveryExhausted     bool
+	databaseRecoveryNotified      bool
 	previousMaintenanceTransition *store.MaintenanceTransition
 	filesystemMaintenance         *filesystemMaintenance
 	sslExpiredDomains             sync.Map
@@ -337,6 +343,7 @@ func NewWithStartup(cfg *config.Config, version, commitID, buildDate string, sta
 	s.handlers.SetQueryLogger(s.observeDBQuery)
 	s.handlers.SetConfigSnapshot(cfg)
 	s.handlers.SetMaintenanceHealth(s.filesystemMaintenance.healthInfo)
+	s.handlers.SetDatabaseSelfHealingHealth(s.databaseSelfHealingHealthInfo)
 
 	// Initialize handlers (database + templates)
 	if err := s.handlers.InitWithDatabase(cfg.Server.Database); err != nil {
@@ -1124,17 +1131,106 @@ func (s *Server) applyConfigReload(change config.ConfigChange) {
 }
 
 func (s *Server) retryUnavailableDatabase(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
 	for {
-		if s.configManager != nil {
-			s.recoverUnavailableDatabase(s.configManager.Current())
+		if s == nil || s.handlers == nil || !s.handlers.DatabaseUnavailable() {
+			return
 		}
+		var cfg *config.Config
+		if s.configManager != nil {
+			cfg = s.configManager.Current()
+		}
+		if cfg != nil {
+			s.recoverUnavailableDatabase(cfg)
+		}
+		if s.databaseSelfHealingHealthInfo().Exhausted {
+			return
+		}
+		interval := selfHealingRetryInterval(cfg)
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
+	}
+}
+
+func selfHealingRetryInterval(cfg *config.Config) time.Duration {
+	if cfg != nil {
+		if interval, err := time.ParseDuration(cfg.Server.Maintenance.SelfHealing.RetryInterval); err == nil && interval > 0 {
+			return interval
+		}
+	}
+	return 30 * time.Second
+}
+
+func (s *Server) databaseSelfHealingHealthInfo() model.SelfHealingInfo {
+	if s == nil {
+		return model.SelfHealingInfo{Enabled: true}
+	}
+	s.databaseSelfHealingMu.RLock()
+	defer s.databaseSelfHealingMu.RUnlock()
+	state := model.SelfHealingInfo{
+		Enabled:   !s.databaseRecoveryExhausted,
+		Exhausted: s.databaseRecoveryExhausted,
+		Attempts:  s.databaseRecoveryAttempts,
+	}
+	if !s.databaseRecoveryLastAttempt.IsZero() {
+		value := s.databaseRecoveryLastAttempt.UTC().Format(time.RFC3339)
+		state.LastAttempt = &value
+	}
+	if !s.databaseRecoveryNextAttempt.IsZero() && !state.Exhausted {
+		value := s.databaseRecoveryNextAttempt.UTC().Format(time.RFC3339)
+		state.NextAttempt = &value
+	}
+	return state
+}
+
+func (s *Server) beginUnavailableDatabaseAttempt(cfg *config.Config) bool {
+	s.databaseSelfHealingMu.Lock()
+	defer s.databaseSelfHealingMu.Unlock()
+	if s.databaseRecoveryExhausted {
+		return false
+	}
+	now := time.Now().UTC()
+	s.databaseRecoveryAttempts++
+	s.databaseRecoveryLastAttempt = now
+	s.databaseRecoveryNextAttempt = now.Add(selfHealingRetryInterval(cfg))
+	return true
+}
+
+func (s *Server) finishUnavailableDatabaseAttempt(cfg *config.Config) {
+	if s == nil || s.handlers == nil {
+		return
+	}
+	if !s.handlers.DatabaseUnavailable() {
+		s.databaseSelfHealingMu.Lock()
+		s.databaseRecoveryAttempts = 0
+		s.databaseRecoveryLastAttempt = time.Time{}
+		s.databaseRecoveryNextAttempt = time.Time{}
+		s.databaseRecoveryExhausted = false
+		s.databaseRecoveryNotified = false
+		s.databaseSelfHealingMu.Unlock()
+		return
+	}
+	maxAttempts := cfg.Server.Maintenance.SelfHealing.MaxAttempts
+	if maxAttempts <= 0 {
+		return
+	}
+	s.databaseSelfHealingMu.Lock()
+	if s.databaseRecoveryAttempts < maxAttempts {
+		s.databaseSelfHealingMu.Unlock()
+		return
+	}
+	s.databaseRecoveryExhausted = true
+	s.databaseRecoveryNextAttempt = time.Time{}
+	notify := !s.databaseRecoveryNotified
+	s.databaseRecoveryNotified = true
+	attempts := s.databaseRecoveryAttempts
+	s.databaseSelfHealingMu.Unlock()
+	if notify {
+		s.recordSelfHealingExhausted(attempts, "database_connection")
 	}
 }
 
@@ -1147,6 +1243,10 @@ func (s *Server) recoverUnavailableDatabase(cfg *config.Config) {
 	if !s.handlers.DatabaseUnavailable() {
 		return
 	}
+	if !s.beginUnavailableDatabaseAttempt(cfg) {
+		return
+	}
+	defer s.finishUnavailableDatabaseAttempt(cfg)
 	if s.handlers.Database() == nil {
 		if err := s.handlers.InitWithDatabase(cfg.Server.Database); err != nil {
 			log.Printf("WARNING: configured database connection is still unavailable; retrying")
@@ -2627,6 +2727,35 @@ func (s *Server) recordAudit(event store.AuditEvent) {
 		if err := database.LogAudit(event); err != nil {
 			log.Printf("WARN: audit event %s could not be recorded: %v", event.Action, err)
 		}
+		return
+	}
+	active := s.handlers.ConfigSnapshot()
+	if active == nil {
+		active = s.cfg
+	}
+	if active == nil || strings.TrimSpace(active.Paths.LogDir) == "" ||
+		active.Server.Logs.Audit.Enabled != nil && !*active.Server.Logs.Audit.Enabled {
+		return
+	}
+	if enabled, configured := active.Server.Logs.Audit.Events[event.Category]; configured && !enabled {
+		return
+	}
+	writer, err := store.OpenAuditLogWithMode(active.AuditLogPath(), auditLogFileMode(active))
+	if err != nil {
+		log.Printf("WARN: audit event %s could not be recorded without a database: %v", event.Action, err)
+		return
+	}
+	if err := writer.RecordChainIssue(active.AuditLogPath()); err != nil {
+		log.Printf("WARN: audit chain issue could not be recorded without a database: %v", err)
+		return
+	}
+	entry, err := writer.Append(event)
+	if err != nil {
+		log.Printf("WARN: audit event %s could not be recorded without a database: %v", event.Action, err)
+		return
+	}
+	if s.logManager != nil {
+		s.logManager.LogAuditEntry(entry)
 	}
 }
 

@@ -56,6 +56,7 @@ This software includes the following third-party packages from the shipped Go pa
 | github.com/alibabacloud-go/tea | v1.4.0 | Apache-2.0 | Alibaba Cloud |
 | github.com/alibabacloud-go/tea-utils/v2/service | v2.0.9 | Apache-2.0 | Alibaba Cloud |
 | github.com/aliyun/credentials-go/credentials | v1.4.7 | Apache-2.0 | Alibaba Cloud |
+| github.com/antlr4-go/antlr/v4 | v4.13.0 | BSD-3-Clause | 2012-2023 The ANTLR Project |
 | github.com/atotto/clipboard | v0.1.4 | BSD-3-Clause | 2013 Ato Araki. All rights reserved |
 | github.com/aws/aws-sdk-go-v2 | v1.41.6 | Apache-2.0 | Amazon.com, Inc. or its affiliates; Stripe, Inc.; The Go Authors |
 | github.com/aws/aws-sdk-go-v2/config | v1.32.16 | Apache-2.0 | Not stated in upstream files |
@@ -92,6 +93,7 @@ This software includes the following third-party packages from the shipped Go pa
 | github.com/charmbracelet/x/term | v0.2.1 | MIT | 2023 Charmbracelet, Inc |
 | github.com/clbanning/mxj/v2 | v2.7.0 | MIT | 2012-2021 Charles Banning <clbanning@gmail.com>.  All rights reserved |
 | github.com/cloudflare/circl | v1.6.3 | BSD-3-Clause | 2019 Cloudflare. All rights reserved; 2009 The Go Authors. All rights reserved |
+| github.com/coder/websocket | v1.8.12 | ISC | 2023 Anmol Sethi <hi@nhooyr.io> |
 | github.com/cretz/bine | v0.2.0 | MIT | 2018 Chad Retz |
 | github.com/dimchansky/utfbom | v1.1.1 | Apache-2.0 | Dmitrij Koniajev |
 | github.com/dnsimple/dnsimple-go/v4/dnsimple | v4.0.0 | MIT | 2014-2024 DNSimple Corporation |
@@ -245,6 +247,7 @@ This software includes the following third-party packages from the shipped Go pa
 | github.com/tklauser/go-sysconf | v0.4.0 | BSD-3-Clause | 2018-2022, Tobias Klauser |
 | github.com/tklauser/numcpus | v0.12.0 | Apache-2.0 | Tobias Klauser |
 | github.com/transip/gotransip/v6 | v6.26.2 | MIT | 2018 TransIP B.V |
+| github.com/tursodatabase/libsql-client-go | v0.0.0-20260528064733-9d5d30a29a60 | MIT | 2023 libSQL |
 | github.com/ucloud/ucloud-sdk-go | v0.22.63 | Apache-2.0 | Not stated in upstream files |
 | github.com/ultradns/ultradns-go-sdk | v1.8.1-20250722213956-faef419 | Apache-2.0 | Not stated in upstream files |
 | github.com/vincent-petithory/dataurl | v0.0.0-20191104211930-d1553a71de50 | MIT | 2014 Vincent Petithory; HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER |
@@ -269,8 +272,10 @@ This software includes the following third-party packages from the shipped Go pa
 | go.uber.org/zap | v1.27.0 | MIT | 2016-2017 Uber Technologies, Inc |
 | go.yaml.in/yaml/v3 | v3.0.5 | MIT | 2006-2010 Kirill Simonov; 2006-2011 Kirill Simonov; 2011-2019 Canonical Ltd |
 | golang.org/x/crypto | v0.58.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/exp | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/exp/constraints | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/image | v0.45.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/mod/semver | v0.41.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/net | v0.62.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/oauth2 | v0.36.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/sync | v0.24.0 | BSD-3-Clause | 2009 The Go Authors |
