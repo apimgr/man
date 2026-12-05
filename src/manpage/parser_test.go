@@ -73,6 +73,21 @@ func TestDetectFormat(t *testing.T) {
 	}
 }
 
+func TestSourceHeaderPreservesLeadingRoffComments(t *testing.T) {
+	header := `.\" Copyright 2007, an author
+.\"
+.\" SPDX-License-Identifier: Linux-man-pages-copyleft
+.\"
+`
+	raw := header + ".TH intro 2 2026-02-08\n.SH NAME\nintro \\- introduction\n"
+	if got := SourceHeader(raw); got != header {
+		t.Fatalf("SourceHeader() = %q, want exact source header %q", got, header)
+	}
+	if got := SourceHeader(".TH intro 2\n.SH NAME\n"); got != "" {
+		t.Fatalf("SourceHeader() without comments = %q, want empty", got)
+	}
+}
+
 func TestParse_Groff(t *testing.T) {
 	p := NewParser()
 	page, err := p.Parse(groffSample)
@@ -91,8 +106,8 @@ func TestParse_Groff(t *testing.T) {
 	if page.Title == "" {
 		t.Error("Title should not be empty")
 	}
-	if !strings.Contains(page.ContentHTML, "<h2>NAME</h2>") {
-		t.Error("ContentHTML missing NAME section header")
+	if !strings.Contains(page.ContentHTML, "<h2 id=\"name\">NAME</h2>") {
+		t.Error("ContentHTML missing anchored NAME section header")
 	}
 	if !strings.Contains(page.ContentHTML, "<strong>") {
 		t.Error("ContentHTML missing bold rendering")
@@ -129,8 +144,8 @@ func TestParse_Mdoc(t *testing.T) {
 	if page.Title != "do something useful" {
 		t.Errorf("Title = %q, want %q", page.Title, "do something useful")
 	}
-	if !strings.Contains(page.ContentHTML, "<h2>SYNOPSIS</h2>") {
-		t.Error("ContentHTML missing SYNOPSIS section")
+	if !strings.Contains(page.ContentHTML, "<h2 id=\"synopsis\">SYNOPSIS</h2>") {
+		t.Error("ContentHTML missing anchored SYNOPSIS section")
 	}
 	if !strings.Contains(page.ContentHTML, "<pre><code>") {
 		t.Error("ContentHTML missing preformatted block from Bd/Ed")

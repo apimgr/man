@@ -425,6 +425,12 @@ theme and language choices, consent categories, and validated optional
 `casman_pref_{key}` cookies, and offers a reset action. API preference
 reads return those optional cookies under `prefs`; sync exports them in the
 canonical URL and code, and imports apply valid values additively. The
+`?lang=` query parameter selects a supported language for that response; it
+persists as the one-year `lang` cookie only when that language is enabled and
+the visitor has accepted the Preferences cookie category. Without that consent,
+the query affects only the current response. Automatic selection then checks
+the `lang` cookie, the best supported `Accept-Language` value, and the configured
+default. The
 separate `/server/preferences/tokens` page manages anonymous owner credentials;
 the browser uses an HttpOnly primary-token cookie, while API routes require a
 Bearer header and ignore cookies. Token list responses stay masked, and explicit

@@ -4,70 +4,168 @@ package main
 
 import (
 	"compress/gzip"
+	"database/sql"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/casapps/casman/src/manpage"
+	"github.com/casapps/casman/src/server/data"
 	"github.com/casapps/casman/src/server/model"
 	"github.com/casapps/casman/src/server/store"
 )
 
 var (
-	dbPath    = flag.String("db", "data/manpages.db", "Path to output database")
+	dbPath    = flag.String("db", "src/server/data/manpages.db", "Path to output database")
 	sourceDir = flag.String("source", "", "Directory containing man pages to load")
 	platform  = flag.String("platform", "linux", "Platform name for loaded pages")
 	distro    = flag.String("distro", "", "Distribution name")
 	version   = flag.String("version", "", "Version string")
-	download  = flag.Bool("download", false, "Download man pages from online sources")
+	download  = flag.Bool("download", false, "Reject unverified legacy online imports")
+	samples   = flag.Bool("sample", false, "Load sample pages for development or tests")
+	verify    = flag.Bool("verify-only", false, "Verify an existing catalog database and exit")
+	compact   = flag.Bool("compact-only", false, "Compact an existing catalog database and exit")
 	verbose   = flag.Bool("verbose", false, "Verbose output")
 )
 
 func main() {
 	flag.Parse()
+	os.Exit(run())
+}
 
+func run() (status int) {
 	log.SetFlags(log.Ltime)
+	if !*verify && !*compact && !*download && *sourceDir == "" && !*samples {
+		log.Print("no input specified; pass --source, --download, --sample, --verify-only, or --compact-only")
+		return 2
+	}
 
 	// Create output directory
 	dir := filepath.Dir(*dbPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		log.Fatalf("Failed to create directory %s: %v", dir, err)
+		log.Printf("ERROR: failed to create directory %s: %v", dir, err)
+		return 1
 	}
 
 	// Open database
 	db, err := store.New(*dbPath)
 	if err != nil {
-		log.Fatalf("Failed to open database: %v", err)
+		log.Printf("ERROR: failed to open database: %v", err)
+		return 1
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			log.Printf("ERROR: failed to close database: %v", err)
+			status = 1
+		}
+	}()
+	if *verify {
+		if err := db.VerifyCatalog(); err != nil {
+			log.Printf("ERROR: catalog verification failed: %v", err)
+			return 1
+		}
+		if err := verifyCatalogProvenance(db); err != nil {
+			log.Printf("ERROR: catalog provenance verification failed: %v", err)
+			return 1
+		}
+		if err := verifySourceLicenseTexts(db); err != nil {
+			log.Printf("ERROR: catalog license verification failed: %v", err)
+			return 1
+		}
+		log.Println("Catalog verification passed")
+		return 0
+	}
+	if *compact {
+		if err := db.CompactCatalog(); err != nil {
+			log.Printf("ERROR: catalog compaction failed: %v", err)
+			return 1
+		}
+		log.Println("Catalog compaction passed")
+		return 0
+	}
 
 	if *download {
 		if err := downloadManPages(db); err != nil {
-			log.Fatalf("Failed to download man pages: %v", err)
+			log.Printf("ERROR: failed to download man pages: %v", err)
+			return 1
 		}
 	}
 
 	if *sourceDir != "" {
 		if err := loadFromDirectory(db, *sourceDir); err != nil {
-			log.Fatalf("Failed to load from directory: %v", err)
+			log.Printf("ERROR: failed to load from directory: %v", err)
+			return 1
 		}
 	}
 
-	// If no source specified, load sample pages for testing
-	if !*download && *sourceDir == "" {
-		log.Println("No source specified, loading sample man pages...")
+	if !*download && *sourceDir == "" && *samples {
+		log.Println("Loading sample man pages...")
 		if err := loadSamplePages(db); err != nil {
-			log.Fatalf("Failed to load sample pages: %v", err)
+			log.Printf("ERROR: failed to load sample pages: %v", err)
+			return 1
 		}
 	}
 
 	log.Println("Done!")
+	return 0
+}
+
+func verifyCatalogProvenance(db *store.DB) error {
+	rows, err := db.Query(`SELECT name, section, platform, language, source_raw, source_id,
+		source_notice_id, source_publisher, source_url, source_version, source_revision,
+		source_license, source_license_url, source_license_basis, source_retrieved_at,
+		source_modifications FROM manpages ORDER BY platform, name, section, language`)
+	if err != nil {
+		return fmt.Errorf("querying catalog provenance: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var count int64
+	for rows.Next() {
+		var name, section, platform, language string
+		var raw sql.NullString
+		metadata := sourceMetadata{}
+		if err := rows.Scan(&name, &section, &platform, &language, &raw,
+			&metadata.SourceID, &metadata.SourceNoticeID, &metadata.SourcePublisher,
+			&metadata.URL, &metadata.Version, &metadata.Revision, &metadata.License,
+			&metadata.LicenseURL, &metadata.LicenseBasis, &metadata.RetrievedAt,
+			&metadata.Modifications); err != nil {
+			return fmt.Errorf("reading catalog provenance: %w", err)
+		}
+		count++
+		page := fmt.Sprintf("%s(%s) platform=%s language=%s", name, section, platform, language)
+		if !sourceMetadataEligible(&metadata) {
+			return fmt.Errorf("catalog page %s has incomplete or unsupported provenance", page)
+		}
+		if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+			return fmt.Errorf("catalog page %s has no preserved source", page)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating catalog provenance: %w", err)
+	}
+	if count == 0 {
+		return fmt.Errorf("catalog has no provenance-bearing pages")
+	}
+	return nil
+}
+
+func verifySourceLicenseTexts(db *store.DB) error {
+	notices, err := db.GetSourceNotices()
+	if err != nil {
+		return err
+	}
+	for _, notice := range notices {
+		if _, ok := data.LicenseText(notice.License); !ok {
+			return fmt.Errorf("no bundled license text for %s (%s)", notice.ID, notice.License)
+		}
+	}
+	return nil
 }
 
 // loadFromDirectory loads man pages from a local directory.
@@ -100,7 +198,13 @@ func loadFromDirectory(db *store.DB, dir string) error {
 		}
 
 		// Parse the man page
-		page, err := parser.Parse(content)
+		var page *manpage.Page
+		renderedText := isRenderedTextFile(path, content)
+		if renderedText {
+			page = manpage.ParseRenderedText(content, renderedNameFromPath(path), extractSectionFromPath(path))
+		} else {
+			page, err = parser.Parse(content)
+		}
 		if err != nil {
 			log.Printf("Warning: failed to parse %s: %v", path, err)
 			return nil
@@ -117,29 +221,71 @@ func loadFromDirectory(db *store.DB, dir string) error {
 		page.Distro = *distro
 		page.Version = *version
 		page.Language = "en"
+		sourceMetadata, err := readSourceMetadata(dir, path)
+		if err != nil {
+			return fmt.Errorf("reading source metadata for %s: %w", path, err)
+		}
+		if !sourceMetadataEligible(sourceMetadata) {
+			log.Printf("Skipping %s: complete, established source provenance is required", path)
+			return nil
+		}
+		page.Version = sourceMetadata.Version
+		page.SourceID = sourceMetadata.SourceID
+		page.SourceNoticeID = sourceMetadata.SourceNoticeID
+		page.SourcePublisher = sourceMetadata.SourcePublisher
+		page.SourceURL = sourceMetadata.URL
+		page.SourceVersion = sourceMetadata.Version
+		page.SourceRevision = sourceMetadata.Revision
+		page.SourceLicense = sourceMetadata.License
+		page.SourceLicenseURL = sourceMetadata.LicenseURL
+		page.SourceLicenseBasis = sourceMetadata.LicenseBasis
+		page.SourceRetrievedAt = sourceMetadata.RetrievedAt
+		page.SourceModifications = sourceMetadata.Modifications
+		if sourceMetadata.Distro != "" {
+			page.Distro = sourceMetadata.Distro
+		}
 
 		// If name is empty, extract from filename
 		if page.Name == "" {
-			page.Name = extractNameFromPath(path)
+			if renderedText {
+				page.Name = renderedNameFromPath(path)
+			} else {
+				page.Name = extractNameFromPath(path)
+			}
 		}
 
 		// Insert into database
 		modelPage := &model.ManPage{
-			Name:            page.Name,
-			Section:         page.Section,
-			Title:           page.Title,
-			Platform:        page.Platform,
-			Distro:          page.Distro,
-			Version:         page.Version,
-			Language:        page.Language,
-			SourceFormat:    page.SourceFormat,
-			SourceRaw:       page.SourceRaw,
-			ContentHTML:     page.ContentHTML,
-			ContentText:     page.ContentText,
-			ContentMarkdown: page.ContentMarkdown,
-			Synopsis:        page.Synopsis,
-			Description:     page.Description,
-			SearchText:      page.SearchText,
+			Name:                page.Name,
+			Section:             page.Section,
+			Title:               page.Title,
+			Platform:            page.Platform,
+			Distro:              page.Distro,
+			Version:             page.Version,
+			Language:            page.Language,
+			SourceFormat:        page.SourceFormat,
+			SourceRaw:           page.SourceRaw,
+			SourceID:            page.SourceID,
+			SourceNoticeID:      page.SourceNoticeID,
+			SourcePublisher:     page.SourcePublisher,
+			SourceURL:           page.SourceURL,
+			SourceVersion:       page.SourceVersion,
+			SourceRevision:      page.SourceRevision,
+			SourceLicense:       page.SourceLicense,
+			SourceLicenseURL:    page.SourceLicenseURL,
+			SourceLicenseBasis:  page.SourceLicenseBasis,
+			SourceRetrievedAt:   page.SourceRetrievedAt,
+			SourceModifications: page.SourceModifications,
+			ContentHTML:         page.ContentHTML,
+			ContentText:         page.ContentText,
+			ContentMarkdown:     page.ContentMarkdown,
+			Synopsis:            page.Synopsis,
+			Description:         page.Description,
+			SearchText:          page.SearchText,
+		}
+		if page.SourceFormat == "text" {
+			modelPage.ContentText = ""
+			modelPage.ContentMarkdown = ""
 		}
 
 		// Convert see also
@@ -154,6 +300,16 @@ func loadFromDirectory(db *store.DB, dir string) error {
 			modelPage.SeeAlso = append(modelPage.SeeAlso, entry)
 		}
 
+		if page.SourceURL != "" {
+			existing, err := db.GetManPage(modelPage.Platform, modelPage.Section, modelPage.Name)
+			if err != nil {
+				return fmt.Errorf("checking catalog provenance for %s(%s): %w", modelPage.Name, modelPage.Section, err)
+			}
+			if existing != nil && existing.SourceURL != modelPage.SourceURL {
+				log.Printf("Warning: preserving existing %s(%s) on %s; source collision from %s was not imported", modelPage.Name, modelPage.Section, modelPage.Platform, modelPage.SourceURL)
+				return nil
+			}
+		}
 		if err := db.InsertManPage(modelPage); err != nil {
 			log.Printf("Warning: failed to insert %s: %v", page.Name, err)
 		}
@@ -162,8 +318,72 @@ func loadFromDirectory(db *store.DB, dir string) error {
 	})
 }
 
+type sourceMetadata struct {
+	SourceID        string `json:"source_id"`
+	SourceNoticeID  string `json:"source_notice_id"`
+	SourcePublisher string `json:"source_publisher"`
+	URL             string `json:"source_url"`
+	Version         string `json:"source_version"`
+	Revision        string `json:"source_revision"`
+	License         string `json:"source_license"`
+	LicenseURL      string `json:"source_license_url"`
+	LicenseBasis    string `json:"source_license_basis"`
+	RetrievedAt     string `json:"source_retrieved_at"`
+	Modifications   string `json:"source_modifications"`
+	Distro          string `json:"distro"`
+}
+
+func sourceMetadataEligible(metadata *sourceMetadata) bool {
+	if metadata == nil || metadata.SourceID == "" || metadata.SourcePublisher == "" ||
+		metadata.Version == "" || metadata.Revision == "" || metadata.URL == "" ||
+		metadata.License == "" || metadata.LicenseURL != "https://spdx.org/licenses/"+metadata.License+".html" ||
+		metadata.LicenseBasis == "" || metadata.RetrievedAt == "" || metadata.Modifications == "" {
+		return false
+	}
+	if metadata.SourceNoticeID != metadata.SourceID+":"+metadata.License ||
+		!strings.HasPrefix(metadata.URL, "https://") {
+		return false
+	}
+	if _, err := time.Parse(time.RFC3339, metadata.RetrievedAt); err != nil {
+		return false
+	}
+	if metadata.LicenseBasis != "SPDX-License-Identifier" && metadata.LicenseBasis != "canonical-license-text" && metadata.LicenseBasis != "upstream-project-default" && metadata.LicenseBasis != "page-license-statement" {
+		return false
+	}
+	switch metadata.License {
+	case "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "BSD-4-Clause-UC", "ISC", "0BSD", "Zlib", "Apache-2.0", "CC0-1.0", "EUPL-1.2", "GPL-1.0-or-later", "GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-or-later", "LGPL-2.1-or-later", "GFDL-1.3-or-later", "Linux-man-pages-copyleft", "Linux-man-pages-copyleft-var", "Linux-man-pages-copyleft-2-para":
+		return true
+	default:
+		return false
+	}
+}
+
+func readSourceMetadata(sourceRoot, pagePath string) (*sourceMetadata, error) {
+	relativePath, err := filepath.Rel(sourceRoot, pagePath)
+	if err != nil {
+		return nil, err
+	}
+	metadataPath := filepath.Join(sourceRoot, "_metadata", relativePath+".json")
+	content, err := os.ReadFile(metadataPath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var metadata sourceMetadata
+	if err := json.Unmarshal(content, &metadata); err != nil {
+		return nil, err
+	}
+	return &metadata, nil
+}
+
 // isManPageFile checks if a file is a man page.
 func isManPageFile(path string) bool {
+	normalizedPath := filepath.ToSlash(path)
+	if strings.Contains(normalizedPath, "/_metadata/") || strings.HasPrefix(normalizedPath, "_metadata/") {
+		return false
+	}
 	ext := filepath.Ext(path)
 
 	// Check for compressed files
@@ -194,24 +414,47 @@ func isManPageFile(path string) bool {
 	return false
 }
 
+func isRenderedTextFile(path, content string) bool {
+	dir := filepath.Base(filepath.Dir(path))
+	if len(dir) != 1 || dir[0] < '1' || dir[0] > '9' {
+		return false
+	}
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, ".TH ") || strings.HasPrefix(line, ".Dd ") ||
+			strings.HasPrefix(line, ".Dt ") || strings.HasPrefix(line, ".SH ") {
+			return false
+		}
+	}
+	return true
+}
+
 // readManPage reads a man page file, handling compression.
 func readManPage(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var reader io.Reader = f
 
 	// Handle gzip compression
 	if strings.HasSuffix(path, ".gz") {
-		gzReader, err := gzip.NewReader(f)
-		if err != nil {
+		var signature [2]byte
+		if _, err := f.ReadAt(signature[:], 0); err != nil {
 			return "", err
 		}
-		defer gzReader.Close()
-		reader = gzReader
+		if signature == [2]byte{0x1f, 0x8b} {
+			gzReader, err := gzip.NewReader(f)
+			if err != nil {
+				return "", err
+			}
+			defer func() { _ = gzReader.Close() }()
+			reader = gzReader
+		}
+	} else if strings.HasSuffix(path, ".bz2") || strings.HasSuffix(path, ".xz") {
+		return "", fmt.Errorf("unsupported compression format: %s", filepath.Ext(path))
 	}
 
 	content, err := io.ReadAll(reader)
@@ -220,6 +463,10 @@ func readManPage(path string) (string, error) {
 	}
 
 	return string(content), nil
+}
+
+func renderedNameFromPath(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".gz")
 }
 
 // extractSectionFromPath extracts the section number from a file path.
@@ -278,128 +525,12 @@ func extractNameFromPath(path string) string {
 	return base
 }
 
-// downloadManPages downloads man pages from online sources.
+// downloadManPages rejects the legacy unverified mirror import path.
 func downloadManPages(db *store.DB) error {
-	log.Println("Downloading man pages from online sources...")
-
-	// Download Linux man pages from man7.org
-	if err := downloadMan7Pages(db); err != nil {
-		log.Printf("Warning: man7.org download failed: %v", err)
+	if db == nil {
+		return fmt.Errorf("legacy mirror import requires a database")
 	}
-
-	return nil
-}
-
-// downloadMan7Pages downloads pages from man7.org.
-func downloadMan7Pages(db *store.DB) error {
-	// List of essential man pages to download
-	pages := []struct {
-		name    string
-		section string
-	}{
-		{"ls", "1"}, {"cat", "1"}, {"grep", "1"}, {"find", "1"}, {"chmod", "1"},
-		{"chown", "1"}, {"cp", "1"}, {"mv", "1"}, {"rm", "1"}, {"mkdir", "1"},
-		{"rmdir", "1"}, {"pwd", "1"}, {"cd", "1"}, {"echo", "1"}, {"date", "1"},
-		{"head", "1"}, {"tail", "1"}, {"wc", "1"}, {"sort", "1"}, {"uniq", "1"},
-		{"cut", "1"}, {"paste", "1"}, {"tr", "1"}, {"sed", "1"}, {"awk", "1"},
-		{"diff", "1"}, {"patch", "1"}, {"tar", "1"}, {"gzip", "1"}, {"bzip2", "1"},
-		{"ssh", "1"}, {"scp", "1"}, {"rsync", "1"}, {"wget", "1"}, {"curl", "1"},
-		{"ps", "1"}, {"top", "1"}, {"kill", "1"}, {"man", "1"}, {"less", "1"},
-		{"more", "1"}, {"vi", "1"}, {"vim", "1"}, {"nano", "1"}, {"touch", "1"},
-		{"ln", "1"}, {"du", "1"}, {"df", "1"}, {"mount", "8"}, {"umount", "8"},
-		{"open", "2"}, {"read", "2"}, {"write", "2"}, {"close", "2"}, {"fork", "2"},
-		{"exec", "3"}, {"exit", "3"}, {"malloc", "3"}, {"free", "3"}, {"printf", "3"},
-	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	parser := manpage.NewParser()
-
-	for _, p := range pages {
-		url := fmt.Sprintf("https://man7.org/linux/man-pages/man%s/%s.%s.html", p.section, p.name, p.section)
-
-		if *verbose {
-			log.Printf("Downloading: %s", url)
-		}
-
-		resp, err := client.Get(url)
-		if err != nil {
-			log.Printf("Warning: failed to download %s: %v", p.name, err)
-			continue
-		}
-
-		if resp.StatusCode != 200 {
-			resp.Body.Close()
-			log.Printf("Warning: %s returned %d", p.name, resp.StatusCode)
-			continue
-		}
-
-		content, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			log.Printf("Warning: failed to read %s: %v", p.name, err)
-			continue
-		}
-
-		// man7.org returns HTML, but we need the raw source
-		// For now, store the HTML as-is and create a basic text version
-		htmlContent := string(content)
-
-		// Create a model page
-		modelPage := &model.ManPage{
-			Name:        p.name,
-			Section:     p.section,
-			Title:       fmt.Sprintf("%s - Linux man page", p.name),
-			Platform:    "linux",
-			Distro:      "man-pages",
-			Language:    "en",
-			SourceURL:   url,
-			ContentHTML: htmlContent,
-		}
-
-		// Try to parse as groff to generate proper content
-		// First, try to get the raw source
-		rawURL := fmt.Sprintf("https://git.kernel.org/pub/scm/docs/man-pages/man-pages.git/plain/man%s/%s.%s", p.section, p.name, p.section)
-		rawResp, err := client.Get(rawURL)
-		if err == nil && rawResp.StatusCode == 200 {
-			rawContent, _ := io.ReadAll(rawResp.Body)
-			rawResp.Body.Close()
-
-			page, err := parser.Parse(string(rawContent))
-			if err == nil {
-				modelPage.Title = page.Title
-				modelPage.Synopsis = page.Synopsis
-				modelPage.Description = page.Description
-				modelPage.SourceFormat = page.SourceFormat
-				modelPage.SourceRaw = page.SourceRaw
-				modelPage.ContentHTML = page.ContentHTML
-				modelPage.ContentText = page.ContentText
-				modelPage.ContentMarkdown = page.ContentMarkdown
-				modelPage.SearchText = page.SearchText
-
-				for _, ref := range page.SeeAlso {
-					entry := model.SeeAlsoEntry{Name: ref}
-					if idx := strings.Index(ref, "("); idx > 0 {
-						entry.Name = ref[:idx]
-						if endIdx := strings.Index(ref, ")"); endIdx > idx {
-							entry.Section = ref[idx+1 : endIdx]
-						}
-					}
-					modelPage.SeeAlso = append(modelPage.SeeAlso, entry)
-				}
-			}
-		} else if rawResp != nil {
-			rawResp.Body.Close()
-		}
-
-		if err := db.InsertManPage(modelPage); err != nil {
-			log.Printf("Warning: failed to insert %s: %v", p.name, err)
-		}
-
-		// Rate limit
-		time.Sleep(100 * time.Millisecond)
-	}
-
-	return nil
+	return fmt.Errorf("unverified online downloads are disabled; use scripts/build_catalog.sh to import pinned, license-verified sources")
 }
 
 // loadSamplePages loads a set of sample man pages for testing.

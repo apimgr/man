@@ -1,0 +1,132 @@
+{{define "content"}}
+<div class="container container-sm">
+    <header class="page-header">
+        <h1 class="page-title">{{.Title}}</h1>
+        <p class="page-lead">{{t .Lang "server_ui.contact_lead"}}</p>
+    </header>
+    {{if .Success}}
+    <section class="section-card" aria-labelledby="contact-success-heading" role="status" aria-live="polite">
+        <h2 id="contact-success-heading">{{t .Lang "server_ui.report_received"}}</h2>
+        <p>{{.Success}}</p>
+        <p><a href="{{path .SecurityURL}}">{{t .Lang "server_ui.security_reporting_info"}}</a></p>
+    </section>
+    {{else}}
+    {{if .Error}}<section class="section-card" aria-labelledby="contact-error-heading" role="alert"><h2 id="contact-error-heading">{{t .Lang "server_ui.submission_issue"}}</h2><p class="error-message" id="contact-validation-error">{{.Error}}</p></section>{{end}}
+    {{if eq .Step "review"}}
+    <section class="section-card" aria-labelledby="review-heading">
+        <h2 id="review-heading">{{t .Lang "server_ui.review_report"}}</h2>
+        <p><strong>{{t .Lang "server_ui.email"}}</strong> {{index .Values "email"}}</p>
+        {{if .SecurityMode}}
+        <p><strong>{{t .Lang "server_ui.summary"}}</strong> {{index .Values "summary"}}</p>
+        {{else}}
+        <p><strong>{{t .Lang "server_ui.type"}}</strong> {{index .Values "type"}}</p>
+        <p><strong>{{t .Lang "server_ui.subject"}}</strong> {{index .Values "subject"}}</p>
+        {{end}}
+        <form method="post" action="{{path "/server/contact"}}">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <input type="hidden" name="form_token" value="{{.FormToken}}">
+            <input type="hidden" name="step" value="confirm">
+            <input type="hidden" name="review_token" value="{{.ReviewToken}}">
+            <input type="hidden" name="security_id" value="{{.SecurityID}}">
+            {{if not .SecurityMode}}<input type="hidden" name="type" value="{{index .Values "type"}}">{{end}}
+            {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{index $.Values .Name}}">{{end}}
+            <div class="form-group"><label class="form-group-label"><input class="check-box" type="checkbox" name="confirmed" required> {{t .Lang "server_ui.confirm_email"}}</label></div>
+            <div class="form-actions">
+                <button class="btn btn-primary" type="submit">{{t .Lang "server_ui.confirm"}}</button>
+            </div>
+        </form>
+        <form method="post" action="{{path "/server/contact"}}">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <input type="hidden" name="form_token" value="{{.FormToken}}">
+            <input type="hidden" name="step" value="edit">
+            <input type="hidden" name="security_id" value="{{.SecurityID}}">
+            {{if not .SecurityMode}}<input type="hidden" name="type" value="{{index .Values "type"}}">{{end}}
+            {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{index $.Values .Name}}">{{end}}
+            <button class="btn" type="submit">{{t .Lang "server_ui.edit"}}</button>
+        </form>
+    </section>
+    {{else if .ChooseType}}
+    <section class="section-card" aria-labelledby="report-type-heading">
+        <h2 id="report-type-heading">{{t .Lang "server_ui.choose_report_type"}}</h2>
+        <nav aria-label="{{t .Lang "server_ui.report_type"}}">
+        <ul>
+            <li><a href="{{path "/server/contact"}}?type=abuse">{{t .Lang "server_ui.report_abuse"}}</a></li>
+            <li><a href="{{path "/server/contact"}}?type=dmca">{{t .Lang "server_ui.send_dmca"}}</a></li>
+            <li><a href="{{path "/server/contact"}}?type=privacy">{{t .Lang "server_ui.privacy_request"}}</a></li>
+        </ul>
+        </nav>
+    </section>
+    <section class="section-card" aria-labelledby="security-issues-heading">
+        <h2 id="security-issues-heading">{{t .Lang "server_ui.security_issues"}}</h2>
+        <p>{{t .Lang "server_ui.security_policy_intro"}} <a href="{{path "/server/security"}}">/server/security</a>.</p>
+    </section>
+    <section class="section-card" aria-labelledby="abuse-reports-heading">
+        <h2 id="abuse-reports-heading">{{t .Lang "server_ui.abuse_reports"}}</h2>
+        <p>{{t .Lang "server_ui.abuse_report_description"}}{{if .AbuseEmail}} {{t .Lang "server_ui.or_email"}} <a href="mailto:{{.AbuseEmail}}">{{.AbuseEmail}}</a>.{{end}}</p>
+    </section>
+    {{else}}
+    <section class="section-card" aria-labelledby="contact-form-heading">
+    <h2 id="contact-form-heading">{{t .Lang "server_ui.submit_report"}}</h2>
+    <form method="post" action="{{path "/server/contact"}}">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="form_token" value="{{.FormToken}}">
+        {{if eq .CaptchaProvider "simple"}}<input type="hidden" name="captcha_id" value="{{.CaptchaID}}">{{end}}
+        <input type="hidden" name="step" value="submit">
+        {{if not .SecurityMode}}<input type="hidden" name="type" value="{{index .Values "type"}}">{{end}}
+        {{if .SecurityMode}}<input type="hidden" name="security_id" value="{{.SecurityID}}">{{end}}
+        <label class="contact-honeypot" aria-hidden="true" tabindex="-1">{{t .Lang "server_ui.leave_empty"}} <input type="text" name="website" autocomplete="off" tabindex="-1"></label>
+        {{range .Fields}}
+        {{$field := .}}
+        <div class="form-group">
+            {{if eq .Type "checkbox"}}
+            <label class="form-group-label"><input class="check-box" type="checkbox" name="{{.Name}}" value="true"{{if eq (index $.Values .Name) "true"}} checked{{end}}{{if .Required}} required{{end}}{{if index $.InvalidFields .Name}} aria-invalid="true" aria-describedby="contact-validation-error"{{end}}> {{.Label}}</label>
+            {{else}}
+            <label class="form-group-label" for="field-{{.Name}}">{{.Label}}{{if .Required}} <span aria-label="{{t $.Lang "server_ui.required"}}">*</span>{{end}}</label>
+            {{if eq .Type "textarea"}}
+            <textarea class="input" id="field-{{.Name}}" name="{{.Name}}"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if index $.InvalidFields .Name}} aria-invalid="true" aria-describedby="contact-validation-error"{{end}}>{{index $.Values .Name}}</textarea>
+            {{else if eq .Type "select"}}
+            <select class="input" id="field-{{.Name}}" name="{{.Name}}"{{if .Required}} required{{end}}{{if index $.InvalidFields .Name}} aria-invalid="true" aria-describedby="contact-validation-error"{{end}}>
+                <option value="">{{t $.Lang "server_ui.choose"}}</option>
+                {{range $index, $option := .Options}}<option value="{{$option}}"{{if eq (index $.Values $field.Name) $option}} selected{{end}}>{{index $field.OptionLabels $index}}</option>{{end}}
+            </select>
+            {{else}}
+            <input class="input" id="field-{{.Name}}" type="{{.Type}}" name="{{.Name}}" value="{{index $.Values .Name}}"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if index $.InvalidFields .Name}} aria-invalid="true" aria-describedby="contact-validation-error"{{end}}>
+            {{end}}
+            {{end}}
+        </div>
+        {{end}}
+        <div class="form-group">
+            {{if eq .CaptchaProvider "simple"}}
+            <label class="form-group-label" for="captcha">{{tf .Lang "server_ui.verification" "challenge" .Challenge}}</label>
+            <input class="input" id="captcha" name="captcha" inputmode="numeric" required>
+            {{else if eq .CaptchaProvider "recaptcha"}}
+            <script src="https://www.google.com/recaptcha/api.js" async defer></script>
+            <div class="g-recaptcha" data-sitekey="{{.CaptchaSiteKey}}"></div>
+            <noscript>
+                <input type="hidden" name="captcha_id" value="{{.CaptchaID}}">
+                <label class="form-group-label" for="captcha">{{tf .Lang "server_ui.verification" "challenge" .Challenge}}</label>
+                <input class="input" id="captcha" name="captcha" inputmode="numeric" required>
+            </noscript>
+            {{else if eq .CaptchaProvider "hcaptcha"}}
+            <script src="https://js.hcaptcha.com/1/api.js" async defer></script>
+            <div class="h-captcha" data-sitekey="{{.CaptchaSiteKey}}"></div>
+            <noscript>
+                <input type="hidden" name="captcha_id" value="{{.CaptchaID}}">
+                <label class="form-group-label" for="captcha">{{tf .Lang "server_ui.verification" "challenge" .Challenge}}</label>
+                <input class="input" id="captcha" name="captcha" inputmode="numeric" required>
+            </noscript>
+            {{end}}
+        </div>
+        <button class="btn btn-primary" type="submit">{{t .Lang "server_ui.review_report_button"}}</button>
+    </form>
+    </section>
+    {{if not .SecurityMode}}
+    <section class="section-card" aria-labelledby="security-issues-form-heading">
+        <h2 id="security-issues-form-heading">{{t .Lang "server_ui.security_issues"}}</h2>
+        <p>{{t .Lang "server_ui.security_policy_intro"}} <a href="{{path "/server/security"}}">/server/security</a>.</p>
+    </section>
+    {{end}}
+    {{end}}
+    {{end}}
+</div>
+{{end}}

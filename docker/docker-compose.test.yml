@@ -3,19 +3,39 @@
 # FOR AI AND AUTOMATED TESTING - This is the ONLY docker-compose file AI may use.
 # MUST be copied to temp directory before use - NEVER run from project directory.
 
-name: casman-test
+name: casman
+
+x-logging: &default-logging
+  options:
+    max-size: '5m'
+    max-file: '1'
+  driver: json-file
 
 services:
   casman:
-    image: ghcr.io/casapps/casman:latest
-    container_name: casman-test
+    image: ghcr.io/casapps/casman:devel
+    container_name: casman-app
+    hostname: casman
     restart: "no"
+    pull_policy: always
+    logging: *default-logging
     environment:
-      - MODE=development
-      - DEBUG=true
-      - TZ=America/New_York
+      PORT: 80
+      DEBUG: true
+      MODE: development
+      TZ: ${TZ:-America/New_York}
+      CACHE_URL: valkey://casman-cache:6379
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/casman", "--status"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    depends_on:
+      casman-cache:
+        condition: service_healthy
     ports:
-      - "64581:80"
+      - "172.17.0.1:${CASMAN_TEST_PORT:-64581}:80"
     volumes:
       # CRITICAL: ./rootfs/ must resolve to $TEMP_DIR/rootfs/, NOT project directory
       # This file MUST be copied to a temp directory before running
@@ -23,9 +43,26 @@ services:
       - ./volumes/config:/config
       - ./volumes/data:/data
     networks:
-      - casman-test
+      - casman
+
+  casman-cache:
+    image: valkey/valkey:alpine
+    pull_policy: always
+    container_name: casman-cache
+    restart: "no"
+    logging: *default-logging
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - casman
 
 networks:
-  casman-test:
-    name: casman-test
+  casman:
+    name: casman
     external: false

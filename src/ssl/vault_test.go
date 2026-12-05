@@ -1,23 +1,25 @@
 package ssl
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"testing"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/casapps/casman/src/secret"
+	"github.com/casapps/casman/src/server/store"
 )
 
 func newTestVault(t *testing.T) *Vault {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := store.OpenSQLiteFile(filepath.Join(t.TempDir(), "users.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 
 	sealer, err := secret.LoadOrCreate(t.TempDir())
 	if err != nil {
@@ -29,6 +31,60 @@ func newTestVault(t *testing.T) *Vault {
 		t.Fatalf("vault: %v", err)
 	}
 	return v
+}
+
+func TestVaultReencryptsAndFallbackLoadsUseCurrentKey(t *testing.T) {
+	db, err := store.OpenSQLiteFile(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	oldKey := bytes.Repeat([]byte{0x21}, 32)
+	newKey := bytes.Repeat([]byte{0x32}, 32)
+	oldVault, err := secret.NewVault(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newVault, err := secret.NewVault(newKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := NewVault(db, oldVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Save("cloudflare", map[string]string{"token": "provider-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.ReencryptAll(newVault.WithPrevious(oldVault)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vault.Load("cloudflare"); err != nil || got["token"] != "provider-secret" {
+		t.Fatalf("migrated credentials = %#v, %v", got, err)
+	}
+	oldCipher, err := oldVault.Encrypt([]byte(`{"token":"stale-secret"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO ssl_credentials(provider,ciphertext) VALUES('stale',?)`, oldCipher)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vault.Load("stale"); err != nil || got["token"] != "stale-secret" {
+		t.Fatalf("grace-period credential = %#v, %v", got, err)
+	}
+	var rewritten []byte
+	if err := db.QueryRow(`SELECT ciphertext FROM ssl_credentials WHERE provider='stale'`).Scan(&rewritten); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldVault.Decrypt(rewritten); err == nil {
+		t.Fatal("fallback read left credential encrypted with previous key")
+	}
+	if plain, err := newVault.Decrypt(rewritten); err != nil || string(plain) != `{"token":"stale-secret"}` {
+		t.Fatalf("rewritten credential ciphertext = %q, %v", plain, err)
+	}
 }
 
 func TestVault_SaveLoadRoundTrip(t *testing.T) {

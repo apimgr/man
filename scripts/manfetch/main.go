@@ -54,6 +54,59 @@ type ManPage struct {
 	URL      string
 }
 
+const (
+	ubuntuManpageRelease = "stonking"
+	freeBSDManpath       = "FreeBSD 15.1-RELEASE"
+	openBSDManpath       = "OpenBSD-8.0"
+	netBSDManpath        = "NetBSD-11.1"
+)
+
+func ubuntuSectionURL(section string) string {
+	return fmt.Sprintf("https://manpages.ubuntu.com/manpages/%s/man%s/", ubuntuManpageRelease, section)
+}
+
+func ubuntuPageURL(section, name string) string {
+	return fmt.Sprintf("https://manpages.ubuntu.com/manpages/%s/man%s/%s.%s.html", ubuntuManpageRelease, section, name, section)
+}
+
+func freeBSDIndexURL(section string) string {
+	manpath := strings.ReplaceAll(freeBSDManpath, " ", "+")
+	return fmt.Sprintf("https://man.freebsd.org/cgi/man.cgi?manpath=%s&apropos=2&sektion=%s", manpath, section)
+}
+
+func freeBSDPageURL(section, name string) string {
+	manpath := strings.ReplaceAll(freeBSDManpath, " ", "+")
+	return fmt.Sprintf("https://man.freebsd.org/cgi/man.cgi?query=%s&sektion=%s&manpath=%s&format=ascii", name, section, manpath)
+}
+
+func openBSDIndexURL(section string) string {
+	return fmt.Sprintf("https://man.openbsd.org/?query=&sec=%s&manpath=%s&arch=amd64", section, openBSDManpath)
+}
+
+func openBSDPageURL(section, name string) string {
+	return fmt.Sprintf("https://man.openbsd.org/%s.%s?query=&sec=%s&manpath=%s&arch=amd64&format=ascii", name, section, section, openBSDManpath)
+}
+
+func netBSDIndexURL(section string) string {
+	return fmt.Sprintf("https://man.netbsd.org/cgi-bin/man-cgi?++%s+%s", netBSDManpath, section)
+}
+
+func netBSDPageURL(section, name string) string {
+	return fmt.Sprintf("https://man.netbsd.org/cgi-bin/man-cgi?%s+%s+%s+text", name, netBSDManpath, section)
+}
+
+func parseNetBSDPageNames(body []byte, section string) []string {
+	pattern := `<a href="[^"]*\?([^+"]+)\+` + regexp.QuoteMeta(netBSDManpath) + `\+` + regexp.QuoteMeta(section) + `"`
+	matches := regexp.MustCompile(pattern).FindAllSubmatch(body, -1)
+	names := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if len(match) > 1 && len(match[1]) > 0 {
+			names = append(names, string(match[1]))
+		}
+	}
+	return names
+}
+
 // Stats tracks download statistics.
 type Stats struct {
 	Total      int64
@@ -224,7 +277,7 @@ func listLinuxPages() ([]ManPage, error) {
 		}
 
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 
 		// Pattern: href='/pub/scm/docs/man-pages/man-pages.git/tree/man/man1/getent.1'>getent.1</a>
 		re := regexp.MustCompile(`href='[^']*man-pages\.git/tree/man/man` + section + `/([^']+)\.` + section + `'>`)
@@ -252,9 +305,9 @@ func listLinuxPages() ([]ManPage, error) {
 		time.Sleep(*rateLimit)
 	}
 
-	// Source 2: manpages.ubuntu.com for comprehensive coverage
+	// Source 2: manpages.ubuntu.com for the current stable Ubuntu release
 	for _, section := range sections {
-		url := fmt.Sprintf("https://manpages.ubuntu.com/manpages/jammy/man%s/", section)
+		url := ubuntuSectionURL(section)
 
 		resp, err := client.Get(url)
 		if err != nil {
@@ -263,7 +316,7 @@ func listLinuxPages() ([]ManPage, error) {
 		}
 
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 
 		// Pattern: <a href="ls.1.html">ls.1.html</a>
 		re := regexp.MustCompile(`<a href="([^"]+)\.` + section + `\.html">`)
@@ -283,7 +336,7 @@ func listLinuxPages() ([]ManPage, error) {
 				Name:     name,
 				Section:  section,
 				Platform: "linux",
-				URL:      fmt.Sprintf("https://manpages.ubuntu.com/manpages/jammy/man%s/%s.%s.html", section, name, section),
+				URL:      ubuntuPageURL(section, name),
 			})
 			mu.Unlock()
 			count++
@@ -309,7 +362,7 @@ func listFreeBSDPages() ([]ManPage, error) {
 
 	for _, section := range sections {
 		// FreeBSD man page index
-		url := fmt.Sprintf("https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.0-RELEASE&apropos=2&sektion=%s", section)
+		url := freeBSDIndexURL(section)
 
 		resp, err := client.Get(url)
 		if err != nil {
@@ -318,7 +371,7 @@ func listFreeBSDPages() ([]ManPage, error) {
 		}
 
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 
 		// Parse HTML for man page links
 		// Pattern: <a href="man.cgi?query=ls&amp;sektion=1...">ls(1)</a>
@@ -337,7 +390,7 @@ func listFreeBSDPages() ([]ManPage, error) {
 				Name:     name,
 				Section:  section,
 				Platform: "freebsd",
-				URL:      fmt.Sprintf("https://man.freebsd.org/cgi/man.cgi?query=%s&sektion=%s&manpath=FreeBSD+14.0-RELEASE&format=ascii", name, section),
+				URL:      freeBSDPageURL(section, name),
 			})
 		}
 
@@ -361,7 +414,7 @@ func listOpenBSDPages() ([]ManPage, error) {
 
 	for _, section := range sections {
 		// OpenBSD man page index - they have nice listings
-		url := fmt.Sprintf("https://man.openbsd.org/?query=&sec=%s&manpath=OpenBSD-current&arch=amd64", section)
+		url := openBSDIndexURL(section)
 
 		resp, err := client.Get(url)
 		if err != nil {
@@ -370,7 +423,7 @@ func listOpenBSDPages() ([]ManPage, error) {
 		}
 
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 
 		// Parse for man page links - pattern: <a href="/ls.1">ls(1)</a>
 		re := regexp.MustCompile(`<a href="/([^"]+)\.` + section + `">`)
@@ -388,7 +441,7 @@ func listOpenBSDPages() ([]ManPage, error) {
 				Name:     name,
 				Section:  section,
 				Platform: "openbsd",
-				URL:      fmt.Sprintf("https://man.openbsd.org/%s.%s?query=&sec=%s&manpath=OpenBSD-current&arch=amd64&format=ascii", name, section, section),
+				URL:      openBSDPageURL(section, name),
 			})
 		}
 
@@ -412,7 +465,7 @@ func listNetBSDPages() ([]ManPage, error) {
 
 	for _, section := range sections {
 		// NetBSD man page search
-		url := fmt.Sprintf("https://man.netbsd.org/cgi-bin/man-cgi?++NetBSD-current+%s", section)
+		url := netBSDIndexURL(section)
 
 		resp, err := client.Get(url)
 		if err != nil {
@@ -421,15 +474,10 @@ func listNetBSDPages() ([]ManPage, error) {
 		}
 
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		// Parse for man page links
-		re := regexp.MustCompile(`<a href="[^"]*\?([^+"]+)\+NetBSD-current\+` + section + `"`)
-		matches := re.FindAllStringSubmatch(string(body), -1)
+		_ = resp.Body.Close()
 
 		seen := make(map[string]bool)
-		for _, m := range matches {
-			name := m[1]
+		for _, name := range parseNetBSDPageNames(body, section) {
 			if seen[name] || name == "" {
 				continue
 			}
@@ -439,7 +487,7 @@ func listNetBSDPages() ([]ManPage, error) {
 				Name:     name,
 				Section:  section,
 				Platform: "netbsd",
-				URL:      fmt.Sprintf("https://man.netbsd.org/cgi-bin/man-cgi?%s+NetBSD-current+%s+text", name, section),
+				URL:      netBSDPageURL(section, name),
 			})
 		}
 
@@ -523,7 +571,7 @@ func downloadPage(client *http.Client, page ManPage) string {
 		log.Printf("[%s] Failed to download %s: %v", page.Platform, page.Name, err)
 		return "failed"
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
 		if *verbose {
@@ -572,7 +620,7 @@ func downloadPage(client *http.Client, page ManPage) string {
 	}
 
 	// Remove existing file/symlink if any
-	os.Remove(targetPath)
+	_ = os.Remove(targetPath)
 
 	// Create relative symlink
 	// From: src/data/man/linux/1/ls

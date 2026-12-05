@@ -162,11 +162,11 @@ func (u *Updater) Update(ctx context.Context) (*UpdateInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("download failed: %w", err)
 	}
-	defer os.Remove(tmpPath)
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	// Make executable (Unix)
 	if runtime.GOOS != "windows" {
-		if err := os.Chmod(tmpPath, 0755); err != nil {
+		if err := os.Chmod(tmpPath, 0o755); err != nil {
 			return nil, fmt.Errorf("failed to set permissions: %w", err)
 		}
 	}
@@ -211,7 +211,7 @@ func (u *Updater) fetchRelease(ctx context.Context) (*Release, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		// No releases available
@@ -275,7 +275,7 @@ func (u *Updater) download(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download failed: %d", resp.StatusCode)
@@ -290,13 +290,13 @@ func (u *Updater) download(ctx context.Context, url string) (string, error) {
 
 	// Download with progress
 	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
 
 	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
 
@@ -309,7 +309,7 @@ func VerifyChecksum(filePath, expectedHash string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
@@ -331,6 +331,57 @@ func GetBinaryName() string {
 		name += ".exe"
 	}
 	return name
+}
+
+func serverRestartArgs(args []string) []string {
+	filtered := make([]string, 0, len(args))
+	for index := 0; index < len(args); index++ {
+		argument := args[index]
+		if argument == "--update=branch" {
+			if index+1 < len(args) {
+				index++
+			}
+			continue
+		}
+		if strings.HasPrefix(argument, "--update=") {
+			continue
+		}
+		if argument == "--update" {
+			if index+1 < len(args) {
+				next := args[index+1]
+				switch next {
+				case "yes", "check", "rollback", "branch":
+					index++
+					if next == "branch" && index+1 < len(args) {
+						index++
+					}
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(argument, "--maintenance=") && strings.TrimPrefix(argument, "--maintenance=") == "update" {
+			index += min(2, len(args)-index-1)
+			if index+1 < len(args) && (args[index+1] == "yes" || args[index+1] == "check" || args[index+1] == "rollback" || args[index+1] == "branch") {
+				index++
+				if args[index] == "branch" && index+1 < len(args) {
+					index++
+				}
+			}
+			continue
+		}
+		if argument == "--maintenance" && index+1 < len(args) && args[index+1] == "update" {
+			index += 2
+			if index < len(args) && (args[index] == "yes" || args[index] == "check" || args[index] == "rollback" || args[index] == "branch") {
+				if args[index] == "branch" && index+1 < len(args) {
+					index++
+				}
+				index++
+			}
+			continue
+		}
+		filtered = append(filtered, argument)
+	}
+	return filtered
 }
 
 // RestartSelf restarts the current process after update.

@@ -1,0 +1,354 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/casapps/casman/src/client/permissions"
+	"gopkg.in/yaml.v3"
+)
+
+type clientConfigFile map[string]any
+
+func defaultClientConfig() clientConfigFile {
+	return clientConfigFile{
+		"server":  map[string]any{"primary": "", "api_version": "v1", "timeout": "30s", "retry": 3, "retry_delay": "1s"},
+		"auth":    map[string]any{"token": "", "token_file": ""},
+		"output":  map[string]any{"format": "table", "color": "auto", "pager": "auto", "quiet": false, "verbose": false},
+		"tui":     map[string]any{"enabled": true, "theme": "dark", "mouse": true, "unicode": true, "accessible": false},
+		"display": map[string]any{"mode": "auto"},
+		"logging": map[string]any{
+			"level": "warn", "file": "", "rotate": "weekly,50MB", "keep": "none",
+		},
+		"cache":    map[string]any{"enabled": true, "ttl": "5m", "max_size": "100MB"},
+		"debug":    false,
+		"defaults": map[string]any{"lang": "auto", "limit": 20},
+		"update":   map[string]any{"auto": false, "check_interval": "per_invocation"},
+	}
+}
+
+func defaultClientConfigPath() (string, error) {
+	var root string
+	if runtime.GOOS == "windows" {
+		root = os.Getenv("APPDATA")
+		if root == "" {
+			return "", errors.New("APPDATA is not set")
+		}
+	} else {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		root = filepath.Join(home, ".config")
+	}
+	return filepath.Join(root, "casapps", "casman", "cli.yml"), nil
+}
+
+func defaultClientCacheDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		root := os.Getenv("LOCALAPPDATA")
+		if root == "" {
+			return "", errors.New("LOCALAPPDATA is not set")
+		}
+		return filepath.Join(root, "casapps", "casman", "cache"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".cache", "casapps", "casman"), nil
+}
+
+func defaultClientDataDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		root := os.Getenv("LOCALAPPDATA")
+		if root == "" {
+			return "", errors.New("LOCALAPPDATA is not set")
+		}
+		return filepath.Join(root, "casapps", "casman", "data"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "share", "casapps", "casman"), nil
+}
+
+func ensureClientRuntimeDirs() error {
+	cacheDir, err := defaultClientCacheDir()
+	if err != nil {
+		return err
+	}
+	dataDir, err := defaultClientDataDir()
+	if err != nil {
+		return err
+	}
+	logFile, err := defaultClientLogFile()
+	if err != nil {
+		return err
+	}
+	configDir, err := defaultClientConfigPath()
+	if err != nil {
+		return err
+	}
+	directories := []string{filepath.Dir(configDir), dataDir, cacheDir, filepath.Dir(logFile)}
+	for _, directory := range directories {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return fmt.Errorf("create CLI runtime directory %s: %w", directory, err)
+		}
+		info, err := os.Lstat(directory)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			if err == nil {
+				err = errors.New("path is not a real directory")
+			}
+			return fmt.Errorf("inspect CLI runtime directory %s: %w", directory, err)
+		}
+		if err := permissions.VerifyOwner(directory); err != nil {
+			return fmt.Errorf("verify CLI runtime directory owner %s: %w", directory, err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(directory, 0o700); err != nil {
+				return fmt.Errorf("secure CLI runtime directory %s: %w", directory, err)
+			}
+		}
+	}
+	return nil
+}
+
+func defaultClientLogFile() (string, error) {
+	if runtime.GOOS == "windows" {
+		root := os.Getenv("LOCALAPPDATA")
+		if root == "" {
+			return "", errors.New("LOCALAPPDATA is not set")
+		}
+		return filepath.Join(root, "casapps", "casman", "log", "cli.log"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "log", "casapps", "casman", "cli.log"), nil
+}
+
+func resolveClientConfigPath(configFlag string) (string, error) {
+	if configFlag == "" {
+		return defaultClientConfigPath()
+	}
+	if configFlag == "~" || hasClientHomePrefix(configFlag, runtime.GOOS == "windows") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if configFlag == "~" {
+			configFlag = home
+		} else {
+			configFlag = filepath.Join(home, configFlag[2:])
+		}
+	}
+	if filepath.IsAbs(configFlag) {
+		return resolveYAMLExtension(configFlag)
+	}
+	base, err := defaultClientConfigPath()
+	if err != nil {
+		return "", err
+	}
+	return resolveYAMLExtension(filepath.Join(filepath.Dir(base), configFlag))
+}
+
+func hasClientHomePrefix(path string, windows bool) bool {
+	return strings.HasPrefix(path, "~/") || windows && strings.HasPrefix(path, `~\`)
+}
+
+func resolveYAMLExtension(path string) (string, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".yml" || ext == ".yaml" {
+		return path, nil
+	}
+	if ext != "" {
+		// An explicit extension selects that exact file; extension inference only
+		// applies to extensionless profile names.
+		return path, nil
+	}
+	if _, err := os.Stat(path + ".yml"); err == nil {
+		return path + ".yml", nil
+	}
+	if _, err := os.Stat(path + ".yaml"); err == nil {
+		return path + ".yaml", nil
+	}
+	return path + ".yml", nil
+}
+
+func loadClientConfig(path string) (clientConfigFile, error) {
+	if path == "" {
+		var err error
+		path, err = defaultClientConfigPath()
+		if err != nil {
+			return clientConfigFile{}, err
+		}
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return clientConfigFile{}, fmt.Errorf("read CLI config %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return clientConfigFile{}, fmt.Errorf("CLI config %s must be a regular file", path)
+	}
+	if err := permissions.VerifyOwner(path); err != nil {
+		return clientConfigFile{}, fmt.Errorf("verify CLI config owner %s: %w", path, err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return clientConfigFile{}, fmt.Errorf("open CLI config %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+	openedInfo, err := file.Stat()
+	if err != nil {
+		return clientConfigFile{}, fmt.Errorf("inspect CLI config %s: %w", path, err)
+	}
+	if !os.SameFile(info, openedInfo) {
+		return clientConfigFile{}, fmt.Errorf("CLI config %s changed while opening", path)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		return clientConfigFile{}, fmt.Errorf("secure CLI config %s: %w", path, err)
+	}
+	if runtime.GOOS != "windows" && isDefaultClientConfigDirectory(filepath.Dir(path)) {
+		if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+			return clientConfigFile{}, fmt.Errorf("secure CLI config directory: %w", err)
+		}
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return clientConfigFile{}, fmt.Errorf("read CLI config %s: %w", path, err)
+	}
+	config := clientConfigFile{}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return clientConfigFile{}, fmt.Errorf("parse CLI config %s: %w", path, err)
+	}
+	if config == nil {
+		config = clientConfigFile{}
+	}
+	return config, nil
+}
+
+func configValue(config clientConfigFile, section, key string) string {
+	values := configSection(config, section)
+	if values == nil {
+		return ""
+	}
+	switch value := values[key].(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case int, int64, float64, bool:
+		return fmt.Sprint(value)
+	default:
+		return ""
+	}
+}
+
+func setConfigValue(config clientConfigFile, section, key, value string) {
+	values := configSection(config, section)
+	if values == nil {
+		values = map[string]any{}
+	}
+	values[key] = value
+	config[section] = values
+}
+
+func configSection(config clientConfigFile, section string) map[string]any {
+	switch values := config[section].(type) {
+	case map[string]any:
+		return values
+	case clientConfigFile:
+		return map[string]any(values)
+	default:
+		return nil
+	}
+}
+
+func saveClientConfig(path string, config clientConfigFile) error {
+	if path == "" {
+		return errors.New("CLI config path is empty")
+	}
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return fmt.Errorf("create CLI config directory: %w", err)
+	}
+	directoryInfo, err := os.Lstat(directory)
+	if err != nil || !directoryInfo.IsDir() || directoryInfo.Mode()&os.ModeSymlink != 0 {
+		if err == nil {
+			err = errors.New("path is not a real directory")
+		}
+		return fmt.Errorf("inspect CLI config directory: %w", err)
+	}
+	if err := permissions.VerifyOwner(directory); err != nil {
+		return fmt.Errorf("verify CLI config directory owner: %w", err)
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("CLI config %s must be a regular non-symlink file", path)
+		}
+		if err := permissions.VerifyOwner(path); err != nil {
+			return fmt.Errorf("verify CLI config owner: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect CLI config: %w", err)
+	}
+	if runtime.GOOS != "windows" && isDefaultClientConfigDirectory(directory) {
+		if err := os.Chmod(directory, 0o700); err != nil {
+			return fmt.Errorf("secure CLI config directory: %w", err)
+		}
+	}
+	data, err := yaml.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("encode CLI config: %w", err)
+	}
+	temp, err := os.CreateTemp(directory, ".cli-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temporary CLI config: %w", err)
+	}
+	tempName := temp.Name()
+	defer func() { _ = os.Remove(tempName) }()
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("secure temporary CLI config: %w", err)
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("write CLI config: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("sync CLI config: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close CLI config: %w", err)
+	}
+	if err := replaceClientConfig(tempName, path); err != nil {
+		return fmt.Errorf("replace CLI config: %w", err)
+	}
+	return nil
+}
+
+func validServerURL(value string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(value))
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" && parsed.User == nil
+}
+
+func isDefaultClientConfigDirectory(directory string) bool {
+	defaultPath, err := defaultClientConfigPath()
+	if err != nil {
+		return false
+	}
+	defaultDirectory, err := filepath.Abs(filepath.Dir(defaultPath))
+	if err != nil {
+		return false
+	}
+	actualDirectory, err := filepath.Abs(directory)
+	return err == nil && actualDirectory == defaultDirectory
+}

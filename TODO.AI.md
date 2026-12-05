@@ -82,7 +82,11 @@ coverage before synchronizing the sitemap and user documentation.
   instructions, prompt lifecycle, and the standalone stylesheet rule. The
   updated suite, repository-wide golangci-lint, strict MkDocs build, and fresh
   eight-target production release all pass. Native Darwin, FreeBSD, and Windows
-  runtime acceptance is still open.
+  runtime acceptance is still open. On 2026-12-05, the wrapped full `make test`
+  gate passes at 64.0% coverage, repository-wide `golangci-lint` reports zero
+  issues, strict MkDocs and the complete browser E2E suite pass, both Incus
+  systemd/OpenRC lifecycle suites pass, and the fresh 16-binary release plus
+  source archive pass SHA-256 and SHA-512 verification.
   Root-mode audit group ownership and `2750`/`0640` permissions are implemented
   and pass focused Docker tests. The current AI.md confines the early audit
   group read to system mode and ignores a configured group in user mode. Darwin
@@ -887,9 +891,13 @@ coverage before synchronizing the sitemap and user documentation.
   health endpoint. The updated configuration, store, handler, and static CSS
   focused Docker tests pass. Database URL changes now remain restart-required
   during maintenance as PART 5 and PART 14 specify; a regression proves the
-  corrected URL is used when a new config manager loads after restart. Still
-  required: implement retries for the configured connection and verify
-  connector behavior with the full remote libSQL integration matrix.
+  corrected URL is used when a new config manager loads after restart. Startup
+  now retries unavailable database initialization, but the retry loop polls
+  every five seconds instead of honoring the configured
+  `maintenance.self_healing.retry_interval`, and the no-database startup state
+  does not enforce or report `max_attempts`. Align this startup recovery state
+  with PART 5, add interval/exhaustion health coverage, and verify connector
+  behavior with the full remote libSQL integration matrix.
   Relevant files: `src/server/store/`, `src/server/server.go`,
   `src/server/handler/`, `src/server/securityreport/`, `src/ssl/`, and
   `src/backup/`.

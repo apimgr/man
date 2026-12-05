@@ -1,7 +1,7 @@
 package tor
 
 import (
-	"context"
+	"errors"
 	"net/http"
 	"time"
 )
@@ -11,9 +11,14 @@ import (
 // SOCKS dialer doesn't expose ALPN, and uses conservative timeouts since
 // Tor latency varies. Returns nil + error when Tor isn't running.
 func (s *Service) HTTPTransport() (*http.Transport, error) {
-	d, err := s.dialer(context.Background())
-	if err != nil {
-		return nil, err
+	if s == nil {
+		return nil, errors.New("tor: nil service")
+	}
+	s.mu.RLock()
+	d, running := s.dialer, s.status == "healthy"
+	s.mu.RUnlock()
+	if !running || d == nil {
+		return nil, errors.New("tor: outbound requires an enabled, running Tor SOCKS listener")
 	}
 	return &http.Transport{
 		ForceAttemptHTTP2:     false,

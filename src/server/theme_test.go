@@ -67,7 +67,7 @@ func TestSetThemeCookie(t *testing.T) {
 
 func TestThemeCSS(t *testing.T) {
 	css := ThemeCSS(theme.ThemeDark)
-	if !strings.HasPrefix(css, ":root {") || !strings.Contains(css, "--color-background") {
+	if !strings.HasPrefix(css, ":root {") || !strings.Contains(css, "--color-bg") {
 		t.Errorf("ThemeCSS = %q", css)
 	}
 }

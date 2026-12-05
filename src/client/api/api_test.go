@@ -2,18 +2,35 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
-func TestNew_DefaultServerURL(t *testing.T) {
+func TestNew_EmptyServerURL(t *testing.T) {
 	c := New("", "tok")
-	if c.ServerURL != "http://localhost:64580" {
-		t.Errorf("ServerURL = %q, want default", c.ServerURL)
+	if c.ServerURL != "" {
+		t.Errorf("ServerURL = %q, want empty", c.ServerURL)
 	}
 	if c.Token != "tok" {
 		t.Errorf("Token = %q, want tok", c.Token)
+	}
+}
+
+func TestDoRequestSendsVersionedClientUserAgent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("User-Agent"); !strings.HasPrefix(got, "casman-cli/") {
+			t.Errorf("User-Agent = %q, want casman-cli/<version>", got)
+		}
+		_ = json.NewEncoder(w).Encode(Stats{})
+	}))
+	defer srv.Close()
+
+	if _, err := New(srv.URL, "").GetStats(); err != nil {
+		t.Fatalf("GetStats: %v", err)
 	}
 }
 
@@ -39,7 +56,15 @@ func TestGetManPage(t *testing.T) {
 		if r.URL.Path != "/api/v1/man/ls" {
 			t.Errorf("path = %q, want /api/v1/man/ls", r.URL.Path)
 		}
-		json.NewEncoder(w).Encode(ManPage{Name: "ls", Section: "1"})
+		_ = json.NewEncoder(w).Encode(ManPage{
+			Name: "ls", Section: "1", Version: "9.11",
+			SourceID: "gnu_coreutils", SourceNoticeID: "gnu_coreutils:GPL-3.0-or-later",
+			SourcePublisher: "GNU Project", SourceURL: "https://example.org/coreutils/ls.1",
+			SourceVersion: "9.11", SourceRevision: "v9.11", SourceLicense: "GPL-3.0-or-later",
+			SourceLicenseURL:   "https://spdx.org/licenses/GPL-3.0-or-later.html",
+			SourceLicenseBasis: "SPDX-License-Identifier", SourceRetrievedAt: "2026-11-29T00:00:00Z",
+			SourceModifications: "Rendered source for display",
+		})
 	})
 
 	page, err := c.GetManPage("ls")
@@ -49,6 +74,99 @@ func TestGetManPage(t *testing.T) {
 	if page.Name != "ls" {
 		t.Errorf("Name = %q, want ls", page.Name)
 	}
+	if page.Version != "9.11" || page.SourceRevision != "v9.11" || page.SourceURL == "" || page.SourceLicense != "GPL-3.0-or-later" || page.SourceNoticeID == "" || page.SourceModifications == "" {
+		t.Errorf("source metadata = (%q, %q, %q, %q, %q)", page.Version, page.SourceURL, page.SourceRevision, page.SourceLicense, page.SourceNoticeID)
+	}
+}
+
+func TestAuthCheckUsesVersionedAuthenticatedEndpoint(t *testing.T) {
+	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/server/auth/check" {
+			t.Errorf("path = %q, want /api/v1/server/auth/check", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	if err := c.AuthCheck(); err != nil {
+		t.Fatalf("AuthCheck(): %v", err)
+	}
+}
+
+func TestAutodiscoverCheckRequiresProjectIdentity(t *testing.T) {
+	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/autodiscover" {
+			t.Errorf("path = %q, want /api/autodiscover", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"casman"}}`))
+	})
+	if err := c.AutodiscoverCheck(); err != nil {
+		t.Fatalf("AutodiscoverCheck(): %v", err)
+	}
+	wrong := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"other"}}`))
+	})
+	if err := wrong.AutodiscoverCheck(); err == nil {
+		t.Fatal("AutodiscoverCheck() accepted a different project")
+	}
+}
+
+func TestClientSendsConfiguredLanguage(t *testing.T) {
+	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept-Language"); got != "es" {
+			t.Errorf("Accept-Language = %q, want es", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "healthy"})
+	})
+	c.Language = "es"
+	if _, err := c.HealthCheck(); err != nil {
+		t.Fatalf("HealthCheck(): %v", err)
+	}
+}
+
+func TestResponseErrorPreservesServerCodeAndMessage(t *testing.T) {
+	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"ok":false,"error":"UNAUTHORIZED","message":"authentication failed"}`))
+	})
+	err := c.AuthCheck()
+	var response *ResponseError
+	if !errors.As(err, &response) {
+		t.Fatalf("AuthCheck() error = %T %v, want ResponseError", err, err)
+	}
+	if response.StatusCode != http.StatusUnauthorized || response.Code != "UNAUTHORIZED" || response.Message != "authentication failed" {
+		t.Fatalf("ResponseError = %+v", response)
+	}
+}
+
+func TestConfiguredAPIVersionAndRetries(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/api/v2/man/ls" {
+			t.Errorf("path = %q, want /api/v2/man/ls", r.URL.Path)
+		}
+		if requests == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(ManPage{Name: "ls", Section: "1"})
+	}))
+	defer srv.Close()
+
+	client := NewConfigured(srv.URL, "", "v2", 2*time.Second, 1, time.Millisecond)
+	page, err := client.GetManPage("ls")
+	if err != nil {
+		t.Fatalf("GetManPage() error = %v", err)
+	}
+	if page.Name != "ls" || requests != 2 {
+		t.Fatalf("page=%#v requests=%d", page, requests)
+	}
 }
 
 func TestGetManPageSection(t *testing.T) {
@@ -56,7 +174,7 @@ func TestGetManPageSection(t *testing.T) {
 		if r.URL.Path != "/api/v1/man/1/ls" {
 			t.Errorf("path = %q, want /api/v1/man/1/ls", r.URL.Path)
 		}
-		json.NewEncoder(w).Encode(ManPage{Name: "ls", Section: "1"})
+		_ = json.NewEncoder(w).Encode(ManPage{Name: "ls", Section: "1"})
 	})
 
 	page, err := c.GetManPageSection("1", "ls")
@@ -73,7 +191,7 @@ func TestGetManPagePlatform(t *testing.T) {
 		if r.URL.Path != "/api/v1/man/linux/1/ls" {
 			t.Errorf("path = %q, want /api/v1/man/linux/1/ls", r.URL.Path)
 		}
-		json.NewEncoder(w).Encode(ManPage{Name: "ls", Platform: "linux"})
+		_ = json.NewEncoder(w).Encode(ManPage{Name: "ls", Platform: "linux"})
 	})
 
 	page, err := c.GetManPagePlatform("linux", "1", "ls")
@@ -88,7 +206,7 @@ func TestGetManPagePlatform(t *testing.T) {
 func TestGetManPage_NotFound(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
 	})
 
 	_, err := c.GetManPage("nonexistent")
@@ -102,7 +220,10 @@ func TestSearch(t *testing.T) {
 		if r.URL.Query().Get("q") != "ls" {
 			t.Errorf("q = %q, want ls", r.URL.Query().Get("q"))
 		}
-		json.NewEncoder(w).Encode(SearchResponse{Query: "ls", Total: 1})
+		if r.URL.Query().Get("limit") != "20" {
+			t.Errorf("limit = %q, want default 20", r.URL.Query().Get("limit"))
+		}
+		_ = json.NewEncoder(w).Encode(SearchResponse{Query: "ls", Total: 1})
 	})
 
 	resp, err := c.Search("ls", "", "", 1)
@@ -114,13 +235,30 @@ func TestSearch(t *testing.T) {
 	}
 }
 
+func TestSearchUsesConfiguredLimit(t *testing.T) {
+	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("limit"); got != "7" {
+			t.Errorf("limit = %q, want 7", got)
+		}
+		_ = json.NewEncoder(w).Encode(SearchResponse{Query: "ls", Limit: 7})
+	})
+	c.SearchLimit = 7
+	response, err := c.Search("ls", "", "", 1)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if response.Limit != 7 {
+		t.Fatalf("response limit = %d, want 7", response.Limit)
+	}
+}
+
 func TestSearch_WithFilters(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if q.Get("section") != "1" || q.Get("platform") != "linux" || q.Get("page") != "2" {
 			t.Errorf("unexpected query: %v", q)
 		}
-		json.NewEncoder(w).Encode(SearchResponse{})
+		_ = json.NewEncoder(w).Encode(SearchResponse{})
 	})
 
 	if _, err := c.Search("ls", "1", "linux", 2); err != nil {
@@ -130,7 +268,7 @@ func TestSearch_WithFilters(t *testing.T) {
 
 func TestWhatis(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode([]SearchResult{{Name: "ls", Section: "1"}})
+		_ = json.NewEncoder(w).Encode([]SearchResult{{Name: "ls", Section: "1"}})
 	})
 
 	results, err := c.Whatis("ls")
@@ -144,7 +282,7 @@ func TestWhatis(t *testing.T) {
 
 func TestApropos(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"query":   "list",
 			"results": []SearchResult{{Name: "ls"}},
 		})
@@ -161,7 +299,7 @@ func TestApropos(t *testing.T) {
 
 func TestGetStats(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(Stats{})
+		_ = json.NewEncoder(w).Encode(Stats{})
 	})
 
 	if _, err := c.GetStats(); err != nil {
@@ -171,7 +309,7 @@ func TestGetStats(t *testing.T) {
 
 func TestGetSections(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode([]Section{{ID: "1"}})
+		_ = json.NewEncoder(w).Encode([]Section{{ID: "1"}})
 	})
 
 	sections, err := c.GetSections()
@@ -185,7 +323,7 @@ func TestGetSections(t *testing.T) {
 
 func TestGetPlatforms(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode([]Platform{{ID: "linux"}})
+		_ = json.NewEncoder(w).Encode([]Platform{{ID: "linux"}})
 	})
 
 	platforms, err := c.GetPlatforms()
@@ -199,7 +337,7 @@ func TestGetPlatforms(t *testing.T) {
 
 func TestHealthCheck_Healthy(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"status": "healthy"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "healthy"})
 	})
 
 	ok, err := c.HealthCheck()
@@ -213,7 +351,7 @@ func TestHealthCheck_Healthy(t *testing.T) {
 
 func TestHealthCheck_Unhealthy(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"status": "degraded"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "degraded"})
 	})
 
 	ok, err := c.HealthCheck()
@@ -228,7 +366,7 @@ func TestHealthCheck_Unhealthy(t *testing.T) {
 func TestDoRequest_ServerErrorWithMessage(t *testing.T) {
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"error": "boom"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "boom"})
 	})
 
 	_, err := c.GetStats()
@@ -253,7 +391,7 @@ func TestDoRequest_NoToken(t *testing.T) {
 		if r.Header.Get("Authorization") != "" {
 			t.Errorf("Authorization header set without token: %q", r.Header.Get("Authorization"))
 		}
-		json.NewEncoder(w).Encode(Stats{})
+		_ = json.NewEncoder(w).Encode(Stats{})
 	}))
 	defer srv.Close()
 

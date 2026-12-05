@@ -1,0 +1,86 @@
+package server
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	serverlogging "github.com/casapps/casman/src/server/logging"
+)
+
+func TestMaxBodySizeMiddlewareProviderUsesCurrentLimit(t *testing.T) {
+	var limit atomic.Int64
+	limit.Store(4)
+	handler := MaxBodySizeMiddlewareProvider(limit.Load)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := func(body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/server/contact", strings.NewReader(body)))
+		return recorder
+	}
+	if response := request("12345"); response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"error":"PAYLOAD_TOO_LARGE"`) {
+		t.Fatalf("oversized API body response = %d %q, want canonical 413", response.Code, response.Body.String())
+	}
+	limit.Store(5)
+	if response := request("12345"); response.Code != http.StatusNoContent {
+		t.Fatalf("body under reloaded limit status = %d, want 204", response.Code)
+	}
+}
+
+func TestBrowserReportsApplyBothHMACSlidingLimitsBeforeParsing(t *testing.T) {
+	var event serverlogging.SecurityEvent
+	rl := &RateLimiter{
+		counters: make(map[string]*rateLimitEntry),
+		limits: map[string]rateLimitConfig{
+			"reports_minute": {limit: 1, window: time.Minute},
+			"reports_burst":  {limit: 10, window: 10 * time.Second},
+		},
+		securityLogger: func(value serverlogging.SecurityEvent) error {
+			event = value
+			return nil
+		},
+	}
+	endpoint := RateLimitMiddleware(rl)(BrowserReportsRateLimitMiddleware(rl, []byte("stable-test-installation-key"))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	for attempt := 1; attempt <= 3; attempt++ {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/server/reports/default", strings.NewReader("malformed"))
+		r.Header.Set("Content-Type", "application/reports+json")
+		r.RemoteAddr = "192.0.2.22:" + string(rune('0'+attempt))
+		w := httptest.NewRecorder()
+		endpoint.ServeHTTP(w, r)
+		if attempt == 1 && w.Code != http.StatusNoContent {
+			t.Fatalf("first attempt status = %d, want 204", w.Code)
+		}
+		if attempt > 1 && (w.Code != http.StatusTooManyRequests || w.Body.Len() != 0 || w.Header().Get("Retry-After") == "") {
+			t.Fatalf("limited attempt %d = %d %q headers=%v", attempt, w.Code, w.Body.String(), w.Header())
+		}
+	}
+	for _, limitType := range []string{"reports_minute", "reports_burst"} {
+		var found bool
+		for _, entry := range rl.counters {
+			if entry.limitType == limitType {
+				found = true
+				if entry.count != 3 {
+					t.Errorf("%s counter = %d, want all three attempts", limitType, entry.count)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s counter was not recorded", limitType)
+		}
+	}
+	if event.Name != "security.rate_limit_exceeded" || event.RemoteIP != "192.0.2.22" || event.Details["limit_type"] != "reports_minute" {
+		t.Errorf("security rate-limit event = %#v", event)
+	}
+}

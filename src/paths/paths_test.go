@@ -17,6 +17,9 @@ func TestResolveContainer(t *testing.T) {
 	if p.DBDir != "/data/db" {
 		t.Errorf("DBDir = %q", p.DBDir)
 	}
+	if p.PIDFile != "" {
+		t.Errorf("container PIDFile = %q, want empty", p.PIDFile)
+	}
 }
 
 func TestLinuxPrivileged_Defaults(t *testing.T) {
@@ -26,6 +29,9 @@ func TestLinuxPrivileged_Defaults(t *testing.T) {
 	}
 	if p.DataDir != filepath.Join("/var/lib", ProjectOrg, ProjectName) {
 		t.Errorf("DataDir = %q", p.DataDir)
+	}
+	if p.PIDFile != filepath.Join("/var/run", ProjectOrg, ProjectName, ProjectName+".pid") {
+		t.Errorf("PIDFile = %q", p.PIDFile)
 	}
 	if p.SSLDir != filepath.Join(p.ConfigDir, "ssl") {
 		t.Errorf("SSLDir = %q", p.SSLDir)
@@ -94,6 +100,9 @@ func TestDarwinPrivilegedAndUser(t *testing.T) {
 	if priv.ConfigDir != filepath.Join("/Library/Application Support", ProjectOrg, ProjectName) {
 		t.Errorf("priv ConfigDir = %q", priv.ConfigDir)
 	}
+	if priv.PIDFile != filepath.Join("/var/run", ProjectOrg, ProjectName, ProjectName+".pid") {
+		t.Errorf("priv PIDFile = %q", priv.PIDFile)
+	}
 
 	t.Setenv("HOME", "/Users/tester")
 	user := darwinUser("", "")
@@ -106,6 +115,9 @@ func TestBSDPrivilegedAndUser(t *testing.T) {
 	priv := bsdPrivileged("", "")
 	if priv.ConfigDir != filepath.Join("/usr/local/etc", ProjectOrg, ProjectName) {
 		t.Errorf("priv ConfigDir = %q", priv.ConfigDir)
+	}
+	if priv.PIDFile != filepath.Join("/var/run", ProjectOrg, ProjectName, ProjectName+".pid") {
+		t.Errorf("priv PIDFile = %q", priv.PIDFile)
 	}
 
 	t.Setenv("HOME", "/home/bsduser")
@@ -121,6 +133,9 @@ func TestWindowsPrivilegedAndUser(t *testing.T) {
 	if priv.ConfigDir != filepath.Join(`C:\ProgramData`, ProjectOrg, ProjectName) {
 		t.Errorf("priv ConfigDir = %q", priv.ConfigDir)
 	}
+	if priv.PIDFile != "" {
+		t.Errorf("Windows privileged PIDFile = %q, want empty", priv.PIDFile)
+	}
 
 	t.Setenv("APPDATA", `C:\Users\tester\AppData\Roaming`)
 	t.Setenv("LOCALAPPDATA", `C:\Users\tester\AppData\Local`)
@@ -130,6 +145,9 @@ func TestWindowsPrivilegedAndUser(t *testing.T) {
 	}
 	if user.DataDir != filepath.Join(`C:\Users\tester\AppData\Local`, ProjectOrg, ProjectName) {
 		t.Errorf("user DataDir = %q", user.DataDir)
+	}
+	if user.PIDFile != "" {
+		t.Errorf("Windows user PIDFile = %q, want empty", user.PIDFile)
 	}
 }
 

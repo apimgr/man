@@ -1,11 +1,539 @@
 package server
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/casapps/casman/src/config"
+	"github.com/casapps/casman/src/notify"
+	"github.com/casapps/casman/src/scheduler"
+	"github.com/casapps/casman/src/server/blocklist"
+	"github.com/casapps/casman/src/server/handler"
+	serverlogging "github.com/casapps/casman/src/server/logging"
+	"github.com/casapps/casman/src/server/requestinfo"
+	"github.com/casapps/casman/src/server/store"
+	"github.com/casapps/casman/src/ssl"
 )
+
+func TestRunContextRejectsUnpreparedRootStartup(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("root startup guard applies only to privileged processes")
+	}
+	server := &Server{cfg: &config.Config{}}
+	err := server.RunContext(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "prepared startup plan") {
+		t.Fatalf("RunContext error = %v, want an early startup-plan error", err)
+	}
+}
+
+func TestAuditLogFileModeRequiresPreparedSystemGroupDirectory(t *testing.T) {
+	directory := t.TempDir()
+	cfg := &config.Config{
+		Paths:  config.PathConfig{LogDir: directory},
+		Server: config.ServerConfig{Logs: config.LogsConfig{Audit: config.LogKindConfig{Group: "auditors"}}},
+	}
+	if got := auditLogFileModeForDirectory(cfg, os.ModeSetgid|0o750); got != 0o640 {
+		t.Fatalf("prepared system audit mode = %04o, want 0640", got)
+	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditLogFileMode(cfg); got != 0o600 {
+		t.Fatalf("user-mode audit file mode = %04o, want 0600", got)
+	}
+}
+
+func TestSecurityAuditMetadataPreservesSourceAndTorCircuit(t *testing.T) {
+	event := securityAuditEvent(serverlogging.SecurityEvent{
+		Name: "security.rate_limit_exceeded", RemoteIP: "tor:42", Endpoint: "/api/v1/items",
+		Reason: "rate_limit_exceeded", Details: map[string]string{"limit_type": "read"},
+	})
+	var details map[string]string
+	if err := json.Unmarshal([]byte(event.Details), &details); err != nil {
+		t.Fatalf("decode security audit details: %v", err)
+	}
+	if event.Source != "api" || event.ActorType != "anonymous" || event.ActorIP != "tor:42" || event.Action != "security.rate_limit_exceeded" {
+		t.Fatalf("security audit metadata = %#v, want API anonymous event with Tor circuit ID", event)
+	}
+	if details["reason"] != "rate_limit_exceeded" || details["limit_type"] != "read" || strings.Contains(event.Details, "tor:42") {
+		t.Fatalf("security audit details = %q, want safe event metadata only", event.Details)
+	}
+}
+
+func TestSecurityAuditMetadataClassifiesMCPEndpoints(t *testing.T) {
+	for _, endpoint := range []string{"/api/v1/server/mcp", "/api/mcp", "/mcp"} {
+		t.Run(endpoint, func(t *testing.T) {
+			event := securityAuditEvent(serverlogging.SecurityEvent{
+				Name: "security.rate_limit_exceeded", RemoteIP: "192.0.2.10", Endpoint: endpoint,
+			})
+			if event.Source != "mcp" {
+				t.Fatalf("security event source = %q, want mcp", event.Source)
+			}
+		})
+	}
+}
+
+func TestDatabaseMaintenanceAuditEventsUseSystemIdentity(t *testing.T) {
+	since := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	ended := since.Add(45 * time.Second)
+	entered := databaseMaintenanceAuditEvent(true, since, time.Time{}, "database_schema_migration", "")
+	exited := databaseMaintenanceAuditEvent(false, since, ended, "database_schema_migration", "self_healing")
+	if entered.Action != "server.maintenance_entered" || entered.ActorType != "system" || entered.ActorIP != "" || entered.Source != "" {
+		t.Fatalf("maintenance entry audit metadata = %#v", entered)
+	}
+	if exited.Action != "server.maintenance_exited" || exited.ActorType != "system" || exited.ActorIP != "" || exited.Source != "" {
+		t.Fatalf("maintenance exit audit metadata = %#v", exited)
+	}
+	var details map[string]any
+	if err := json.Unmarshal([]byte(exited.Details), &details); err != nil {
+		t.Fatalf("decode maintenance exit details: %v", err)
+	}
+	if details["reason"] != "database_schema_migration" || details["duration_seconds"] != float64(45) || details["recovery_cause"] != "self_healing" {
+		t.Fatalf("maintenance exit details = %#v", details)
+	}
+}
+
+func TestDatabaseMaintenanceTransitionsReachAuthoritativeAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{}
+	handlers := handler.New(cfg, "1.0.0", "commit", "date")
+	if err := handlers.Init(filepath.Join(dir, "server.db")); err != nil {
+		t.Fatalf("initialize handlers: %v", err)
+	}
+	t.Cleanup(func() { _ = handlers.Close() })
+	auditPath := filepath.Join(dir, "logs", "audit.log")
+	if err := handlers.Database().SetAuditLog(auditPath); err != nil {
+		t.Fatalf("initialize audit log: %v", err)
+	}
+	server := &Server{cfg: cfg, handlers: handlers}
+	degraded := false
+	middleware := DatabaseMaintenanceMiddlewareWithTransition(func() bool { return degraded }, func(entered bool, since, ended time.Time) {
+		cause := ""
+		if !entered {
+			cause = "self_healing"
+		}
+		server.logAudit(databaseMaintenanceAuditEvent(entered, since, ended, "database_schema_migration", cause))
+	})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	serve := func(method string) {
+		middleware.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/healthz", nil))
+	}
+	serve(http.MethodGet)
+	degraded = true
+	serve(http.MethodPost)
+	degraded = false
+	serve(http.MethodGet)
+
+	content, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("audit entries = %d, want maintenance entry and exit: %s", len(lines), content)
+	}
+	for index, want := range []string{"server.maintenance_entered", "server.maintenance_exited"} {
+		var entry store.AuditEntry
+		if err := json.Unmarshal([]byte(lines[index]), &entry); err != nil {
+			t.Fatalf("decode audit entry %d: %v", index, err)
+		}
+		if entry.Event != want || entry.Actor.Type != "system" || entry.Actor.IP != "" {
+			t.Errorf("audit entry %d = %#v, want system event %s without client IP", index, entry, want)
+		}
+	}
+}
+
+func TestSQLiteWriteFailureMaintenanceOverHTTP(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{}
+	handlers := handler.New(cfg, "1.0.0", "commit", "date")
+	if err := handlers.Init(filepath.Join(dir, "server.db")); err != nil {
+		t.Fatalf("initialize handlers: %v", err)
+	}
+	t.Cleanup(func() { _ = handlers.Close() })
+	database := handlers.Database()
+	if err := database.UpdateSelfHealingPolicy("2s", 0); err != nil {
+		t.Fatalf("configure write recovery: %v", err)
+	}
+	auditPath := filepath.Join(dir, "logs", "audit.log")
+	if err := database.SetAuditLog(auditPath); err != nil {
+		t.Fatalf("initialize audit log: %v", err)
+	}
+	server := &Server{cfg: cfg, handlers: handlers}
+	maintenanceReason := ""
+	maintenance := DatabaseMaintenanceMiddlewareWithReason(
+		database.SchemaDegraded,
+		database.MaintenanceReason,
+		func(entered bool, since, ended time.Time) {
+			cause := ""
+			if entered {
+				maintenanceReason = database.MaintenanceReason()
+			} else {
+				cause = "self_healing"
+			}
+			server.logAudit(databaseMaintenanceAuditEvent(entered, since, ended, maintenanceReason, cause))
+		},
+	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			status := "ok"
+			if database.SchemaDegraded() {
+				status = "maintenance"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "reason": database.MaintenanceReason()})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	service := httptest.NewServer(maintenance)
+	defer service.Close()
+
+	writeErr := database.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec("PRAGMA query_only=ON"); err != nil {
+			return err
+		}
+		_, err := tx.Exec("CREATE TABLE live_write_failure_probe (value TEXT)")
+		if _, resetErr := tx.Exec("PRAGMA query_only=OFF"); resetErr != nil {
+			return resetErr
+		}
+		return err
+	})
+	if writeErr == nil || database.MaintenanceReason() != "database_write" {
+		t.Fatalf("SQLite failure state = (%v, %q)", writeErr, database.MaintenanceReason())
+	}
+	response, err := http.Post(service.URL+"/write", "text/plain", strings.NewReader("write"))
+	if err != nil {
+		t.Fatalf("POST during database maintenance: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	if err := response.Body.Close(); err != nil {
+		t.Errorf("close maintenance write response: %v", err)
+	}
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("X-Maintenance-Reason") != "database_write" || response.Header.Get("Retry-After") == "" {
+		t.Fatalf("write maintenance response = %d, headers %#v", response.StatusCode, response.Header)
+	}
+	response, err = http.Get(service.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET maintenance health: %v", err)
+	}
+	var health map[string]string
+	err = json.NewDecoder(response.Body).Decode(&health)
+	if closeErr := response.Body.Close(); closeErr != nil {
+		t.Errorf("close maintenance health response: %v", closeErr)
+	}
+	if err != nil || response.StatusCode != http.StatusOK || health["status"] != "maintenance" || health["reason"] != "database_write" {
+		t.Fatalf("maintenance health = status %d, body %#v, error %v", response.StatusCode, health, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !database.SchemaDegraded() {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if database.SchemaDegraded() {
+		t.Fatal("SQLite write failure did not recover")
+	}
+	response, err = http.Post(service.URL+"/write", "text/plain", strings.NewReader("write"))
+	if err != nil {
+		t.Fatalf("POST after database recovery: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	if err := response.Body.Close(); err != nil {
+		t.Errorf("close recovered write response: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("recovered write response = %d", response.StatusCode)
+	}
+	content, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read audit transition log: %v", err)
+	}
+	if !strings.Contains(string(content), `"event":"server.maintenance_entered"`) || !strings.Contains(string(content), `"event":"server.maintenance_exited"`) {
+		t.Fatalf("audit log omitted maintenance transition events: %s", content)
+	}
+}
+
+func TestStartupUpdateNoticeAuditsRequiredServerUpdatedEvent(t *testing.T) {
+	dir := t.TempDir()
+	updateDir := filepath.Join(dir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(updateDir, "casman.update.notice.json"), []byte(`{"previous_version":"1.0.0","installed_version":"1.1.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Paths: config.PathConfig{DataDir: dir}}
+	handlers := handler.New(cfg, "1.1.0", "commit", "date")
+	if err := handlers.Init(filepath.Join(dir, "server.db")); err != nil {
+		t.Fatalf("initialize handlers: %v", err)
+	}
+	t.Cleanup(func() { _ = handlers.Close() })
+	auditPath := filepath.Join(dir, "logs", "audit.log")
+	if err := handlers.Database().SetAuditLog(auditPath); err != nil {
+		t.Fatalf("initialize audit log: %v", err)
+	}
+	smtpClient := &captureNotificationSMTP{}
+	server := &Server{
+		cfg: cfg, handlers: handlers, version: "1.1.0",
+		notifier: notify.New(smtpClient, "casman", func() []string { return []string{"ops@example.test"} }),
+	}
+	server.dispatchStartupUpdateNotice()
+	if _, err := os.Stat(filepath.Join(updateDir, "casman.update.notice.json")); !os.IsNotExist(err) {
+		t.Fatalf("completed update notice remains: %v", err)
+	}
+	if len(smtpClient.messages) != 1 || !strings.Contains(smtpClient.messages[0], "1.0.0") || !strings.Contains(smtpClient.messages[0], "1.1.0") {
+		t.Fatalf("update-installed notification = %#v", smtpClient.messages)
+	}
+	content, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("audit entries = %d, want one completed-update entry: %s", len(lines), content)
+	}
+	var entry store.AuditEntry
+	if err := json.Unmarshal([]byte(lines[0]), &entry); err != nil {
+		t.Fatalf("decode update audit event: %v", err)
+	}
+	if entry.Event != "server.updated" || entry.Actor.Type != "system" || entry.Source != "" || entry.Details["previous_version"] != "1.0.0" || entry.Details["installed_version"] != "1.1.0" {
+		t.Fatalf("update audit entry = %#v", entry)
+	}
+}
+
+type captureNotificationSMTP struct {
+	messages []string
+}
+
+func (c *captureNotificationSMTP) IsAvailable() bool { return true }
+
+func (c *captureNotificationSMTP) Send(_, subject, body string) error {
+	c.messages = append(c.messages, subject+"\n"+body)
+	return nil
+}
+
+func TestSecurityEmailNotificationOnlyForAlertEvents(t *testing.T) {
+	client := &captureNotificationSMTP{}
+	notifier := notify.NewWithEventPolicy(client, "casman", func() []string {
+		return []string{"ops@example.test"}
+	}, func(name string) bool { return name == "security_alert" })
+	server := &Server{notifier: notifier}
+	for _, event := range []serverlogging.SecurityEvent{
+		{Name: "security.rate_limit_exceeded", RemoteIP: "192.0.2.20", Reason: "read_rate_limit"},
+		{Name: "security.ip_blocked", RemoteIP: "192.0.2.10", Reason: "request_flood"},
+	} {
+		if err := server.logSecurityEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(client.messages) != 1 {
+		t.Fatalf("security notification count = %d, want one IP block alert", len(client.messages))
+	}
+	for _, value := range []string{"security.ip_blocked", "192.0.2.10", "request_flood"} {
+		if !strings.Contains(client.messages[0], value) {
+			t.Errorf("security notification omitted %q: %s", value, client.messages[0])
+		}
+	}
+}
+
+func TestPrivacySignalAuditEventUsesAnonymousActorAndClientIP(t *testing.T) {
+	event := privacySignalAuditEvent("web", "sec-gpc", "203.0.113.8")
+	if event.Source != "web" || event.ActorType != "anonymous" || event.ActorID != "" || event.ActorIP != "203.0.113.8" || event.Action != "compliance.gpc_honored" {
+		t.Fatalf("privacy signal audit metadata = %#v, want anonymous web event with client IP", event)
+	}
+}
+
+func TestRequestAuditSourceClassifiesMCPAliases(t *testing.T) {
+	for _, path := range []string{"/api/v1/server/mcp", "/api/mcp", "/mcp"} {
+		request := httptest.NewRequest(http.MethodPost, path, nil)
+		if got := requestAuditSource(request); got != "mcp" {
+			t.Errorf("requestAuditSource(%q) = %q, want mcp", path, got)
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	if got := requestAuditSource(request); got != "api" {
+		t.Fatalf("API request source = %q, want api", got)
+	}
+}
+
+func TestSecurityAuditConfigurationChangesReachSecurityLog(t *testing.T) {
+	logDir := t.TempDir()
+	manager, err := serverlogging.New(&config.Config{
+		Paths: config.PathConfig{LogDir: logDir},
+		Server: config.ServerConfig{Logs: config.LogsConfig{
+			Defaults: config.LogDefaults{Rotate: "never", Keep: "none"},
+			Access:   config.LogKindConfig{Format: "apache"},
+			Server:   config.LogKindConfig{Format: "text"},
+			Error:    config.LogKindConfig{Format: "text"},
+			Audit:    config.LogKindConfig{Format: "json"},
+			Security: config.LogKindConfig{Format: "json"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create logging manager: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close logging manager: %v", err)
+		}
+	})
+
+	s := &Server{handlers: &handler.Handlers{}, logManager: manager}
+	s.logAudit(store.AuditEvent{
+		Level: "info", Category: "security", Action: "security.ip_allowlisted",
+		Source: "config_file", ActorType: "system", TargetType: "ip_network",
+		TargetID: "192.0.2.0/24", Details: `{"cidr":"192.0.2.0/24","description":"trusted office"}`,
+		Success: true,
+	})
+	content, err := os.ReadFile(filepath.Join(logDir, "security.log"))
+	if err != nil {
+		t.Fatalf("read security log: %v", err)
+	}
+	var record struct {
+		Event    string            `json:"event"`
+		Endpoint string            `json:"endpoint"`
+		Details  map[string]string `json:"details"`
+	}
+	if err := json.Unmarshal(content, &record); err != nil {
+		t.Fatalf("decode security log: %v", err)
+	}
+	if record.Event != "security.ip_allowlisted" || record.Endpoint != "configuration" || record.Details["cidr"] != "192.0.2.0/24" || record.Details["description"] != "trusted office" {
+		t.Fatalf("security log record = %#v, want the configuration audit event", record)
+	}
+}
+
+func TestConfigReloadAuditContainsKeysButNoValues(t *testing.T) {
+	events := configReloadAuditEvents(config.ConfigChange{
+		Changed:  []string{"server.port"},
+		Rejected: []config.ConfigRejection{{SourceFile: "server.yml", Keys: []string{"server.token"}}},
+	})
+	if len(events) != 2 {
+		t.Fatalf("config reload audit event count = %d, want 2", len(events))
+	}
+	for _, event := range events {
+		if event.Source != "config_file" || event.ActorType != "system" || event.ActorIP != "" {
+			t.Errorf("config audit metadata = %#v, want autonomous config_file event", event)
+		}
+		if strings.Contains(event.Details, "secret-value") || strings.Contains(event.Details, "token-value") {
+			t.Errorf("config audit details expose a value: %s", event.Details)
+		}
+	}
+	if events[0].Action != "config.reload_rejected" || events[1].Action != "config.file_changed" {
+		t.Errorf("config audit event order = %q, %q; want rejection then changed", events[0].Action, events[1].Action)
+	}
+}
+
+func TestConfigReloadAuditClassifiesAdminSettingsByChangedKeys(t *testing.T) {
+	changed := []string{
+		"server.notifications.email.smtp.host",
+		"server.ssl.cert",
+		"server.branding.title",
+		"server.tor.use_network",
+	}
+	events := configReloadAuditEvents(config.ConfigChange{Changed: changed})
+	got := make(map[string]store.AuditEvent, len(events))
+	for _, event := range events {
+		got[event.Action] = event
+		if event.Source != "config_file" || event.ActorType != "system" {
+			t.Errorf("event metadata = %#v, want config_file/system", event)
+		}
+	}
+	for action, key := range map[string]string{
+		"config.smtp_updated":     changed[0],
+		"config.ssl_updated":      changed[1],
+		"config.branding_updated": changed[2],
+	} {
+		event, ok := got[action]
+		if !ok {
+			t.Errorf("missing %s event", action)
+			continue
+		}
+		var details map[string][]string
+		if err := json.Unmarshal([]byte(event.Details), &details); err != nil {
+			t.Fatalf("decode %s details: %v", action, err)
+		}
+		if len(details["changed_keys"]) != 1 || details["changed_keys"][0] != key {
+			t.Errorf("%s changed keys = %#v, want %q", action, details["changed_keys"], key)
+		}
+	}
+	if _, ok := got["config.tor_address_regenerated"]; ok {
+		t.Error("ordinary Tor configuration change must not claim onion address regeneration")
+	}
+}
+
+func TestIPConfigReloadAuditRecordsAdditionsAndRemovals(t *testing.T) {
+	previous := &config.Config{}
+	previous.Server.Security.Allowlist = []config.IPNetworkEntry{{CIDR: "192.0.2.1/32", Description: "old"}}
+	previous.Server.Security.BlockedIPs = []config.IPNetworkEntry{{CIDR: "198.51.100.0/24"}}
+	current := &config.Config{}
+	current.Server.Security.Allowlist = []config.IPNetworkEntry{{CIDR: "192.0.2.2/32", Description: "new"}}
+	current.Server.Security.BlockedIPs = []config.IPNetworkEntry{{CIDR: "203.0.113.0/24"}}
+	events := configReloadAuditEvents(config.ConfigChange{Previous: previous, Config: current})
+	got := make(map[string]store.AuditEvent, len(events))
+	for _, event := range events {
+		got[event.Action+":"+event.TargetID] = event
+		if event.Source != "config_file" || event.ActorType != "system" {
+			t.Errorf("IP config audit metadata = %#v", event)
+		}
+	}
+	for _, key := range []string{
+		"security.ip_allowlisted:192.0.2.2/32",
+		"security.ip_allowlist_removed:192.0.2.1/32",
+		"security.ip_blocked:203.0.113.0/24",
+		"security.ip_unblocked:198.51.100.0/24",
+	} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("missing IP config audit event %q", key)
+		}
+	}
+}
+
+func TestTorConnectionContextMarksExportDisabledRequests(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer func() { _ = serverConn.Close() }()
+	defer func() { _ = clientConn.Close() }()
+
+	ctx := torConnectionContext(context.Background(), serverConn)
+	if !requestinfo.IsTorRequest(ctx) {
+		t.Fatal("Tor connection context did not mark the request as Tor")
+	}
+	if got := requestinfo.TorCircuitID(ctx); got != "" {
+		t.Fatalf("TorCircuitID without exported ID = %q, want empty", got)
+	}
+}
+
+func TestSecurityMaintenanceTasksAreRegistered(t *testing.T) {
+	s := &Server{cfg: &config.Config{}, scheduler: scheduler.New("UTC")}
+	s.registerScheduledTasks()
+	for name, schedule := range map[string]string{
+		"webhook_delivery":   "@every 1m",
+		"security_cleanup":   "30 3 * * *",
+		"keyserver_retry":    "@every 15m",
+		"audit_log_rotation": "@every 1m",
+		"backup_daily":       "0 2 * * *",
+		"backup_hourly":      "@hourly",
+	} {
+		task, ok := s.scheduler.GetTask(name)
+		if !ok {
+			t.Fatalf("scheduled task %q is missing", name)
+		}
+		wantEnabled := name != "backup_hourly"
+		if task.Schedule != schedule || task.Enabled != wantEnabled {
+			t.Errorf("task %q = schedule %q enabled %t, want %q enabled=%t", name, task.Schedule, task.Enabled, schedule, wantEnabled)
+		}
+	}
+}
 
 func TestParsePort(t *testing.T) {
 	cases := map[string]int{
@@ -21,6 +549,102 @@ func TestParsePort(t *testing.T) {
 		if got := parsePort(in); got != want {
 			t.Errorf("parsePort(%q) = %d, want %d", in, got, want)
 		}
+	}
+}
+
+func TestListenHostNormalizesBracketedIPv6(t *testing.T) {
+	tests := map[string]string{
+		"[::]":          "::",
+		"::":            "::",
+		"[2001:db8::1]": "2001:db8::1",
+		"127.0.0.1":     "127.0.0.1",
+	}
+	for input, want := range tests {
+		if got := listenHost(input); got != want {
+			t.Errorf("listenHost(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestListenTCPWithIPv6FallbackOnlyWidensWildcard(t *testing.T) {
+	var addresses []string
+	listener, err := listenTCPWithIPv6Fallback("[::]:8080", func(network, address string) (net.Listener, error) {
+		addresses = append(addresses, address)
+		if address == "[::]:8080" {
+			return nil, errors.New("socket: address family not supported by protocol")
+		}
+		return net.Listen("tcp", "127.0.0.1:0")
+	})
+	if err != nil {
+		t.Fatalf("listen fallback: %v", err)
+	}
+	_ = listener.Close()
+	if got := strings.Join(addresses, ","); got != "[::]:8080,0.0.0.0:8080" {
+		t.Fatalf("listen attempts = %q", got)
+	}
+
+	addresses = nil
+	_, err = listenTCPWithIPv6Fallback("0.0.0.0:8080", func(network, address string) (net.Listener, error) {
+		addresses = append(addresses, address)
+		return nil, errors.New("address family not supported")
+	})
+	if err == nil {
+		t.Fatal("explicit IPv4 listen unexpectedly succeeded")
+	}
+	if len(addresses) != 1 || addresses[0] != "0.0.0.0:8080" {
+		t.Fatalf("explicit IPv4 listen attempts = %v", addresses)
+	}
+}
+
+func TestBlocklistRuntimeConfigExcludesTrustedProxyRanges(t *testing.T) {
+	proxies := NewTrustedProxyManager(config.TrustedProxiesConfig{Additional: []string{"198.51.100.0/24"}}, "[::]")
+	if err := proxies.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	runtime := blocklistRuntimeConfig(&config.Config{}, proxies)
+	entries, err := blocklist.Parse([]byte("198.51.100.7\n203.0.113.9\n"), blocklist.SourceIP, blocklist.FormatPlain, runtime.Trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries.IPs) != 1 || entries.IPs[0].String() != "203.0.113.9/32" {
+		t.Fatalf("blocklist entries = %v, want only 203.0.113.9/32", entries.IPs)
+	}
+}
+
+func TestNormalizeListenerPorts(t *testing.T) {
+	tests := []struct {
+		name       string
+		port       string
+		sslEnabled bool
+		challenge  string
+		source     string
+		wantHTTP   string
+		wantHTTPS  string
+		wantSSL    bool
+		wantACME   string
+	}{
+		{name: "dual", port: "80,443", wantHTTP: "80", wantHTTPS: "443", wantSSL: true},
+		{name: "single TLS override", port: "8443", sslEnabled: true, wantHTTPS: "8443", wantSSL: true},
+		{name: "single 443 enables TLS-ALPN", port: "443", wantHTTPS: "443", wantSSL: true, wantACME: string(ssl.TLSALPN01)},
+		{name: "explicit challenge kept", port: "443", challenge: string(ssl.HTTP01), source: "server.yml", wantHTTPS: "443", wantSSL: true, wantACME: string(ssl.HTTP01)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Server.Port = test.port
+			cfg.Server.SSL.Enabled = test.sslEnabled
+			cfg.Server.SSL.LetsEncrypt.Challenge = test.challenge
+			if test.source != "" {
+				cfg.Sources = map[string]string{"server.ssl.letsencrypt.challenge": test.source}
+			}
+			normalizeListenerPorts(cfg)
+			if cfg.Server.HTTPRedirectPort != test.wantHTTP || cfg.Server.HTTPSPort != test.wantHTTPS || cfg.Server.SSL.Enabled != test.wantSSL {
+				t.Fatalf("normalized ports = (%q, %q), SSL %t", cfg.Server.HTTPRedirectPort, cfg.Server.HTTPSPort, cfg.Server.SSL.Enabled)
+			}
+			if cfg.Server.SSL.LetsEncrypt.Challenge != test.wantACME {
+				t.Fatalf("challenge = %q, want %q", cfg.Server.SSL.LetsEncrypt.Challenge, test.wantACME)
+			}
+		})
 	}
 }
 
@@ -76,7 +700,24 @@ func TestSSLDNSProvider_NoVault(t *testing.T) {
 func TestGetRandomPort(t *testing.T) {
 	s := &Server{}
 	port := s.getRandomPort()
-	if port == "" {
-		t.Error("getRandomPort returned empty string")
+	number := parsePort(port)
+	if number < 64000 || number > 64999 {
+		t.Fatalf("getRandomPort returned %q, want a port in 64000-64999", port)
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort("", port))
+	if err != nil {
+		t.Fatalf("getRandomPort returned a port that is not available: %v", err)
+	}
+	_ = listener.Close()
+}
+
+func TestGeneratedServerPortOverride(t *testing.T) {
+	cfg := &config.Config{RuntimeOverrides: map[string]interface{}{"server.port.generated": true}}
+	if !generatedServerPort(cfg) {
+		t.Fatal("generatedServerPort() = false, want true for startup-selected default")
+	}
+	cfg.RuntimeOverrides["server.port.generated"] = false
+	if generatedServerPort(cfg) {
+		t.Fatal("generatedServerPort() = true, want false for explicit port")
 	}
 }

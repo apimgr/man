@@ -1,0 +1,678 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResolveClientConfigPath(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("APPDATA", base)
+	defaultPath, err := defaultClientConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveClientConfigPath(""); err != nil || got != defaultPath {
+		t.Fatalf("resolve default = %q, %v; want %q", got, err, defaultPath)
+	}
+	if got, err := resolveClientConfigPath("staging"); err != nil || got != filepath.Join(filepath.Dir(defaultPath), "staging.yml") {
+		t.Fatalf("resolve profile = %q, %v", got, err)
+	}
+	if got, err := resolveClientConfigPath(filepath.Join(base, "custom.yaml")); err != nil || got != filepath.Join(base, "custom.yaml") {
+		t.Fatalf("resolve absolute path = %q, %v", got, err)
+	}
+	if got, err := resolveClientConfigPath(filepath.Join(base, "custom.json")); err != nil || got != filepath.Join(base, "custom.json") {
+		t.Fatalf("resolve explicit extension = %q, %v", got, err)
+	}
+	if got, err := resolveClientConfigPath("~"); err != nil || got != base+".yml" {
+		t.Fatalf("resolve home config path = %q, %v; want %q", got, err, base+".yml")
+	}
+	if err := os.MkdirAll(filepath.Dir(defaultPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(defaultPath), "profile.yaml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveClientConfigPath("profile"); err != nil || got != filepath.Join(filepath.Dir(defaultPath), "profile.yaml") {
+		t.Fatalf("resolve YAML profile = %q, %v", got, err)
+	}
+}
+
+func TestClientHomePathPrefixes(t *testing.T) {
+	for _, test := range []struct {
+		path    string
+		windows bool
+		want    bool
+	}{
+		{"~/config.yml", false, true},
+		{`~\config.yml`, true, true},
+		{`~\config.yml`, false, false},
+		{"config.yml", true, false},
+	} {
+		if got := hasClientHomePrefix(test.path, test.windows); got != test.want {
+			t.Errorf("hasClientHomePrefix(%q, %t) = %t, want %t", test.path, test.windows, got, test.want)
+		}
+	}
+	home := filepath.Join("home", "operator")
+	if got, want := expandClientHomePrefix(`~\logs\cli.log`, home, true), filepath.Join(home, "logs", "cli.log"); got != want {
+		t.Errorf("expandClientHomePrefix(Windows log path) = %q, want %q", got, want)
+	}
+	if got, want := expandClientHomePrefix("~/logs/cli.log", home, false), filepath.Join(home, "logs", "cli.log"); got != want {
+		t.Errorf("expandClientHomePrefix(Unix log path) = %q, want %q", got, want)
+	}
+}
+
+func TestResolveCLIConfigPrecedenceAndPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\nauth:\n  token: configured-token\noutput:\n  format: json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_SERVER_PRIMARY", "https://environment.example")
+	t.Setenv("CASMAN_TOKEN", "environment-token")
+	cfg, args, err := resolveCLIConfig([]string{"--config", path, "--server", " https://flag.example ", "--token", " flag-token ", "search", "man"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ServerURL != "https://flag.example" || cfg.Token != "flag-token" {
+		t.Fatalf("resolved config = %#v", cfg)
+	}
+	if len(args) != 2 || args[0] != "search" || args[1] != "man" {
+		t.Fatalf("command args = %#v", args)
+	}
+	stored, err := loadClientConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configValue(stored, "server", "primary") != "https://configured.example" || configValue(stored, "auth", "token") != "configured-token" {
+		t.Fatalf("valid settings were overwritten: %#v", stored)
+	}
+	if format, ok := configSection(stored, "output")["format"]; !ok || format != "json" {
+		t.Fatalf("unrelated config was not preserved: %#v", stored)
+	}
+}
+
+func TestResolveCLIConfigRejectsInvalidServerFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_SERVER_PRIMARY", "")
+	if _, _, err := resolveCLIConfig([]string{"--config", path, "--server", "not a URL", "health"}); err == nil || !strings.Contains(err.Error(), "--server") {
+		t.Fatalf("invalid server flag error = %v, want an error naming --server", err)
+	}
+}
+
+func TestResolveCLIConfigDefersOfficialSiteUntilVerification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: \"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_SERVER_PRIMARY", "")
+	previous := OfficialSite
+	OfficialSite = "https://project-homepage.example"
+	t.Cleanup(func() { OfficialSite = previous })
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ServerURL != "" {
+		t.Fatalf("CLI inferred server from official site metadata: %q", cfg.ServerURL)
+	}
+}
+
+func TestResolveCLIConfigEnvironmentAndUnsetValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	t.Setenv("CASMAN_SERVER_PRIMARY", "https://environment.example")
+	t.Setenv("CASMAN_TOKEN", "environment-token")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ServerURL != "https://environment.example" || cfg.Token != "environment-token" {
+		t.Fatalf("resolved config = %#v", cfg)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("environment-only config path stat error = %v, want no file", err)
+	}
+}
+
+func TestResolveCLIConfigConnectionSettingsAndTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "cli.yml")
+	if err := os.WriteFile(filepath.Join(dir, "token.txt"), []byte("file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := "server:\n  primary: https://configured.example\n  api_version: v2\n  timeout: 5s\n  retry: 2\n  retry_delay: 10ms\nauth:\n  token_file: token.txt\n"
+	if err := os.WriteFile(configPath, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_SERVER_PRIMARY", "")
+	t.Setenv("CASMAN_SERVER_API_VERSION", "")
+	t.Setenv("CASMAN_SERVER_TIMEOUT", "")
+	t.Setenv("CASMAN_SERVER_RETRY", "")
+	t.Setenv("CASMAN_SERVER_RETRY_DELAY", "")
+	t.Setenv("CASMAN_TOKEN", "")
+	t.Setenv("CASMAN_TOKEN_FILE", "")
+	cfg, _, err := resolveCLIConfig([]string{"--config", configPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIVersion != "v2" || cfg.Timeout.String() != "5s" || cfg.Retries != 2 || cfg.RetryDelay.String() != "10ms" || cfg.Token != "file-token" {
+		t.Fatalf("resolved settings = %#v", cfg)
+	}
+}
+
+func TestResolveCLIConfigTokenFileFlagPrecedence(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "cli.yml")
+	tokenPath := filepath.Join(directory, "flag-token.txt")
+	if err := os.WriteFile(tokenPath, []byte("file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("server:\n  primary: https://configured.example\nauth:\n  token: config-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_TOKEN", "environment-token")
+	t.Setenv("CASMAN_TOKEN_FILE", "")
+	cfg, _, err := resolveCLIConfig([]string{"--config", configPath, "--token-file", tokenPath, "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Token != "file-token" {
+		t.Fatalf("--token-file resolved token = %q", cfg.Token)
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", configPath, "--token-file", tokenPath, "--token", "flag-token", "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Token != "flag-token" {
+		t.Fatalf("--token did not take precedence over --token-file: %q", cfg.Token)
+	}
+}
+
+func TestResolveCLIConfigOutputPreferencesAndPrecedence(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  primary: https://configured.example\noutput:\n  format: json\n  pager: always\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_OUTPUT_FORMAT", "plain")
+	cfg, _, err := resolveCLIConfig([]string{"--config", configPath, "--output", "table", "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Format != "table" || !cfg.Pager {
+		t.Fatalf("flag output preferences = format %q pager %v", cfg.Format, cfg.Pager)
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", configPath, "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Format != "plain" || !cfg.Pager {
+		t.Fatalf("environment output preferences = format %q pager %v", cfg.Format, cfg.Pager)
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", configPath, "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Pager {
+		t.Fatal("configured always pager was not applied when the environment was empty")
+	}
+}
+
+func TestResolveCLIConfigIgnoresOutputUnderDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\ndefaults:\n  output: plain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_OUTPUT_FORMAT", "")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Format != "table" {
+		t.Fatalf("defaults.output changed output.format to %q, want the compiled default table", cfg.Format)
+	}
+}
+
+func TestResolveCLIConfigSearchLimitPrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\ndefaults:\n  limit: 15\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_LIMIT", "10")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limit != 15 {
+		t.Fatalf("config limit = %d, want 15", cfg.Limit)
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limit != 15 {
+		t.Fatalf("unlisted environment variable changed limit to %d, want 15", cfg.Limit)
+	}
+	cfg, args, err := resolveCLIConfig([]string{"--config", path, "--limit", "7", "search", "ls"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limit != 7 || len(args) != 2 || args[0] != "search" || args[1] != "ls" {
+		t.Fatalf("flag config = limit %d, args %#v", cfg.Limit, args)
+	}
+	for _, args := range [][]string{{"--config", path, "--limit", "0"}, {"--config", path, "--limit=bad"}} {
+		if _, _, err := resolveCLIConfig(args); err == nil {
+			t.Fatalf("accepted invalid limit flag in %#v", args)
+		}
+	}
+}
+
+func TestResolveCLIConfigColorQuietAndVerbosePrecedence(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  primary: https://configured.example\noutput:\n  color: no\n  quiet: false\n  verbose: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_OUTPUT_COLOR", "no")
+	t.Setenv("CASMAN_OUTPUT_QUIET", "yes")
+	t.Setenv("CASMAN_OUTPUT_VERBOSE", "yes")
+	cfg, _, err := resolveCLIConfig([]string{"--config", configPath, "--color=yes", "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Color || cfg.Quiet || cfg.Verbose {
+		t.Fatalf("resolved color/quiet/verbose = %v/%v/%v", cfg.Color, cfg.Quiet, cfg.Verbose)
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", configPath, "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Color || cfg.Quiet || cfg.Verbose {
+		t.Fatalf("environment/config color/quiet/verbose = %v/%v/%v", cfg.Color, cfg.Quiet, cfg.Verbose)
+	}
+}
+
+func TestResolveCLIConfigColorEnvironmentPrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\noutput:\n  color: no\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_OUTPUT_COLOR", "yes")
+	t.Setenv("NO_COLOR", "1")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Color {
+		t.Fatal("CASMAN_OUTPUT_COLOR=yes enabled color on a non-terminal stream")
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", path, "--color=no"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Color {
+		t.Fatal("--color=no did not override CASMAN_OUTPUT_COLOR")
+	}
+	t.Setenv("CASMAN_OUTPUT_COLOR", "invalid")
+	if _, _, err := resolveCLIConfig([]string{"--config", path}); err == nil {
+		t.Fatal("invalid CASMAN_OUTPUT_COLOR was accepted")
+	}
+}
+
+func TestResolveCLIConfigEmojiPreference(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\noutput:\n  emoji: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_OUTPUT_EMOJI", "true")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Emoji || !cfg.EmojiSet {
+		t.Fatalf("environment emoji preference = %v/%v, want true/true", cfg.Emoji, cfg.EmojiSet)
+	}
+	t.Setenv("CASMAN_OUTPUT_EMOJI", "")
+	cfg, _, err = resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Emoji || !cfg.EmojiSet {
+		t.Fatalf("configured emoji preference = %v/%v, want false/true", cfg.Emoji, cfg.EmojiSet)
+	}
+}
+
+func TestResolveCLIConfigTUIOptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\ntui:\n  enabled: false\n  theme: light\n  mouse: false\n  unicode: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_TUI_ENABLED", "yes")
+	t.Setenv("CASMAN_TUI_THEME", "system")
+	t.Setenv("CASMAN_TUI_MOUSE", "yes")
+	t.Setenv("CASMAN_TUI_UNICODE", "yes")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TUIEnabled || cfg.TUITheme != "light" || cfg.TUIMouse || cfg.TUIUnicode {
+		t.Fatalf("resolved TUI preferences = %#v", cfg)
+	}
+	t.Setenv("CASMAN_TUI_THEME", "neon")
+	if _, _, err := resolveCLIConfig([]string{"--config", path}); err != nil {
+		t.Fatalf("unlisted TUI environment variable was read: %v", err)
+	}
+}
+
+func TestResolveCLIConfigCacheSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\ncache:\n  enabled: false\n  ttl: 2m\n  max_size: 2MB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_CACHE_ENABLED", "yes")
+	t.Setenv("CASMAN_CACHE_TTL", "3s")
+	t.Setenv("CASMAN_CACHE_MAX_SIZE", "4MB")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CacheEnabled || cfg.CacheTTL != 2*time.Minute || cfg.CacheMaxBytes != 2<<20 {
+		t.Fatalf("resolved cache settings = enabled %v, TTL %s, max %d", cfg.CacheEnabled, cfg.CacheTTL, cfg.CacheMaxBytes)
+	}
+	if cfg.CacheDir == "" {
+		t.Fatal("resolved cache directory is empty")
+	}
+}
+
+func TestParseClientSize(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  int64
+	}{
+		{"100", 100}, {"1KB", 1 << 10}, {"2MB", 2 << 20}, {"3GB", 3 << 30}, {"4B", 4},
+	} {
+		got, err := parseClientSize(test.input)
+		if err != nil || got != test.want {
+			t.Errorf("parseClientSize(%q) = %d, %v; want %d", test.input, got, err, test.want)
+		}
+	}
+	for _, input := range []string{"", "0", "-1", "3XB", "9223372036854775807GB"} {
+		if _, err := parseClientSize(input); err == nil {
+			t.Errorf("parseClientSize(%q) succeeded", input)
+		}
+	}
+}
+
+func TestClientConfigDurationAndSizeErrorsUseSelectedLanguage(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "duration", body: "cache:\n  ttl: not-a-duration\n", want: "cache.ttl debe ser una duración positiva"},
+		{name: "size", body: "cache:\n  max_size: not-a-size\n", want: "cache.max_size debe ser un tamaño positivo"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("CASMAN_CACHE_TTL", "")
+			t.Setenv("CASMAN_CACHE_MAX_SIZE", "")
+			t.Setenv("CASMAN_SERVER_TIMEOUT", "")
+			t.Setenv("CASMAN_SERVER_RETRY_DELAY", "")
+			path := filepath.Join(t.TempDir(), "cli.yml")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := resolveCLIConfig([]string{"--config", path, "--lang", "es"})
+			if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "invalid duration") || strings.Contains(err.Error(), "invalid positive byte size") {
+				t.Fatalf("localized config error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestResolveCLIConfigLoggingSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\nlogging:\n  level: debug\n  file: logs/cli.log\n  rotate: daily,2MB\n  keep: 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASMAN_LOGGING_LEVEL", "info")
+	t.Setenv("CASMAN_LOGGING_ROTATE", "monthly,3MB")
+	t.Setenv("CASMAN_LOGGING_KEEP", "4w")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogLevel != "debug" || cfg.LogRotate != "daily,2MB" || cfg.LogKeep != "3" {
+		t.Fatalf("resolved logging settings = level %q, rotate %q, keep %q", cfg.LogLevel, cfg.LogRotate, cfg.LogKeep)
+	}
+	if cfg.LogFile != filepath.Join(filepath.Dir(path), "logs", "cli.log") {
+		t.Fatalf("resolved log file = %q", cfg.LogFile)
+	}
+}
+
+func TestResolveCLIConfigLanguageAndDebug(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\ndebug: false\ndefaults:\n  lang: de\nlogging:\n  level: warn\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LANG", "fr_FR.UTF-8")
+	t.Setenv("CASMAN_DEBUG", "false")
+	cfg, args, err := resolveCLIConfig([]string{"--config", path, "--lang", "it", "--debug", "health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Language != "it" || !cfg.Debug || cfg.LogLevel != "debug" {
+		t.Fatalf("resolved language/debug/log level = %q/%v/%q", cfg.Language, cfg.Debug, cfg.LogLevel)
+	}
+	if len(args) != 1 || args[0] != "health" {
+		t.Fatalf("args after global flags = %#v", args)
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Language != "de" || cfg.Debug {
+		t.Fatalf("environment preferences = language %q, debug %v", cfg.Language, cfg.Debug)
+	}
+	if got := detectClientLanguage("fr-FR.UTF-8"); got != "fr" {
+		t.Fatalf("detectClientLanguage() = %q, want fr", got)
+	}
+}
+
+func TestResolveCLIConfigUpdateAutoUsesSharedBooleanValues(t *testing.T) {
+	t.Setenv("CASMAN_UPDATE_AUTO", "")
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\nupdate:\n  auto: yep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AutoUpdate {
+		t.Fatal("truthy update.auto value was not enabled")
+	}
+	t.Setenv("CASMAN_UPDATE_AUTO", "disabled")
+	cfg, _, err = resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AutoUpdate {
+		t.Fatal("unlisted update environment variable overrode config")
+	}
+	t.Setenv("CASMAN_UPDATE_AUTO", "sometimes")
+	if _, _, err := resolveCLIConfig([]string{"--config", path}); err != nil {
+		t.Fatalf("unlisted update environment variable was read: %v", err)
+	}
+}
+
+func TestResolveCLIConfigLocaleFallbacks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("defaults:\n  lang: auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LC_ALL", "it_IT.UTF-8")
+	t.Setenv("LANG", "de_DE.UTF-8")
+	cfg, _, err := resolveCLIConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Language != "it" {
+		t.Fatalf("LC_ALL language = %q, want it", cfg.Language)
+	}
+	cfg, _, err = resolveCLIConfig([]string{"--config", path, "--lang", "unsupported"})
+	if err != nil {
+		t.Fatalf("unsupported --lang returned error: %v", err)
+	}
+	if cfg.Language != "en" {
+		t.Fatalf("unsupported --lang = %q, want English fallback", cfg.Language)
+	}
+}
+
+func TestResolveCLIConfigRejectsInvalidOutputFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveCLIConfig([]string{"--config", path, "--lang", "es", "--output", "xml", "health"}); err == nil {
+		t.Fatal("invalid output format was accepted")
+	} else if !strings.Contains(err.Error(), "El valor de --output no es válido") {
+		t.Fatalf("invalid output format did not use the selected language: %v", err)
+	}
+}
+
+func TestValidServerURL(t *testing.T) {
+	for _, value := range []string{"https://example.com", "http://localhost:64580"} {
+		if !validServerURL(value) {
+			t.Errorf("validServerURL(%q) = false", value)
+		}
+	}
+	for _, value := range []string{"", "example.com", "ftp://example.com", "https://user:pass@example.com"} {
+		if validServerURL(value) {
+			t.Errorf("validServerURL(%q) = true", value)
+		}
+	}
+}
+
+func TestLoadClientConfigRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.yml")
+	link := filepath.Join(dir, "cli.yml")
+	if err := os.WriteFile(target, []byte("server:\n  primary: https://example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := loadClientConfig(link); err == nil {
+		t.Fatal("loadClientConfig accepted a symlink")
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("target permissions = %04o, want 0644", info.Mode().Perm())
+	}
+}
+
+func TestSaveClientConfigReplacesExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	for _, server := range []string{"https://first.example", "https://second.example"} {
+		config := clientConfigFile{}
+		setConfigValue(config, "server", "primary", server)
+		if err := saveClientConfig(path, config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config, err := loadClientConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configValue(config, "server", "primary"); got != "https://second.example" {
+		t.Fatalf("server.primary = %q", got)
+	}
+}
+
+func TestResolveCLIConfigRejectsMissingFlagValues(t *testing.T) {
+	for _, invalidArgs := range [][]string{{"--config"}, {"--config="}, {"--server"}, {"--server="}, {"--server", ""}, {"--token"}} {
+		args := append([]string{"--config", filepath.Join(t.TempDir(), "cli.yml")}, invalidArgs...)
+		if _, _, err := resolveCLIConfig(args); err == nil {
+			t.Errorf("resolveCLIConfig(%q) succeeded without a flag value", invalidArgs)
+		}
+	}
+}
+
+func TestDefaultConfigDirectoryPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows directory ACLs are not represented by Unix permission bits")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path, err := defaultClientConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveClientConfig(path, clientConfigFile{}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Fatalf("config directory permissions = %04o, want 0700", got)
+	}
+}
+
+func TestEnsureClientRuntimeDirsCreatesPrivateUserDirectories(t *testing.T) {
+	home := t.TempDir()
+	appData := filepath.Join(home, "roaming")
+	localAppData := filepath.Join(home, "local")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", appData)
+	t.Setenv("LOCALAPPDATA", localAppData)
+	if err := ensureClientRuntimeDirs(); err != nil {
+		t.Fatal(err)
+	}
+	configPath, err := defaultClientConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir, err := defaultClientDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir, err := defaultClientCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logFile, err := defaultClientLogFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directories := []string{filepath.Dir(configPath), dataDir, cacheDir, filepath.Dir(logFile)}
+	for _, directory := range directories {
+		info, err := os.Stat(directory)
+		if err != nil {
+			t.Errorf("runtime directory %s: %v", directory, err)
+			continue
+		}
+		if !info.IsDir() {
+			t.Errorf("runtime path %s is not a directory", directory)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+			t.Errorf("runtime directory %s permissions = %04o, want 0700", directory, info.Mode().Perm())
+		}
+	}
+}

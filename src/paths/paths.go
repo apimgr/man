@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 )
 
 // Project constants
@@ -62,7 +64,7 @@ func resolveContainer() Paths {
 		LogDir:      filepath.Join("/data/log", ProjectName),
 		LogFile:     filepath.Join("/data/log", ProjectName, "server.log"),
 		BackupDir:   filepath.Join("/data/backups", ProjectName),
-		PIDFile:     filepath.Join("/data", ProjectName, ProjectName+".pid"),
+		PIDFile:     "",
 		SSLDir:      filepath.Join("/config", ProjectName, "ssl"),
 		SecurityDir: filepath.Join("/config", ProjectName, "security"),
 		DBDir:       "/data/db",
@@ -96,7 +98,7 @@ func linuxPrivileged(configOverride, dataOverride string) Paths {
 		LogDir:      filepath.Join("/var/log", ProjectOrg, ProjectName),
 		LogFile:     filepath.Join("/var/log", ProjectOrg, ProjectName, "server.log"),
 		BackupDir:   filepath.Join("/mnt/Backups", ProjectOrg, ProjectName),
-		PIDFile:     filepath.Join("/var/run", ProjectOrg, ProjectName+".pid"),
+		PIDFile:     filepath.Join("/var/run", ProjectOrg, ProjectName, ProjectName+".pid"),
 		SSLDir:      filepath.Join(configDir, "ssl"),
 		SecurityDir: filepath.Join(configDir, "security"),
 		DBDir:       filepath.Join(dataDir, "db"),
@@ -171,7 +173,7 @@ func darwinPrivileged(configOverride, dataOverride string) Paths {
 		LogDir:      filepath.Join("/Library/Logs", ProjectOrg, ProjectName),
 		LogFile:     filepath.Join("/Library/Logs", ProjectOrg, ProjectName, "server.log"),
 		BackupDir:   filepath.Join("/Library/Backups", ProjectOrg, ProjectName),
-		PIDFile:     filepath.Join("/var/run", ProjectOrg, ProjectName+".pid"),
+		PIDFile:     filepath.Join("/var/run", ProjectOrg, ProjectName, ProjectName+".pid"),
 		SSLDir:      filepath.Join(configDir, "ssl"),
 		SecurityDir: filepath.Join(configDir, "security"),
 		DBDir:       filepath.Join(configDir, "db"),
@@ -233,7 +235,7 @@ func bsdPrivileged(configOverride, dataOverride string) Paths {
 		LogDir:      filepath.Join("/var/log", ProjectOrg, ProjectName),
 		LogFile:     filepath.Join("/var/log", ProjectOrg, ProjectName, "server.log"),
 		BackupDir:   filepath.Join("/var/backups", ProjectOrg, ProjectName),
-		PIDFile:     filepath.Join("/var/run", ProjectOrg, ProjectName+".pid"),
+		PIDFile:     filepath.Join("/var/run", ProjectOrg, ProjectName, ProjectName+".pid"),
 		SSLDir:      filepath.Join(configDir, "ssl"),
 		SecurityDir: filepath.Join(configDir, "security"),
 		DBDir:       filepath.Join(dataDir, "db"),
@@ -300,7 +302,7 @@ func windowsPrivileged(configOverride, dataOverride string) Paths {
 		LogDir:      filepath.Join(programData, ProjectOrg, ProjectName, "logs"),
 		LogFile:     filepath.Join(programData, ProjectOrg, ProjectName, "logs", "server.log"),
 		BackupDir:   filepath.Join(programData, "Backups", ProjectOrg, ProjectName),
-		PIDFile:     filepath.Join(dataDir, ProjectName+".pid"),
+		PIDFile:     "",
 		SSLDir:      filepath.Join(configDir, "ssl"),
 		SecurityDir: filepath.Join(configDir, "security"),
 		DBDir:       filepath.Join(programData, ProjectOrg, ProjectName, "db"),
@@ -329,7 +331,7 @@ func windowsUser(configOverride, dataOverride string) Paths {
 		LogDir:      filepath.Join(localAppData, ProjectOrg, ProjectName, "logs"),
 		LogFile:     filepath.Join(localAppData, ProjectOrg, ProjectName, "logs", "server.log"),
 		BackupDir:   filepath.Join(localAppData, "Backups", ProjectOrg, ProjectName),
-		PIDFile:     filepath.Join(dataDir, ProjectName+".pid"),
+		PIDFile:     "",
 		SSLDir:      filepath.Join(configDir, "ssl"),
 		SecurityDir: filepath.Join(configDir, "security"),
 		DBDir:       filepath.Join(localAppData, ProjectOrg, ProjectName, "db"),
@@ -338,11 +340,57 @@ func windowsUser(configOverride, dataOverride string) Paths {
 
 // isRunningInContainer checks if running inside a container.
 func isRunningInContainer() bool {
+	if isManagedBySystemdOrOpenRC() {
+		return false
+	}
 	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/run/.containerenv"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/dev/lxc"); err == nil {
 		return true
 	}
 	if os.Getenv("container") != "" {
 		return true
+	}
+	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
+		return true
+	}
+	for _, pid := range []int{os.Getppid(), 1} {
+		if parent, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm")); err == nil {
+			switch filepath.Base(strings.TrimSpace(string(parent))) {
+			case "tini", "dumb-init", "s6-svscan", "runsv", "runsvdir", "catatonit", ProjectName:
+				return true
+			}
+		}
+	}
+	if cgroup, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+		content := strings.ToLower(string(cgroup))
+		for _, marker := range []string{"docker", "kubepods", "lxc"} {
+			if strings.Contains(content, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isManagedBySystemdOrOpenRC() bool {
+	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("RC_SVCNAME") != "" {
+		return true
+	}
+	if data, err := os.ReadFile("/proc/1/comm"); err == nil {
+		pid1 := strings.TrimSpace(string(data))
+		if pid1 == "systemd" || pid1 == "openrc-init" {
+			return true
+		}
+		if pid1 == "init" {
+			if _, err := os.Stat("/run/openrc"); err == nil {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -360,9 +408,9 @@ func (p Paths) EnsureDirectories() error {
 		p.DBDir,
 	}
 
-	perm := os.FileMode(0700)
+	perm := os.FileMode(0o700)
 	if os.Getuid() == 0 {
-		perm = 0755
+		perm = 0o755
 	}
 
 	for _, dir := range dirs {

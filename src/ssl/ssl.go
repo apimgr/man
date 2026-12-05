@@ -55,41 +55,25 @@ func GetHostFromRequest(headers map[string]string, projectName string) string {
 // Returns first domain from DOMAIN env var (comma-separated list supported).
 // See AI.md PART 15 for details.
 func GetFQDN(projectName string) string {
-	// 1. DOMAIN env var (explicit user override, comma-separated)
-	if domain := os.Getenv("DOMAIN"); domain != "" {
-		// Return first domain as primary
-		if idx := strings.Index(domain, ","); idx > 0 {
-			return strings.TrimSpace(domain[:idx])
-		}
-		return domain
-	}
+	hostname, _ := os.Hostname()
+	return resolveFQDN(os.Getenv("DOMAIN"), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4())
+}
 
-	// 2. os.Hostname() - cross-platform (Linux, macOS, Windows, BSD)
-	if hostname, err := os.Hostname(); err == nil && hostname != "" {
-		if !isLoopback(hostname) {
-			return hostname
+func resolveFQDN(domain, hostname, envHostname, ipv6, ipv4 string) string {
+	if domain != "" {
+		if idx := strings.Index(domain, ","); idx >= 0 {
+			domain = domain[:idx]
+		}
+		if domain = strings.TrimSpace(domain); domain != "" && !isLoopback(domain) {
+			return domain
 		}
 	}
-
-	// 3. $HOSTNAME env var (skip loopback)
-	if hostname := os.Getenv("HOSTNAME"); hostname != "" {
-		if !isLoopback(hostname) {
-			return hostname
+	for _, host := range []string{hostname, envHostname, ipv6, ipv4} {
+		if host != "" && !isLoopback(host) {
+			return host
 		}
 	}
-
-	// 4. Global IPv6 (preferred for modern networks)
-	if ipv6 := getGlobalIPv6(); ipv6 != "" {
-		return ipv6
-	}
-
-	// 5. Global IPv4
-	if ipv4 := getGlobalIPv4(); ipv4 != "" {
-		return ipv4
-	}
-
-	// Last resort (not recommended)
-	return "localhost"
+	return ""
 }
 
 // isLoopback checks if a host is loopback.

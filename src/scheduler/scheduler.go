@@ -60,12 +60,28 @@ func DefaultConfig() Config {
 type Scheduler struct {
 	config   Config
 	tasks    map[string]*Task
+	defaults map[string]bool
 	mu       sync.RWMutex
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	timezone *time.Location
 	running  bool
+	observer TaskObserver
+	audit    func(action, task, reason string)
+}
+
+// TaskObserver receives task lifecycle events for metrics and diagnostics.
+type TaskObserver interface {
+	TaskStarted(name string)
+	TaskFinished(name string, duration time.Duration, err error)
+}
+
+type manualRunContextKey struct{}
+
+func IsManualRun(ctx context.Context) bool {
+	manual, _ := ctx.Value(manualRunContextKey{}).(bool)
+	return manual
 }
 
 // New creates a new Scheduler.
@@ -73,6 +89,12 @@ func New(timezone string) *Scheduler {
 	cfg := DefaultConfig()
 	cfg.Timezone = timezone
 	return NewWithConfig(cfg)
+}
+
+// ValidateSchedule reports whether a task schedule is supported.
+func ValidateSchedule(schedule string) error {
+	_, err := New("UTC").calculateNextRun(schedule, time.Now().UTC())
+	return err
 }
 
 // NewWithConfig creates a new Scheduler with configuration.
@@ -85,8 +107,55 @@ func NewWithConfig(cfg Config) *Scheduler {
 	return &Scheduler{
 		config:   cfg,
 		tasks:    make(map[string]*Task),
+		defaults: make(map[string]bool),
 		timezone: loc,
 	}
+}
+
+// SetObserver installs the task lifecycle observer.
+func (s *Scheduler) SetObserver(observer TaskObserver) {
+	s.mu.Lock()
+	s.observer = observer
+	s.mu.Unlock()
+}
+
+// SetAuditLogger installs a callback for scheduler actions that need auditing.
+func (s *Scheduler) SetAuditLogger(audit func(action, task, reason string)) {
+	s.mu.Lock()
+	s.audit = audit
+	s.mu.Unlock()
+}
+
+// NextRun reports the current scheduled time for a named task.
+func (s *Scheduler) NextRun(name string) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	task, ok := s.tasks[name]
+	if !ok {
+		return time.Time{}, false
+	}
+	return task.NextRun, true
+}
+
+// NextRunAfter calculates the next occurrence from after using a task's
+// currently configured schedule and the scheduler timezone.
+func (s *Scheduler) NextRunAfter(name string, after time.Time) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	s.mu.RLock()
+	task, ok := s.tasks[name]
+	if !ok {
+		s.mu.RUnlock()
+		return time.Time{}, false
+	}
+	schedule := task.Schedule
+	s.mu.RUnlock()
+	next, err := s.calculateNextRun(schedule, after.In(s.timezone))
+	return next, err == nil
 }
 
 // AddTask adds a task to the scheduler.
@@ -111,6 +180,7 @@ func (s *Scheduler) AddTask(name, schedule string, enabled bool, fn func(context
 	}
 
 	s.tasks[name] = task
+	s.defaults[name] = enabled
 }
 
 // AddTaskWithOptions adds a task with additional options.
@@ -131,6 +201,20 @@ func (s *Scheduler) AddTaskWithOptions(task *Task) {
 	}
 
 	s.tasks[task.ID] = task
+	s.defaults[task.ID] = task.Enabled
+}
+
+// ApplyEnabledSettings resets task states to their registered defaults and
+// applies explicit configuration overrides.
+func (s *Scheduler) ApplyEnabledSettings(settings map[string]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, task := range s.tasks {
+		task.Enabled = s.defaults[id]
+		if enabled, ok := settings[id]; ok {
+			task.Enabled = enabled
+		}
+	}
 }
 
 // Start starts the scheduler.
@@ -184,7 +268,7 @@ func (s *Scheduler) checkCatchUp() {
 		// If next run is in the past but within catch-up window
 		if task.NextRun.Before(now) && task.NextRun.After(cutoff) {
 			log.Printf("Scheduler: catch-up queuing missed task %s", task.Name)
-			go s.runTask(task)
+			go s.runTask(task, false)
 		}
 	}
 }
@@ -224,26 +308,34 @@ func (s *Scheduler) checkTasks() {
 	s.mu.RUnlock()
 
 	for _, task := range toRun {
-		go s.runTask(task)
+		go s.runTask(task, false)
 	}
 }
 
 // runTask executes a task.
-func (s *Scheduler) runTask(task *Task) {
+func (s *Scheduler) runTask(task *Task, manual bool) {
 	s.mu.Lock()
 	task.Running = true
 	task.LastStatus = StatusRunning
+	observer := s.observer
+	audit := s.audit
 	s.mu.Unlock()
+	started := time.Now()
+	if observer != nil {
+		observer.TaskStarted(task.Name)
+	}
 
 	log.Printf("Scheduler: running task %s", task.Name)
 
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Minute)
 	defer cancel()
+	if manual {
+		ctx = context.WithValue(ctx, manualRunContextKey{}, true)
+	}
 
 	err := task.Func(ctx)
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	now := time.Now().In(s.timezone)
 	task.Running = false
@@ -270,6 +362,13 @@ func (s *Scheduler) runTask(task *Task) {
 
 		nextRun, _ := s.calculateNextRun(task.Schedule, now)
 		task.NextRun = nextRun
+	}
+	s.mu.Unlock()
+	if err != nil && audit != nil && !strings.HasPrefix(task.Name, "backup_") {
+		audit("scheduler.task_failed", task.Name, err.Error())
+	}
+	if observer != nil {
+		observer.TaskFinished(task.Name, time.Since(started), err)
 	}
 }
 
@@ -510,8 +609,14 @@ func (s *Scheduler) RunNow(name string) error {
 	if !ok {
 		return fmt.Errorf("task not found: %s", name)
 	}
+	s.mu.RLock()
+	audit := s.audit
+	s.mu.RUnlock()
+	if audit != nil {
+		audit("scheduler.task_manual_run", task.Name, "")
+	}
 
-	go s.runTask(task)
+	go s.runTask(task, true)
 	return nil
 }
 

@@ -3,12 +3,16 @@
 package metrics
 
 import (
+	"crypto/subtle"
+	"encoding/json"
 	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/casapps/casman/src/common/i18n"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -40,6 +44,8 @@ type Metrics struct {
 	config    Config
 	registry  *prometheus.Registry
 	startTime time.Time
+	lokiStatusMu       sync.RWMutex
+	lokiStatusProvider func() LokiDeliveryStatus
 
 	// Version info
 	version   string
@@ -48,9 +54,19 @@ type Metrics struct {
 	goVersion string
 
 	// Application metrics
-	appInfo            *prometheus.GaugeVec
-	appUptime          prometheus.Gauge
-	appStartTimestamp  prometheus.Gauge
+	appInfo           *prometheus.GaugeVec
+	appUptime         prometheus.Gauge
+	appStartTimestamp prometheus.Gauge
+
+	// Go runtime metrics
+	goGoroutines   prometheus.Gauge
+	goMemAlloc     prometheus.Gauge
+	goMemSys       prometheus.Gauge
+	goGCRuns       prometheus.Counter
+	goGCPauseTotal prometheus.Counter
+	runtimeMu      sync.Mutex
+	lastGC         uint32
+	lastPause      uint64
 
 	// HTTP metrics
 	httpRequestsTotal   *prometheus.CounterVec
@@ -65,6 +81,8 @@ type Metrics struct {
 	dbConnectionsOpen  prometheus.Gauge
 	dbConnectionsInUse prometheus.Gauge
 	dbErrorsTotal      *prometheus.CounterVec
+	dbBusyTotal        prometheus.Counter
+	dbWriteWait        prometheus.Histogram
 
 	// Cache metrics
 	cacheHitsTotal      *prometheus.CounterVec
@@ -74,17 +92,47 @@ type Metrics struct {
 	cacheBytes          *prometheus.GaugeVec
 
 	// Auth metrics
-	authAttemptsTotal  *prometheus.CounterVec
-	authSessionsActive prometheus.Gauge
+	authAttemptsTotal *prometheus.CounterVec
+	ownerTokensActive *prometheus.GaugeVec
+
+	// Rate-limit metrics
+	rateLimitRequestsTotal *prometheus.CounterVec
+	rateLimitBlockedTotal  *prometheus.CounterVec
+
+	// Tor metrics
+	torEnabled            prometheus.Gauge
+	torRunning            prometheus.Gauge
+	torCircuitEstablished prometheus.Gauge
+	torRequestsTotal      prometheus.Counter
+
+	// Scheduler metrics
+	schedulerTasksTotal   *prometheus.CounterVec
+	schedulerTaskDuration *prometheus.HistogramVec
+	schedulerTasksRunning *prometheus.GaugeVec
+	schedulerLastRun      *prometheus.GaugeVec
+
+	// Business metrics
+	catalogManPages         prometheus.Gauge
+	manPageAPIRequestsTotal prometheus.Counter
+	remoteLogDroppedEvents *prometheus.GaugeVec
 
 	// System metrics
-	systemCPUUsage     prometheus.Gauge
-	systemMemoryUsage  prometheus.Gauge
-	systemMemoryUsed   prometheus.Gauge
-	systemMemoryTotal  prometheus.Gauge
-	systemDiskUsage    *prometheus.GaugeVec
-	systemDiskUsed     *prometheus.GaugeVec
-	systemDiskTotal    *prometheus.GaugeVec
+	systemCPUUsage    prometheus.Gauge
+	systemMemoryUsage prometheus.Gauge
+	systemMemoryUsed  prometheus.Gauge
+	systemMemoryTotal prometheus.Gauge
+	systemDiskUsage   *prometheus.GaugeVec
+	systemDiskUsed    *prometheus.GaugeVec
+	systemDiskTotal   *prometheus.GaugeVec
+}
+
+// LokiDeliveryStatus contains only non-sensitive outbound delivery state.
+type LokiDeliveryStatus struct {
+	Enabled          bool       `json:"enabled"`
+	State            string     `json:"state"`
+	QueueDepth       int        `json:"queue_depth"`
+	LastSuccessAt    *time.Time `json:"last_success_at"`
+	LastFailureCode  *string    `json:"last_failure_code"`
 }
 
 // New creates a new Metrics instance.
@@ -100,6 +148,10 @@ func New(cfg Config, version, commit, buildDate string) *Metrics {
 	}
 
 	m.initMetrics()
+	var runtimeStats runtime.MemStats
+	runtime.ReadMemStats(&runtimeStats)
+	m.lastGC = runtimeStats.NumGC
+	m.lastPause = runtimeStats.PauseTotalNs
 
 	// Register Go runtime metrics if enabled
 	if cfg.IncludeRuntime {
@@ -109,6 +161,15 @@ func New(cfg Config, version, commit, buildDate string) *Metrics {
 	// Set app info
 	m.appInfo.WithLabelValues(m.version, m.commit, m.buildDate, m.goVersion).Set(1)
 	m.appStartTimestamp.Set(float64(m.startTime.Unix()))
+	for _, kind := range []string{"primary", "linked"} {
+		m.ownerTokensActive.WithLabelValues(kind).Set(0)
+	}
+	for _, limit := range []string{"global", "per_ip", "per_user", "per_endpoint"} {
+		for _, status := range []string{"allowed", "limited"} {
+			m.rateLimitRequestsTotal.WithLabelValues(limit, status).Add(0)
+		}
+		m.rateLimitBlockedTotal.WithLabelValues(limit).Add(0)
+	}
 
 	return m
 }
@@ -142,6 +203,23 @@ func (m *Metrics) initMetrics() {
 		Namespace: namespace,
 		Name:      "app_start_timestamp",
 		Help:      "Unix timestamp when application started",
+	})
+
+	// These project-prefixed runtime metrics provide stable names for dashboards.
+	m.goGoroutines = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "go_goroutines", Help: "Number of goroutines",
+	})
+	m.goMemAlloc = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "go_mem_alloc_bytes", Help: "Bytes allocated and in use",
+	})
+	m.goMemSys = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "go_mem_sys_bytes", Help: "Total bytes obtained from the system",
+	})
+	m.goGCRuns = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "go_gc_runs_total", Help: "Total number of garbage collection runs",
+	})
+	m.goGCPauseTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "go_gc_pause_total_seconds", Help: "Total time spent in garbage collection pauses",
 	})
 
 	// HTTP metrics
@@ -230,6 +308,17 @@ func (m *Metrics) initMetrics() {
 		},
 		[]string{"operation", "error_type"},
 	)
+	m.dbBusyTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "db_busy_total",
+		Help:      "SQLite writes that encountered and retried a busy or locked error",
+	})
+	m.dbWriteWait = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "db_write_wait_seconds",
+		Help:      "Time SQLite writes waited for the serialized writer and file lock",
+		Buckets:   []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+	})
 
 	// Cache metrics
 	m.cacheHitsTotal = prometheus.NewCounterVec(
@@ -287,11 +376,58 @@ func (m *Metrics) initMetrics() {
 		[]string{"method", "status"},
 	)
 
-	m.authSessionsActive = prometheus.NewGauge(prometheus.GaugeOpts{
+	m.ownerTokensActive = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: namespace,
-		Name:      "auth_sessions_active",
-		Help:      "Number of active sessions",
+		Name:      "owner_tokens_active",
+		Help:      "Number of active owner tokens by kind",
+	}, []string{"kind"})
+	m.rateLimitRequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "ratelimit_requests_total",
+		Help:      "Rate-limited requests by limit and outcome",
+	}, []string{"limit", "status"})
+	m.rateLimitBlockedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "ratelimit_blocked_total",
+		Help:      "Requests blocked by rate limiter",
+	}, []string{"limit"})
+	m.torEnabled = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "tor_enabled", Help: "Whether a Tor binary was found",
 	})
+	m.torRunning = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "tor_running", Help: "Whether the Tor process is running",
+	})
+	m.torCircuitEstablished = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "tor_circuit_established", Help: "Whether a Tor circuit is established",
+	})
+	m.torRequestsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "tor_requests_total", Help: "Total requests served through the Tor hidden service",
+	})
+
+	m.schedulerTasksTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "scheduler_tasks_total", Help: "Total number of scheduled tasks executed",
+	}, []string{"task", "status"})
+	m.schedulerTaskDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "scheduler_task_duration_seconds", Help: "Scheduled task duration in seconds",
+		Buckets: []float64{0.1, 0.5, 1, 5, 10, 30, 60, 300, 600},
+	}, []string{"task"})
+	m.schedulerTasksRunning = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "scheduler_tasks_running", Help: "Number of currently running scheduled tasks",
+	}, []string{"task"})
+	m.schedulerLastRun = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "scheduler_last_run_timestamp", Help: "Timestamp of the last scheduled task run",
+	}, []string{"task"})
+	m.catalogManPages = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "catalog_man_pages_total", Help: "Number of man pages available in the catalog",
+	})
+	m.manPageAPIRequestsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "man_page_api_requests_total", Help: "Successful requests for man page API resources",
+	})
+	m.remoteLogDroppedEvents = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "remote_log_dropped_events",
+		Help:      "Cumulative remote log events dropped by bounded delivery sinks",
+	}, []string{"sink"})
 
 	// System metrics
 	m.systemCPUUsage = prometheus.NewGauge(prometheus.GaugeOpts{
@@ -360,13 +496,28 @@ func (m *Metrics) initMetrics() {
 		m.dbConnectionsOpen,
 		m.dbConnectionsInUse,
 		m.dbErrorsTotal,
+		m.dbBusyTotal,
+		m.dbWriteWait,
 		m.cacheHitsTotal,
 		m.cacheMissesTotal,
 		m.cacheEvictionsTotal,
 		m.cacheSize,
 		m.cacheBytes,
 		m.authAttemptsTotal,
-		m.authSessionsActive,
+		m.ownerTokensActive,
+		m.rateLimitRequestsTotal,
+		m.rateLimitBlockedTotal,
+		m.torEnabled,
+		m.torRunning,
+		m.torCircuitEstablished,
+		m.torRequestsTotal,
+		m.schedulerTasksTotal,
+		m.schedulerTaskDuration,
+		m.schedulerTasksRunning,
+		m.schedulerLastRun,
+		m.catalogManPages,
+		m.manPageAPIRequestsTotal,
+		m.remoteLogDroppedEvents,
 	)
 
 	// Register system metrics if enabled
@@ -381,6 +532,18 @@ func (m *Metrics) initMetrics() {
 			m.systemDiskTotal,
 		)
 	}
+	if m.config.IncludeRuntime {
+		m.registry.MustRegister(m.goGoroutines, m.goMemAlloc, m.goMemSys, m.goGCRuns, m.goGCPauseTotal)
+	}
+}
+
+// SetRemoteLogDroppedEvents updates the cumulative drop count per remote sink.
+func (m *Metrics) SetRemoteLogDroppedEvents(loki, syslog uint64) {
+	if m == nil || m.remoteLogDroppedEvents == nil {
+		return
+	}
+	m.remoteLogDroppedEvents.WithLabelValues("loki").Set(float64(loki))
+	m.remoteLogDroppedEvents.WithLabelValues("syslog").Set(float64(syslog))
 }
 
 // Handler returns the HTTP handler for the /metrics endpoint.
@@ -388,27 +551,201 @@ func (m *Metrics) Handler() http.Handler {
 	// Create handler that updates uptime before serving
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Check token authentication if configured
-		if m.config.Token != "" {
-			auth := r.Header.Get("Authorization")
-			expected := "Bearer " + m.config.Token
-			if auth != expected {
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
-				return
-			}
+		if m.config.Token == "" || !bearerMatches(r, m.config.Token) {
+			http.Error(w, i18n.Translate(i18n.LangFromRequest(r), "errors.unauthorized"), http.StatusUnauthorized)
+			return
 		}
 
 		// Update uptime
 		m.appUptime.Set(time.Since(m.startTime).Seconds())
+		m.updateRuntimeMetrics()
 
 		// Serve metrics
 		promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{}).ServeHTTP(w, r)
 	})
 }
 
+// ServiceHandler returns one of the internally authenticated metrics services.
+// Tokens are service-specific; the root Prometheus service shares the exact
+// same handler as the prometheus sub-endpoint.
+func (m *Metrics) ServiceHandler(service, token string, allowUnauthenticated bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowUnauthenticated && (token == "" || !bearerMatches(r, token)) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
+			http.Error(w, i18n.Translate(i18n.LangFromRequest(r), "errors.unauthorized"), http.StatusUnauthorized)
+			return
+		}
+		switch service {
+		case "prometheus":
+			m.appUptime.Set(time.Since(m.startTime).Seconds())
+			m.updateRuntimeMetrics()
+			promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{}).ServeHTTP(w, r)
+		case "grafana":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(grafanaDashboard())
+		case "loki":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(m.lokiDeliveryStatus())
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func (m *Metrics) updateRuntimeMetrics() {
+	if !m.config.IncludeRuntime {
+		return
+	}
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	m.goGoroutines.Set(float64(runtime.NumGoroutine()))
+	m.goMemAlloc.Set(float64(stats.Alloc))
+	m.goMemSys.Set(float64(stats.Sys))
+
+	m.runtimeMu.Lock()
+	if stats.NumGC > m.lastGC {
+		m.goGCRuns.Add(float64(stats.NumGC - m.lastGC))
+		m.lastGC = stats.NumGC
+	}
+	if stats.PauseTotalNs > m.lastPause {
+		m.goGCPauseTotal.Add(float64(stats.PauseTotalNs-m.lastPause) / float64(time.Second))
+		m.lastPause = stats.PauseTotalNs
+	}
+	m.runtimeMu.Unlock()
+}
+
+// SetLokiDeliveryStatusProvider supplies local outbound sink state for the Loki status endpoint.
+func (m *Metrics) SetLokiDeliveryStatusProvider(provider func() LokiDeliveryStatus) {
+	if m == nil {
+		return
+	}
+	m.lokiStatusMu.Lock()
+	m.lokiStatusProvider = provider
+	m.lokiStatusMu.Unlock()
+}
+
+func (m *Metrics) lokiDeliveryStatus() LokiDeliveryStatus {
+	status := LokiDeliveryStatus{State: "disabled"}
+	m.lokiStatusMu.RLock()
+	provider := m.lokiStatusProvider
+	m.lokiStatusMu.RUnlock()
+	if provider == nil {
+		return status
+	}
+	status = provider()
+	if status.State == "" {
+		status.State = "disabled"
+	}
+	if status.QueueDepth < 0 {
+		status.QueueDepth = 0
+	}
+	return status
+}
+
+func bearerMatches(r *http.Request, token string) bool {
+	header := r.Header.Get("Authorization")
+	if !strings.HasPrefix(header, "Bearer ") {
+		return false
+	}
+	got := strings.TrimPrefix(header, "Bearer ")
+	return len(got) == len(token) && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+}
+
+type dashboardPanelDefinition struct {
+	title      string
+	expression string
+	panelType  string
+}
+
+func grafanaDashboard() map[string]any {
+	series := func(title, expression string) dashboardPanelDefinition {
+		return dashboardPanelDefinition{title: title, expression: expression, panelType: "timeseries"}
+	}
+	stat := func(title, expression string) dashboardPanelDefinition {
+		return dashboardPanelDefinition{title: title, expression: expression, panelType: "stat"}
+	}
+	gauge := func(title, expression string) dashboardPanelDefinition {
+		return dashboardPanelDefinition{title: title, expression: expression, panelType: "gauge"}
+	}
+	definitions := []dashboardPanelDefinition{
+		series("HTTP requests per second", "sum(rate(casman_http_requests_total[5m]))"),
+		series("HTTP server error rate", "sum(rate(casman_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(casman_http_requests_total[5m])), 1)"),
+		series("HTTP p95 latency", "histogram_quantile(0.95, sum(rate(casman_http_request_duration_seconds_bucket[5m])) by (le))"),
+		series("HTTP p95 request size", "histogram_quantile(0.95, sum(rate(casman_http_request_size_bytes_bucket[5m])) by (le))"),
+		series("HTTP p95 response size", "histogram_quantile(0.95, sum(rate(casman_http_response_size_bytes_bucket[5m])) by (le))"),
+		gauge("Active HTTP requests", "casman_http_active_requests"),
+		series("Database queries per second", "sum(rate(casman_db_queries_total[5m]))"),
+		series("Database p95 query latency", "histogram_quantile(0.95, sum(rate(casman_db_query_duration_seconds_bucket[5m])) by (le))"),
+		series("Database busy retries", "rate(casman_db_busy_total[5m])"),
+		series("Database p95 write wait", "histogram_quantile(0.95, rate(casman_db_write_wait_seconds_bucket[5m]))"),
+		gauge("Open database connections", "casman_db_connections_open"),
+		gauge("Database connections in use", "casman_db_connections_in_use"),
+		series("Database errors per second", "sum(rate(casman_db_errors_total[5m]))"),
+		series("Cache hits per second", "sum(rate(casman_cache_hits_total[5m]))"),
+		series("Cache misses per second", "sum(rate(casman_cache_misses_total[5m]))"),
+		series("Cache evictions per second", "sum(rate(casman_cache_evictions_total[5m]))"),
+		gauge("Cached item count", "sum(casman_cache_size)"),
+		gauge("Cache bytes", "sum(casman_cache_bytes)"),
+		series("Authentication attempts per second", "sum(rate(casman_auth_attempts_total[5m]))"),
+		gauge("Active primary owner tokens", `casman_owner_tokens_active{kind="primary"}`),
+		gauge("Active linked owner tokens", `casman_owner_tokens_active{kind="linked"}`),
+		series("Rate-limited requests per second", "sum(rate(casman_ratelimit_requests_total[5m])) by (limit, status)"),
+		series("Blocked requests per second", "sum(rate(casman_ratelimit_blocked_total[5m])) by (limit)"),
+		series("Scheduled task runs", "sum(rate(casman_scheduler_tasks_total[5m]))"),
+		series("Scheduled task p95 duration", "histogram_quantile(0.95, sum(rate(casman_scheduler_task_duration_seconds_bucket[5m])) by (le))"),
+		gauge("Scheduled tasks running", "sum(casman_scheduler_tasks_running)"),
+		series("Last scheduled task run", "max(casman_scheduler_last_run_timestamp)"),
+		stat("Catalog man pages", "casman_catalog_man_pages_total"),
+		series("Man page API requests", "sum(rate(casman_man_page_api_requests_total[5m]))"),
+		series("Remote log delivery drops", "sum(casman_remote_log_dropped_events) by (sink)"),
+		gauge("System CPU usage", "casman_system_cpu_usage_percent"),
+		gauge("System memory usage", "casman_system_memory_usage_percent"),
+		series("System memory used", "casman_system_memory_used_bytes"),
+		series("System memory total", "casman_system_memory_total_bytes"),
+		series("System disk usage", "casman_system_disk_usage_percent"),
+		series("System disk used", "casman_system_disk_used_bytes"),
+		series("System disk total", "casman_system_disk_total_bytes"),
+		stat("Application uptime", "casman_app_uptime_seconds"),
+		stat("Application start time", "casman_app_start_timestamp"),
+		stat("Application build info", "casman_app_info"),
+		gauge("Go goroutines", "casman_go_goroutines"),
+		series("Go memory allocated", "casman_go_mem_alloc_bytes"),
+		series("Go memory obtained", "casman_go_mem_sys_bytes"),
+		series("Go GC runs", "rate(casman_go_gc_runs_total[5m])"),
+		series("Go GC pause time", "rate(casman_go_gc_pause_total_seconds[5m])"),
+		gauge("Tor enabled", "casman_tor_enabled"),
+		gauge("Tor running", "casman_tor_running"),
+		gauge("Tor circuit established", "casman_tor_circuit_established"),
+		series("Tor requests per second", "rate(casman_tor_requests_total[5m])"),
+	}
+	panels := make([]any, 0, len(definitions))
+	for index, definition := range definitions {
+		panels = append(panels, grafanaPanel(index+1, definition.title, definition.expression, definition.panelType))
+	}
+	return map[string]any{
+		"id": nil, "uid": "casman", "title": "casman metrics", "schemaVersion": 42,
+		"tags": []string{"casman"}, "timezone": "browser", "editable": true, "graphTooltip": 1,
+		"version": 1, "refresh": "30s", "time": map[string]string{"from": "now-1h", "to": "now"},
+		"templating": map[string]any{"list": []any{map[string]any{"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus", "current": map[string]string{"text": "Prometheus", "value": "Prometheus"}}}},
+		"panels":     panels,
+	}
+}
+
+func grafanaPanel(id int, title, expr, panelType string) map[string]any {
+	height := 8
+	if panelType == "stat" || panelType == "gauge" {
+		height = 5
+	}
+	return map[string]any{"id": id, "title": title, "type": panelType, "datasource": map[string]string{"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": []any{map[string]any{"refId": "A", "expr": expr, "legendFormat": "{{method}}"}}, "gridPos": map[string]int{"h": height, "w": 12, "x": ((id - 1) % 2) * 12, "y": ((id - 1) / 2) * 8}}
+}
+
 // RecordHTTPRequest records metrics for an HTTP request.
 func (m *Metrics) RecordHTTPRequest(method, path string, status int, duration time.Duration, reqSize, respSize int64) {
 	// Normalize path to reduce cardinality
 	normalizedPath := normalizePath(path)
+	if status >= http.StatusOK && status < http.StatusMultipleChoices && (strings.HasPrefix(path, "/api/v1/man/") || strings.HasPrefix(path, "/api/man/")) {
+		m.manPageAPIRequestsTotal.Inc()
+	}
 
 	m.httpRequestsTotal.WithLabelValues(method, normalizedPath, strconv.Itoa(status)).Inc()
 	m.httpRequestDuration.WithLabelValues(method, normalizedPath).Observe(duration.Seconds())
@@ -435,6 +772,19 @@ func (m *Metrics) RecordDBQuery(operation, table string, duration time.Duration)
 // RecordDBError records a database error.
 func (m *Metrics) RecordDBError(operation, errorType string) {
 	m.dbErrorsTotal.WithLabelValues(operation, errorType).Inc()
+}
+
+// RecordDBBusyRetry counts one SQLite write retry after a busy or locked error.
+func (m *Metrics) RecordDBBusyRetry() {
+	m.dbBusyTotal.Inc()
+}
+
+// ObserveDBWriteWait records time spent waiting for SQLite's serialized writer.
+func (m *Metrics) ObserveDBWriteWait(wait time.Duration) {
+	if wait < 0 {
+		return
+	}
+	m.dbWriteWait.Observe(wait.Seconds())
 }
 
 // SetDBConnections sets the database connection metrics.
@@ -466,12 +816,86 @@ func (m *Metrics) SetCacheSize(cache string, items int, bytes int64) {
 
 // RecordAuthAttempt records an authentication attempt.
 func (m *Metrics) RecordAuthAttempt(method, status string) {
+	if method != "owner_token" && method != "api_token" {
+		return
+	}
+	if status != "success" && status != "failed" {
+		return
+	}
 	m.authAttemptsTotal.WithLabelValues(method, status).Inc()
 }
 
-// SetActiveSessions sets the active sessions gauge.
-func (m *Metrics) SetActiveSessions(count int) {
-	m.authSessionsActive.Set(float64(count))
+// SetOwnerTokensActive updates active owner-token counts without exporting IDs.
+func (m *Metrics) SetOwnerTokensActive(primary, linked int) {
+	m.ownerTokensActive.WithLabelValues("primary").Set(float64(max(0, primary)))
+	m.ownerTokensActive.WithLabelValues("linked").Set(float64(max(0, linked)))
+}
+
+// RecordRateLimitRequest records only bounded, documented rate-limit labels.
+func (m *Metrics) RecordRateLimitRequest(limit, status string) {
+	switch limit {
+	case "global", "per_ip", "per_user", "per_endpoint":
+	default:
+		return
+	}
+	if status != "allowed" && status != "limited" {
+		return
+	}
+	m.rateLimitRequestsTotal.WithLabelValues(limit, status).Inc()
+	if status == "limited" {
+		m.rateLimitBlockedTotal.WithLabelValues(limit).Inc()
+	}
+}
+
+// SetTorStatus publishes Tor lifecycle and circuit state as zero or one.
+func (m *Metrics) SetTorStatus(enabled, running, circuitEstablished bool) {
+	m.torEnabled.Set(boolGauge(enabled))
+	m.torRunning.Set(boolGauge(running))
+	m.torCircuitEstablished.Set(boolGauge(circuitEstablished))
+}
+
+// RecordTorRequest counts requests served through the Tor hidden service.
+func (m *Metrics) RecordTorRequest() {
+	m.torRequestsTotal.Inc()
+}
+
+func boolGauge(value bool) float64 {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// TaskStarted records a scheduled task entering its running state.
+func (m *Metrics) TaskStarted(name string) {
+	m.schedulerTasksRunning.WithLabelValues(name).Inc()
+}
+
+// TaskFinished records the outcome and duration of a scheduled task.
+func (m *Metrics) TaskFinished(name string, duration time.Duration, err error) {
+	m.schedulerTasksRunning.WithLabelValues(name).Dec()
+	m.schedulerTaskDuration.WithLabelValues(name).Observe(duration.Seconds())
+	m.schedulerLastRun.WithLabelValues(name).Set(float64(time.Now().Unix()))
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	m.schedulerTasksTotal.WithLabelValues(name, status).Inc()
+}
+
+// SetCatalogManPages records the current catalog size.
+func (m *Metrics) SetCatalogManPages(count int) {
+	m.catalogManPages.Set(float64(count))
+}
+
+// SystemMetricsEnabled reports whether host-resource metrics are exported.
+func (m *Metrics) SystemMetricsEnabled() bool {
+	return m.config.IncludeSystem
+}
+
+// CollectionEnabled reports whether any periodic resource metrics are enabled.
+func (m *Metrics) CollectionEnabled() bool {
+	return m != nil && (m.config.IncludeSystem || m.config.IncludeRuntime)
 }
 
 // SetSystemMetrics sets system resource metrics.

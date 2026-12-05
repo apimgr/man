@@ -22,75 +22,321 @@ import (
 // The TLS listener also includes the tls-alpn-01 NextProtos so lego's
 // TLS-ALPN-01 challenges work without a second listener. The function blocks
 // until ctx is cancelled or either listener returns a fatal error.
-func ServeBoth(ctx context.Context, httpAddr, httpsAddr string, handler http.Handler, prov *Provisioner) error {
-	if prov == nil {
-		return errors.New("ssl: ServeBoth requires a Provisioner")
-	}
+// HTTPTimeouts configures the HTTP and HTTPS listener servers.
+type HTTPTimeouts struct {
+	Read  time.Duration
+	Write time.Duration
+	Idle  time.Duration
+}
 
-	tlsCfg := DefaultTLSConfig()
-	tlsCfg.GetCertificate = prov.GetCertificate
-	tlsCfg.NextProtos = append(tlsCfg.NextProtos, "h2", "http/1.1", "acme-tls/1")
+type reloadListenerBroker struct {
+	listener net.Listener
+	mu       sync.RWMutex
+	active   *reloadListener
+	closed   chan struct{}
+	once     sync.Once
+}
 
-	httpsSrv := &http.Server{
-		Addr:              httpsAddr,
-		Handler:           handler,
-		TLSConfig:         tlsCfg,
-		ReadHeaderTimeout: 15 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+type reloadListener struct {
+	broker *reloadListenerBroker
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
 
-	mux := http.NewServeMux()
-	mux.Handle(challengePathPrefix, prov.HTTPChallengeHandler())
-	mux.Handle("/", redirectHandler(hostFromAddr(httpsAddr)))
-	httpSrv := &http.Server{
-		Addr:              httpAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-	}
+func newReloadListener(listener net.Listener) *reloadListenerBroker {
+	broker := &reloadListenerBroker{listener: listener, closed: make(chan struct{})}
+	go broker.accept()
+	return broker
+}
 
-	errCh := make(chan error, 2)
-	var wg sync.WaitGroup
+func (b *reloadListenerBroker) NewListener() *reloadListener {
+	return &reloadListener{broker: b, conns: make(chan net.Conn, 128), closed: make(chan struct{})}
+}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		log.Printf("ssl: HTTPS listening on %s", httpsAddr)
-		if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- fmt.Errorf("https: %w", err)
+func (b *reloadListenerBroker) Switch(listener *reloadListener) {
+	b.mu.Lock()
+	b.active = listener
+	b.mu.Unlock()
+}
+
+func (b *reloadListenerBroker) accept() {
+	for {
+		conn, err := b.listener.Accept()
+		if err != nil {
+			select {
+			case <-b.closed:
+				return
+			default:
+				log.Printf("ssl: listener accept failed: %v", err)
+				return
+			}
 		}
-	}()
+		b.mu.RLock()
+		active := b.active
+		b.mu.RUnlock()
+		b.dispatch(conn, active)
+	}
+}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		log.Printf("ssl: HTTP redirect listening on %s", httpAddr)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- fmt.Errorf("http: %w", err)
+func (b *reloadListenerBroker) dispatch(conn net.Conn, active *reloadListener) {
+	for {
+		if active == nil {
+			_ = conn.Close()
+			return
 		}
-	}()
+		select {
+		case active.conns <- conn:
+			return
+		case <-active.closed:
+			select {
+			case <-b.closed:
+				_ = conn.Close()
+				return
+			default:
+			}
+			b.mu.RLock()
+			active = b.active
+			b.mu.RUnlock()
+		case <-b.closed:
+			_ = conn.Close()
+			return
+		}
+	}
+}
 
+func (l *reloadListener) Accept() (net.Conn, error) {
 	select {
-	case <-ctx.Done():
-	case err := <-errCh:
-		shutdown(httpsSrv, httpSrv)
-		wg.Wait()
-		return err
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
 	}
+}
 
-	shutdown(httpsSrv, httpSrv)
-	wg.Wait()
+func (l *reloadListener) Close() error {
+	l.once.Do(func() {
+		close(l.closed)
+		l.broker.mu.Lock()
+		if l.broker.active == l {
+			l.broker.active = nil
+		}
+		l.broker.mu.Unlock()
+	})
 	return nil
 }
 
+func (l *reloadListener) Addr() net.Addr { return l.broker.listener.Addr() }
+
+func (b *reloadListenerBroker) Close() error {
+	var err error
+	b.once.Do(func() {
+		close(b.closed)
+		err = b.listener.Close()
+	})
+	return err
+}
+
+// ServeBoth runs the redirect and TLS listeners with documented timeout defaults.
+func ServeBoth(ctx context.Context, httpAddr, httpsAddr string, handler http.Handler, prov *Provisioner) error {
+	return ServeBothWithTimeoutUpdates(ctx, httpAddr, httpsAddr, handler, prov, HTTPTimeouts{
+		Read: 30 * time.Second, Write: 30 * time.Second, Idle: 120 * time.Second,
+	}, nil, nil)
+}
+
+// ServeBothWithTimeoutUpdates keeps both bound listeners while replacing their
+// http.Server instances when timeout updates arrive.
+func ServeBothWithTimeoutUpdates(ctx context.Context, httpAddr, httpsAddr string, handler http.Handler, prov *Provisioner, initial HTTPTimeouts, updates <-chan HTTPTimeouts, ready chan<- struct{}) error {
+	httpListener, err := net.Listen("tcp", httpAddr)
+	if err != nil {
+		return fmt.Errorf("http listen: %w", err)
+	}
+	httpsListener, err := net.Listen("tcp", httpsAddr)
+	if err != nil {
+		_ = httpListener.Close()
+		return fmt.Errorf("https listen: %w", err)
+	}
+	return ServeBothOnListenersWithTimeoutUpdates(ctx, httpAddr, httpsAddr, httpListener, httpsListener, handler, prov, initial, updates, ready)
+}
+
+// ServeBothOnListenersWithTimeoutUpdates serves on sockets bound by the caller,
+// allowing privileged listeners to be opened before the process drops root.
+func ServeBothOnListenersWithTimeoutUpdates(ctx context.Context, httpAddr, httpsAddr string, httpListener, httpsListener net.Listener, handler http.Handler, prov *Provisioner, initial HTTPTimeouts, updates <-chan HTTPTimeouts, ready chan<- struct{}) error {
+	if prov == nil {
+		return errors.New("ssl: ServeBoth requires a Provisioner")
+	}
+	if ctx == nil {
+		return errors.New("ssl: ServeBoth requires a context")
+	}
+	if httpListener == nil || httpsListener == nil {
+		return errors.New("ssl: both HTTP and HTTPS listeners are required")
+	}
+	if initial.Read <= 0 || initial.Write <= 0 || initial.Idle <= 0 {
+		initial = HTTPTimeouts{Read: 30 * time.Second, Write: 30 * time.Second, Idle: 120 * time.Second}
+	}
+	httpBroker := newReloadListener(httpListener)
+	httpsBroker := newReloadListener(httpsListener)
+	tlsCfg := DefaultTLSConfig()
+	tlsCfg.GetCertificate = prov.GetCertificate
+	tlsCfg.NextProtos = append(tlsCfg.NextProtos, "h2", "http/1.1", "acme-tls/1")
+	mux := http.NewServeMux()
+	mux.Handle(challengePathPrefix, prov.HTTPChallengeHandler())
+	mux.Handle("/", redirectHandler(hostFromAddr(httpsAddr)))
+
+	errCh := make(chan error, 4)
+	makeServers := func(timeouts HTTPTimeouts) []*http.Server {
+		httpVirtual := httpBroker.NewListener()
+		httpsVirtual := httpsBroker.NewListener()
+		httpServer := &http.Server{
+			Addr: httpAddr, Handler: mux,
+			ReadHeaderTimeout: timeouts.Read, ReadTimeout: timeouts.Read,
+			WriteTimeout: timeouts.Write, IdleTimeout: timeouts.Idle,
+		}
+		httpsServer := &http.Server{
+			Addr: httpsAddr, Handler: handler, TLSConfig: tlsCfg,
+			ReadHeaderTimeout: timeouts.Read, ReadTimeout: timeouts.Read,
+			WriteTimeout: timeouts.Write, IdleTimeout: timeouts.Idle,
+		}
+		go serveOn(httpServer, httpVirtual, nil, errCh)
+		go serveOn(httpsServer, httpsVirtual, tls.NewListener(httpsVirtual, tlsCfg), errCh)
+		httpBroker.Switch(httpVirtual)
+		httpsBroker.Switch(httpsVirtual)
+		return []*http.Server{httpServer, httpsServer}
+	}
+
+	activeServers := makeServers(initial)
+	if ready != nil {
+		close(ready)
+	}
+	draining := make(map[chan struct{}]struct{})
+	var drainingMu sync.Mutex
+	waitForDraining := func() {
+		drainingMu.Lock()
+		pending := make([]chan struct{}, 0, len(draining))
+		for done := range draining {
+			pending = append(pending, done)
+		}
+		drainingMu.Unlock()
+		for _, done := range pending {
+			<-done
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			shutdown(activeServers...)
+			waitForDraining()
+			_ = httpBroker.Close()
+			_ = httpsBroker.Close()
+			return nil
+		case nextTimeouts, ok := <-updates:
+			if !ok {
+				updates = nil
+				continue
+			}
+			if nextTimeouts.Read <= 0 || nextTimeouts.Write <= 0 || nextTimeouts.Idle <= 0 {
+				continue
+			}
+			previous := activeServers
+			activeServers = makeServers(nextTimeouts)
+			done := make(chan struct{})
+			drainingMu.Lock()
+			draining[done] = struct{}{}
+			drainingMu.Unlock()
+			go func() {
+				shutdown(previous...)
+				drainingMu.Lock()
+				close(done)
+				delete(draining, done)
+				drainingMu.Unlock()
+			}()
+		case err := <-errCh:
+			shutdown(activeServers...)
+			waitForDraining()
+			_ = httpBroker.Close()
+			_ = httpsBroker.Close()
+			return err
+		}
+	}
+}
+
+// ServeTLSOnListenerWithTimeoutUpdates serves HTTPS on one caller-bound
+// listener, which is used when SSL is enabled for a single configured port.
+func ServeTLSOnListenerWithTimeoutUpdates(ctx context.Context, addr string, listener net.Listener, handler http.Handler, prov *Provisioner, initial HTTPTimeouts, updates <-chan HTTPTimeouts, ready chan<- struct{}) error {
+	if prov == nil {
+		return errors.New("ssl: single HTTPS listener requires a Provisioner")
+	}
+	if ctx == nil {
+		return errors.New("ssl: single HTTPS listener requires a context")
+	}
+	if listener == nil {
+		return errors.New("ssl: single HTTPS listener requires a bound listener")
+	}
+	if initial.Read <= 0 || initial.Write <= 0 || initial.Idle <= 0 {
+		initial = HTTPTimeouts{Read: 30 * time.Second, Write: 30 * time.Second, Idle: 120 * time.Second}
+	}
+	broker := newReloadListener(listener)
+	tlsConfig := DefaultTLSConfig()
+	tlsConfig.GetCertificate = prov.GetCertificate
+	tlsConfig.NextProtos = append(tlsConfig.NextProtos, "h2", "http/1.1", "acme-tls/1")
+	errCh := make(chan error, 2)
+	makeServer := func(timeouts HTTPTimeouts) *http.Server {
+		virtual := broker.NewListener()
+		server := &http.Server{
+			Addr: addr, Handler: handler, TLSConfig: tlsConfig,
+			ReadHeaderTimeout: timeouts.Read, ReadTimeout: timeouts.Read,
+			WriteTimeout: timeouts.Write, IdleTimeout: timeouts.Idle,
+		}
+		go serveOn(server, virtual, tls.NewListener(virtual, tlsConfig), errCh)
+		broker.Switch(virtual)
+		return server
+	}
+	active := makeServer(initial)
+	if ready != nil {
+		close(ready)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			shutdown(active)
+			_ = broker.Close()
+			return nil
+		case next, ok := <-updates:
+			if !ok {
+				updates = nil
+				continue
+			}
+			if next.Read <= 0 || next.Write <= 0 || next.Idle <= 0 {
+				continue
+			}
+			previous := active
+			active = makeServer(next)
+			shutdown(previous)
+		case err := <-errCh:
+			shutdown(active)
+			_ = broker.Close()
+			return err
+		}
+	}
+}
+
+func serveOn(server *http.Server, virtual *reloadListener, listener net.Listener, errCh chan<- error) {
+	if listener == nil {
+		listener = virtual
+	}
+	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		select {
+		case errCh <- fmt.Errorf("listener %s: %w", server.Addr, err):
+		default:
+		}
+	}
+}
+
 func shutdown(servers ...*http.Server) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, s := range servers {
-		_ = s.Shutdown(ctx)
+	for _, server := range servers {
+		_ = server.Shutdown(ctx)
 	}
 }
 
@@ -110,11 +356,6 @@ func redirectHandler(httpsHost string) http.Handler {
 			host = httpsHost
 		}
 		target := "https://" + host
-		if httpsHost != "" && httpsHost != "443" {
-			// Append port only when it is non-default; httpsHost here is the
-			// already-extracted host name, not the port. The port suffix is
-			// added below when needed.
-		}
 		target += r.URL.RequestURI()
 		http.Redirect(w, r, target, http.StatusMovedPermanently)
 	})
@@ -147,5 +388,7 @@ var _ http.Handler = redirectHandler("example.com")
 
 // Compile-time use of the helpers; some are exported for tests in the
 // future and we want vet to keep them honest now.
-var _ = loopbackBindFallback
-var _ = tls.VersionTLS12
+var (
+	_ = loopbackBindFallback
+	_ = tls.VersionTLS12
+)

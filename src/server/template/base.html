@@ -1,67 +1,134 @@
 {{define "base"}}
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{if .Lang}}{{.Lang}}{{else}}en{{end}}" dir="{{direction .Lang}}" class="theme-{{if .Theme}}{{.Theme}}{{else}}dark{{end}}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.Title}} | casman</title>
-    <meta name="description" content="Universal man pages from BSD, macOS, Linux, and more">
-    <link rel="stylesheet" href="/static/style.css">
-    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-    <link rel="alternate" type="application/atom+xml" title="casman feed" href="/feed.xml">
-    <link rel="alternate" type="application/json" title="casman feed" href="/feed.json">
-    <link rel="manifest" href="/manifest.json">
-    <script>
-      // Inline theme bootstrap so the page never flashes the wrong palette.
-      (function(){
-        try {
-          var t = localStorage.getItem('casman_theme') || 'auto';
-          document.documentElement.setAttribute('data-theme-pref', t);
-          document.addEventListener('DOMContentLoaded', function(){
-            document.body.setAttribute('data-theme', t);
-          });
-        } catch(_) {}
-      })();
-    </script>
+    <title>{{if .SEO.PageTitle}}{{.SEO.PageTitle}}{{else}}{{.SEO.BrandTitle}}{{end}}{{.SEO.TitleSeparator}}{{.SEO.BrandTitle}}</title>
+    {{if .SEO.Description}}<meta name="description" content="{{.SEO.Description}}">{{end}}
+    {{if .SEO.Keywords}}<meta name="keywords" content="{{.SEO.Keywords}}">{{end}}
+    {{if .SEO.Author}}<meta name="author" content="{{.SEO.Author}}">{{end}}
+    <meta name="robots" content="{{.SEO.Robots}}">
+    <link rel="canonical" href="{{.SEO.CanonicalURL}}">
+    {{range .SEO.VerificationTags}}<meta {{if .Property}}property="{{.Property}}"{{else}}name="{{.Name}}"{{end}} content="{{.Content}}">
+    {{end}}
+    {{range $name, $content := .SEO.MetaTags}}<meta name="{{$name}}" content="{{$content}}">
+    {{end}}{{if .SEO.OpenGraphEnabled}}
+    <meta property="og:type" content="{{.SEO.OGType}}">
+    <meta property="og:title" content="{{.SEO.PageTitle}} | {{.SEO.BrandTitle}}">
+    <meta property="og:description" content="{{.SEO.Description}}">
+    <meta property="og:image" content="{{.SEO.OGImage}}">
+    <meta property="og:url" content="{{.SEO.CanonicalURL}}">
+    <meta property="og:site_name" content="{{.SEO.OGSiteName}}">
+    {{end}}{{if .SEO.TwitterEnabled}}
+    <meta name="twitter:card" content="{{.SEO.TwitterCard}}">
+    <meta name="twitter:title" content="{{.SEO.PageTitle}} | {{.SEO.BrandTitle}}">
+    <meta name="twitter:description" content="{{.SEO.Description}}">
+    <meta name="twitter:image" content="{{.SEO.OGImage}}">
+    <meta name="twitter:site" content="{{.SEO.TwitterHandle}}">
+    <meta name="twitter:creator" content="{{.SEO.TwitterCreator}}">
+    {{end}}<script type="application/ld+json">{{.SEO.JSONLD}}</script>
+    <link rel="stylesheet" href="{{path "/static/css/common.css"}}?v={{.AssetStamp}}">
+    {{if .SEO.RuntimeCSS}}<link rel="stylesheet" href="{{path "/static/css/runtime.css"}}?v={{.AssetStamp}}">{{end}}
+    <link rel="stylesheet" href="{{path "/static/css/components.css"}}?v={{.AssetStamp}}">
+    <link rel="stylesheet" href="{{path "/static/css/public.css"}}?v={{.AssetStamp}}">
+    <link rel="icon" href="{{.SEO.FaviconURL}}">
+    <link rel="apple-touch-icon" href="{{path "/branding/favicon"}}?size=180&amp;v={{.AssetStamp}}">
+    <link rel="manifest" href="{{path "/manifest.json"}}?v={{.AssetStamp}}">
 </head>
 <body>
-    <header class="header">
-        <div class="header-content">
-            <button type="button" class="hamburger-btn" id="hamburgerBtn" aria-label="Open menu" aria-expanded="false" aria-controls="mainNav">☰</button>
-            <a href="/" class="logo">casman</a>
-            <form action="/search" method="GET" class="search-form">
-                <input type="text" name="q" placeholder="Search man pages..." class="search-input">
-                <button type="submit" class="search-btn">Search</button>
+    <a class="skip-link" href="#main-content">{{t .Lang "common.skip_link"}}</a>
+    <a class="skip-link" href="#navigation">{{t .Lang "common.skip_navigation"}}</a>
+    {{range .SEO.Announcements}}
+    <div class="site-banner site-banner-{{.Type}}" role="{{.Role}}" data-announcement-id="{{.ID}}">
+        <span class="site-banner-icon" aria-hidden="true">{{.Icon}}</span>
+        <span class="site-banner-text">{{if .Title}}<strong>{{.Title}}</strong> {{end}}{{.Message}}</span>
+        {{if and .Dismissible .ShowDismiss}}
+        <form method="post" action="{{path "/server/announcements/dismiss"}}" class="site-banner-dismiss">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <input type="hidden" name="return_to" value="{{.ReturnTo}}">
+            <button type="submit" class="site-banner-close" aria-label="{{t $.Lang "server_ui.dismiss"}}">&times;</button>
+        </form>
+        {{end}}
+    </div>
+    {{end}}
+    <div class="banner-dock">
+        {{if .SEO.ConsentBanner}}<aside id="cookie-consent" class="cookie-banner" data-sold="{{.SEO.DataSold}}" role="region" aria-label="{{t .Lang "frontend.consent_region_label"}}">
+            <div class="cookie-banner-content"><span class="cookie-message">{{.SEO.ConsentMessage}} <a class="policy-link" href="{{.SEO.ConsentPolicyURL}}">{{.SEO.ConsentPolicyText}}</a>{{if .SEO.ConsentShowManage}} <a class="policy-link" href="{{path "/server/privacy#cookie-preferences"}}" data-js-cookie-preferences>{{.SEO.ConsentManage}}</a>{{end}}</span>
+                <div class="cookie-buttons">
+                    <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.SEO.ConsentCSRFToken}}"><input type="hidden" name="choice" value="decline"><button type="submit" class="btn btn-secondary btn-sm">{{.SEO.ConsentDecline}}</button></form>
+                    <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.SEO.ConsentCSRFToken}}"><input type="hidden" name="choice" value="accept"><button type="submit" class="btn btn-primary btn-sm">{{.SEO.ConsentAccept}}</button></form>
+                </div>
+            </div>
+        </aside>{{end}}
+        <aside id="updateAvailable" class="update-banner" data-js-update-available role="status" hidden>
+            <p class="update-banner-message">{{t .Lang "update.ready"}}</p>
+            <button type="button" class="btn btn-primary" id="updateNow" data-js-update-now>{{t .Lang "update.now"}}</button>
+        </aside>
+    </div>
+    <input type="checkbox" id="nav-toggle" class="nav-checkbox visually-hidden" aria-label="{{t .Lang "nav.toggle"}}">
+    <header class="site-header">
+        <a href="{{path "/"}}" class="site-brand">{{if .SEO.LogoURL}}<img class="site-brand-mark" src="{{.SEO.LogoURL}}"{{if .SEO.LogoSrcSet}} srcset="{{.SEO.LogoSrcSet}}" sizes="(max-width: 768px) 50px, 200px" width="200" height="50"{{end}} alt="{{.SEO.BrandTitle}}">{{else}}{{.SEO.BrandTitle}}{{end}}</a>
+        <nav class="nav-links" id="navigation" tabindex="-1" aria-label="{{t .Lang "nav.application_sections"}}">
+            <a class="nav-link" href="{{path "/"}}"{{if isCurrentPage .CanonicalURL "/"}} aria-current="page"{{end}}>{{t .Lang "nav.home"}}</a>
+            <a class="nav-link" href="{{path "/browse"}}"{{if isCurrentPage .CanonicalURL "/browse"}} aria-current="page"{{end}}>{{t .Lang "nav.browse"}}</a>
+        </nav>
+        <label for="nav-toggle" class="nav-toggle" aria-label="{{t .Lang "nav.toggle"}}">☰</label>
+        <div class="site-header-actions">
+            <a href="{{path "/server/preferences"}}" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}" title="{{t .Lang "nav.preferences"}}"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="m19.4 15 .1.1a1.7 1.7 0 0 1-2.4 2.4l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a1.7 1.7 0 0 1-3.4 0v-.2a1.7 1.7 0 0 0-2.9-1.2l-.1.1a1.7 1.7 0 0 1-2.4-2.4l.1-.1a1.7 1.7 0 0 0-1.2-2.9H4a1.7 1.7 0 0 1 0-3.4h.2a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a1.7 1.7 0 0 1 2.4-2.4l.1.1a1.7 1.7 0 0 0 2.9-1.2V2a1.7 1.7 0 0 1 3.4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a1.7 1.7 0 0 1 2.4 2.4l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.2a1.7 1.7 0 0 1 0 3.4h-.2a1.7 1.7 0 0 0-1.2 2.9Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+            <form action="{{path "/server/preferences"}}" method="POST" class="theme-toggle-form">
+                <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+                <input type="hidden" name="theme" value="{{nextTheme .Theme}}">
+                <button type="submit" class="theme-button" aria-label="{{tf .Lang "theme.switch" "theme" (t .Lang (printf "theme.mode.%s" .Theme))}}" title="{{tf .Lang "theme.switch" "theme" (t .Lang (printf "theme.mode.%s" .Theme))}}">
+                    {{if eq .Theme "dark"}}<svg class="theme-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 15.4A8.5 8.5 0 0 1 8.6 3.5 8.5 8.5 0 1 0 20.5 15.4Z"/></svg>
+                    {{else if eq .Theme "light"}}<svg class="theme-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+                    {{else}}<svg class="theme-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20V2Z"/><circle cx="12" cy="12" r="10"/></svg>{{end}}
+                </button>
             </form>
-            <nav class="nav" id="mainNav">
-                <a href="/browse">Browse</a>
-                <a href="/api/v1/healthz">API</a>
-                <button type="button" class="header-btn bookmarks-btn" id="bookmarksBtn"
-                        aria-label="Show bookmarks" aria-haspopup="true" aria-expanded="false">
-                    <span aria-hidden="true">★</span>
-                    <span class="bookmarks-count" id="bookmarksCount">0</span>
-                </button>
-                <button type="button" class="header-btn history-btn" id="historyBtn"
-                        aria-label="Show recently viewed" aria-haspopup="true" aria-expanded="false">
-                    <span aria-hidden="true">🕐</span>
-                </button>
-                <button type="button" class="theme-toggle" id="themeToggle" title="Toggle light/dark/auto theme">🌓 Auto</button>
-            </nav>
         </div>
+        {{operatorHTML .SEO.Request "header"}}
     </header>
-
-    <main class="main">
+    <main id="main-content" class="site-main{{if isHomePage .}} page-home{{end}}">
+        {{if .ConsentNotice}}<aside class="preference-notice" role="status">{{t .Lang "preferences.consent_required"}} <a href="{{path "/server/preferences#privacy"}}">{{t .Lang "nav.preferences"}}</a></aside>{{end}}
         {{template "content" .}}
     </main>
-
-    <footer class="footer">
-        <div class="footer-content">
-            <p>casman {{.Version}} - Universal Man Pages</p>
-            <p><a href="/feed.xml">RSS</a> | <a href="/sitemap.xml">Sitemap</a> | <a href="/openapi">API Docs</a></p>
-        </div>
+    {{with operatorHTML .SEO.Request "footer"}}{{.}}{{end}}
+    <footer class="site-footer">
+        {{if .SEO.OnionAddress}}
+        <p class="footer-onion"><a href="{{path "/server/help#tor-access"}}" aria-label="{{t .Lang "server_ui.overlay.tor_heading"}}">🧅</a> <code class="onion-address">{{.SEO.OnionAddress}}</code> <button type="button" class="copy-btn" data-js-copy data-copy="{{.SEO.OnionAddress}}" aria-live="polite" aria-label="{{t .Lang "footer.copy_onion"}}">📋</button></p>
+        {{end}}
+        {{if .SEO.I2PAddress}}
+        <p class="footer-i2p"><a href="{{path "/server/help#i2p-access"}}" aria-label="{{t .Lang "server_ui.overlay.i2p_heading"}}">🔗</a> <code class="i2p-address">{{.SEO.I2PAddress}}</code> <button type="button" class="copy-btn" data-js-copy data-copy="{{.SEO.I2PAddress}}" aria-live="polite" aria-label="{{t .Lang "footer.copy_i2p"}}">📋</button></p>
+        {{end}}
+        <p><a href="{{path "/server/about"}}">{{t .Lang "pages.about.heading"}}</a> · <a href="{{path "/server/privacy"}}">{{t .Lang "pages.privacy.title"}}</a> · <a href="{{path "/server/terms"}}">{{t .Lang "pages.terms.title"}}</a> · <a href="{{path (hubPath "/server/help")}}">{{t .Lang "pages.help.title"}}</a> · <a href="{{path "/server/docs/swagger"}}">{{t .Lang "footer.api_docs"}}</a> · <a href="{{path (hubPath "/server/preferences")}}">{{t .Lang "nav.preferences"}}</a> · <a href="{{path "/server/preferences#language"}}" lang="{{.Lang}}">{{languageName .Lang}}</a></p>
+        <p><a href="{{.SEO.RepositoryURL}}" target="_blank" rel="noopener noreferrer">{{t .Lang "footer.made_with"}}</a> <span aria-hidden="true">❤️</span> · {{.Version}}</p>
+        <p><a href="{{path "/server/healthz"}}">{{t .Lang "footer.last_update"}}: {{.SEO.LastUpdated}}</a></p>
     </footer>
-
-    <script src="/static/script.js"></script>
+    <nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.application_sections"}}">
+        <label for="nav-toggle" class="nav-close" aria-label="{{t .Lang "nav.close"}}">×</label>
+        <a class="nav-link" href="{{path "/"}}"{{if isCurrentPage .CanonicalURL "/"}} aria-current="page"{{end}}>{{t .Lang "nav.home"}}</a>
+        <a class="nav-link" href="{{path "/browse"}}"{{if isCurrentPage .CanonicalURL "/browse"}} aria-current="page"{{end}}>{{t .Lang "nav.browse"}}</a>
+    </nav>
+    <label for="nav-toggle" class="nav-overlay" aria-label="{{t .Lang "nav.close"}}"></label>
+    <div id="toast-container" class="toast-container" data-js-toast-region data-toast-position="{{.SEO.ToastPosition}}" data-toast-duration="{{.SEO.ToastDuration}}" data-toast-warning-duration="{{.SEO.ToastWarningDuration}}" role="region" aria-label="{{t .Lang "server_ui.notifications"}}" aria-live="polite" aria-relevant="additions text"></div>
+    {{if .SEO.ConsentShowManage}}<dialog id="cookie-preferences-modal" class="cookie-preferences-modal" aria-labelledby="cookie-preferences-heading">
+        <div class="cookie-preferences-content">
+            <h2 id="cookie-preferences-heading" class="cookie-preferences-heading">{{.SEO.ConsentManage}}</h2>
+            <div class="cookie-preferences-essential"><label class="cookie-preferences-label"><input class="check-box" type="checkbox" checked disabled> {{t .Lang "server_ui.essential_cookies"}}</label>{{if .SEO.ConsentEssentialDescription}}<p id="cookie-consent-essential-description" class="cookie-preferences-description">{{.SEO.ConsentEssentialDescription}}</p>{{end}}</div>
+            {{if .SEO.ConsentPreferencesOffered}}<div class="cookie-preferences-category"><label class="cookie-preferences-label" for="cookie-consent-preferences"><input id="cookie-consent-preferences" class="check-box" type="checkbox" name="consent_preferences" form="cookie-preferences-save" value="on"{{if .SEO.ConsentPreferencesDescription}} aria-describedby="cookie-consent-preferences-description"{{end}}{{if .SEO.ConsentPreferences}} checked{{end}}> {{t .Lang "server_ui.preference_cookies"}}</label>{{if .SEO.ConsentPreferencesDescription}}<p id="cookie-consent-preferences-description" class="cookie-preferences-description">{{.SEO.ConsentPreferencesDescription}}</p>{{end}}</div>{{end}}
+            {{if .SEO.ConsentAnalyticsOffered}}<div class="cookie-preferences-category"><label class="cookie-preferences-label" for="cookie-consent-analytics"><input id="cookie-consent-analytics" class="check-box" type="checkbox" name="consent_analytics" form="cookie-preferences-save" value="on"{{if .SEO.ConsentAnalyticsDescription}} aria-describedby="cookie-consent-analytics-description"{{end}}{{if .SEO.ConsentAnalytics}} checked{{end}}> {{t .Lang "server_ui.analytics_cookies"}}</label>{{if .SEO.ConsentAnalyticsDescription}}<p id="cookie-consent-analytics-description" class="cookie-preferences-description">{{.SEO.ConsentAnalyticsDescription}}</p>{{end}}</div>{{end}}
+            <div class="cookie-preferences-actions">
+                <form class="cookie-preferences-form" method="dialog"><button class="cookie-preferences-button btn" type="submit">{{t .Lang "server_ui.cancel"}}</button></form>
+                <form id="cookie-preferences-save" class="cookie-preferences-form" method="post" action="{{path "/server/consent"}}">
+                    <input type="hidden" name="csrf_token" value="{{.SEO.ConsentCSRFToken}}">
+                    <input type="hidden" name="choice" value="save">
+                    <button class="cookie-preferences-button btn btn-primary" type="submit">{{t .Lang "server_ui.save"}}</button>
+                </form>
+            </div>
+        </div>
+    </dialog>{{end}}
+    <script src="{{path "/static/js/app.js"}}?v={{.AssetStamp}}" data-baseurl="{{path "/"}}" data-offline-app="casman" data-offline-lang="{{.Lang}}" data-offline-direction="{{direction .Lang}}" data-offline-title="{{t .Lang "offline.title"}}" data-offline-heading="{{t .Lang "offline.heading"}}" data-offline-message="{{t .Lang "offline.message"}}" data-offline-unavailable-title="{{t .Lang "offline.unavailable_title"}}" data-offline-unavailable-heading="{{t .Lang "offline.unavailable_heading"}}" data-offline-unavailable-message="{{t .Lang "offline.unavailable_message"}}" data-offline-reload="{{t .Lang "offline.reload"}}" data-copied-label="{{t .Lang "frontend.copied"}}"></script>
 </body>
 </html>
 {{end}}

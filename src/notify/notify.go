@@ -1,15 +1,17 @@
-// Package notify renders and dispatches server notification emails per
-// AI.md PART 18. The package owns nothing of its own: it's a thin layer
-// that takes an *smtp.Client + a recipient resolver and wraps the
-// "no SMTP = no emails, do not even try" guarantee from the spec.
+// Package notify renders server notification emails and queues signed
+// webhook summaries per AI.md PARTS 12 and 18.
 package notify
 
 import (
-	"bytes"
 	"fmt"
 	"log"
-	"text/template"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
+
+	"github.com/casapps/casman/src/common/i18n"
+	emailtemplate "github.com/casapps/casman/src/server/template/email"
 )
 
 // SMTPClient is the subset of *smtp.Client the notifier needs. Defined as
@@ -24,126 +26,308 @@ type SMTPClient interface {
 // admin email changes take effect on the next event without restart.
 type RecipientFunc func() []string
 
-// Notifier renders templated emails and fans them out to the admin
-// recipient list. All methods are safe to call when SMTP is not configured;
-// they short-circuit silently per spec.
+// EventEnabled reports whether a named operator notification is enabled.
+type EventEnabled func(string) bool
+
+// ReplyToFunc resolves the current operator-configured reply-to address.
+type ReplyToFunc func() string
+
+type LanguageFunc func() string
+
+type IdentityFunc func() (fqdn, appURL string)
+
+// Notifier renders templated emails and queues summary webhooks for the admin
+// role. Email methods remain safe to call when SMTP is not configured.
 type Notifier struct {
-	client     SMTPClient
-	recipients RecipientFunc
-	appName    string
+	client                SMTPClient
+	recipients            RecipientFunc
+	eventEnabled          EventEnabled
+	appName               string
+	templateDir           string
+	replyTo               ReplyToFunc
+	language              LanguageFunc
+	identity              IdentityFunc
+	webhookQueue          WebhookQueueWriter
+	webhookTargets        WebhookTargets
+	webhookProject        string
+	webhookVersion        string
+	webhookMu             sync.Mutex
+	lastWebhookQueueError time.Time
 }
 
 // New builds a Notifier. appName is substituted as {app_name} in subjects.
 func New(client SMTPClient, appName string, recipients RecipientFunc) *Notifier {
+	return NewWithEventPolicy(client, appName, recipients, nil)
+}
+
+// NewWithEventPolicy builds a notifier that honors the configured event switch
+// at dispatch time, so hot-reloaded settings apply to the next notification.
+func NewWithEventPolicy(client SMTPClient, appName string, recipients RecipientFunc, eventEnabled EventEnabled) *Notifier {
 	if appName == "" {
 		appName = "casman"
 	}
-	return &Notifier{client: client, recipients: recipients, appName: appName}
+	return &Notifier{client: client, recipients: recipients, eventEnabled: eventEnabled, appName: appName}
+}
+
+// SetTemplateDirectory enables file overrides. The directory is read at each
+// dispatch so edits take effect immediately without restarting the server.
+func (n *Notifier) SetTemplateDirectory(directory string) {
+	if n != nil {
+		n.templateDir = filepath.Clean(directory)
+	}
+}
+
+// SetReplyToResolver supplies the hot-reloaded Reply-To value.
+func (n *Notifier) SetReplyToResolver(resolve ReplyToFunc) {
+	if n != nil {
+		n.replyTo = resolve
+	}
+}
+
+func (n *Notifier) SetLanguageResolver(resolve LanguageFunc) {
+	if n != nil {
+		n.language = resolve
+	}
+}
+
+func (n *Notifier) SetIdentityResolver(resolve IdentityFunc) {
+	if n != nil {
+		n.identity = resolve
+	}
+}
+
+func (n *Notifier) DatabaseError(since, message string) {
+	n.dispatch("database_error", map[string]string{
+		"app_name": n.appName, "since": since, "error": message,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// DatabaseRecovered reports completion of remote database mirror replay and sync.
+func (n *Notifier) DatabaseRecovered(duration string, replayed, conflicts uint64) {
+	n.dispatch("database_recovered", map[string]string{
+		"app_name": n.appName, "outage_duration": duration,
+		"replayed_writes": fmt.Sprint(replayed), "conflicts": fmt.Sprint(conflicts),
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (n *Notifier) DiskLow(path, usedPercent, freeSpace, threshold string) {
+	n.dispatch("disk_low", map[string]string{
+		"app_name": n.appName, "path": path, "used_percent": usedPercent,
+		"free": freeSpace, "threshold_percent": threshold, "free_space": freeSpace, "threshold": threshold,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// Startup dispatches the optional server-started notification.
+func (n *Notifier) Startup(version, mode string) {
+	n.dispatch("startup", map[string]string{
+		"app_name": n.appName, "version": version, "mode": mode,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// Shutdown dispatches the optional graceful-shutdown notification.
+func (n *Notifier) Shutdown(version, reason string) {
+	n.dispatch("shutdown", map[string]string{
+		"app_name": n.appName, "version": version, "reason": reason,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// MaintenanceRecovered dispatches the maintenance-exit notification.
+func (n *Notifier) MaintenanceRecovered(recoveryTime, status, recoveryCause string) {
+	language := "en"
+	if n != nil && n.language != nil {
+		language = n.language()
+	}
+	causeKey := "email.maintenance_recovered_cause_" + recoveryCause
+	cause := i18n.Translate(language, causeKey)
+	if cause == causeKey {
+		cause = recoveryCause
+	}
+	n.dispatch("maintenance_recovered", map[string]string{
+		"app_name": n.appName, "recovery_time": recoveryTime, "status": status,
+		"recovery_cause": cause,
+	})
 }
 
 // BackupComplete dispatches the backup_complete template per PART 18.
 func (n *Notifier) BackupComplete(filename string, sizeBytes int64) {
 	n.dispatch("backup_complete",
-		fmt.Sprintf("Backup Complete - %s", n.appName),
-		backupCompleteTpl,
-		map[string]any{
-			"AppName":  n.appName,
-			"Filename": filename,
-			"Size":     formatBytes(sizeBytes),
-			"Time":     time.Now().UTC().Format(time.RFC3339),
+		map[string]string{
+			"app_name": n.appName, "filename": filename, "size": formatBytes(sizeBytes),
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 }
 
 // BackupFailed dispatches the backup_failed template per PART 18.
 func (n *Notifier) BackupFailed(reason string) {
 	n.dispatch("backup_failed",
-		fmt.Sprintf("Backup Failed - %s", n.appName),
-		backupFailedTpl,
-		map[string]any{
-			"AppName": n.appName,
-			"Reason":  reason,
-			"Time":    time.Now().UTC().Format(time.RFC3339),
+		map[string]string{
+			"app_name": n.appName, "error": reason,
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 }
 
-// SSLExpiring dispatches the ssl_expiring template per PART 18. daysLeft is
-// the integer number of days until expiry; the spec recommends sending at
-// 30/14/7/3/1 day thresholds — that scheduling decision belongs to the
-// caller, this method just renders the message.
-func (n *Notifier) SSLExpiring(domain string, daysLeft int) {
+// SSLExpiring dispatches the ssl_expiring template per PART 18. The caller
+// sends email only at the 7-, 3-, and 1-day thresholds.
+func (n *Notifier) SSLExpiring(domain string, daysLeft int, expiryDate time.Time) {
 	n.dispatch("ssl_expiring",
-		fmt.Sprintf("SSL Certificate Expiring - %s", n.appName),
-		sslExpiringTpl,
-		map[string]any{
-			"AppName":  n.appName,
-			"Domain":   domain,
-			"DaysLeft": daysLeft,
-			"Time":     time.Now().UTC().Format(time.RFC3339),
+		map[string]string{
+			"app_name": n.appName, "fqdn": domain, "expires_in": fmt.Sprint(daysLeft), "expiry_date": expiryDate.UTC().Format(time.RFC3339),
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 }
 
 // SSLRenewed dispatches the ssl_renewed template per PART 18.
-func (n *Notifier) SSLRenewed(domain string) {
+func (n *Notifier) SSLRenewed(domain string, validUntil time.Time) {
 	n.dispatch("ssl_renewed",
-		fmt.Sprintf("SSL Certificate Renewed - %s", n.appName),
-		sslRenewedTpl,
-		map[string]any{
-			"AppName": n.appName,
-			"Domain":  domain,
-			"Time":    time.Now().UTC().Format(time.RFC3339),
+		map[string]string{
+			"app_name": n.appName, "fqdn": domain, "valid_until": validUntil.UTC().Format(time.RFC3339),
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
+}
+
+// SSLRenewalFailed dispatches the ssl_renewal_failed template per PART 18.
+func (n *Notifier) SSLRenewalFailed(domain, failure string, daysLeft int, expiryDate, nextRetry time.Time) {
+	n.dispatch("ssl_renewal_failed",
+		map[string]string{
+			"app_name": n.appName, "fqdn": domain, "expires_in": fmt.Sprint(daysLeft),
+			"expiry_date": expiryDate.UTC().Format(time.RFC3339), "next_retry": nextRetry.Format(time.RFC3339),
+			"error": failure, "timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 }
 
 // SchedulerError dispatches the scheduler_error template per PART 18.
-func (n *Notifier) SchedulerError(taskName, reason string) {
+func (n *Notifier) SchedulerError(taskName, reason, nextRun string) {
 	n.dispatch("scheduler_error",
-		fmt.Sprintf("Scheduled Task Failed - %s", n.appName),
-		schedulerErrorTpl,
-		map[string]any{
-			"AppName":  n.appName,
-			"TaskName": taskName,
-			"Reason":   reason,
-			"Time":     time.Now().UTC().Format(time.RFC3339),
+		map[string]string{
+			"app_name": n.appName, "task_name": taskName, "error": reason, "next_run": nextRun,
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 }
 
-// dispatch renders the template, then fans out to every admin recipient.
-// Per AI.md PART 18: "No SMTP = No emails. Don't even try." We honour that
-// by short-circuiting before template rendering.
-func (n *Notifier) dispatch(name, subject, tpl string, data any) {
-	if n == nil || n.client == nil || !n.client.IsAvailable() {
+// SecurityAlert reports a security event that requires operator attention.
+func (n *Notifier) SecurityAlert(event, sourceIP, details string) {
+	n.dispatch("security_alert", map[string]string{
+		"app_name": n.appName, "event": event, "ip": sourceIP, "details": details,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// UpdateAvailable dispatches an eligible server release notice to operators.
+func (n *Notifier) UpdateAvailable(currentVersion, newVersion, channel string) {
+	n.dispatch("update_available", map[string]string{
+		"app_name": n.appName, "current_version": currentVersion,
+		"new_version": newVersion, "channel": channel,
+	})
+}
+
+// UpdateInstalled confirms a completed server update.
+func (n *Notifier) UpdateInstalled(previousVersion, newVersion string) {
+	n.dispatch("update_installed", map[string]string{
+		"app_name": n.appName, "previous_version": previousVersion,
+		"new_version": newVersion,
+	})
+}
+
+// UpdateFailed reports a staged update failure while the old binary remains.
+func (n *Notifier) UpdateFailed(newVersion, reason string) {
+	n.dispatch("update_failed", map[string]string{
+		"app_name": n.appName, "new_version": newVersion, "reason": reason,
+	})
+}
+
+// UpdateStaged reports that a privileged restart is needed to apply a release.
+func (n *Notifier) UpdateStaged(stagedVersion string) {
+	n.dispatch("update_staged", map[string]string{
+		"app_name": n.appName, "staged_version": stagedVersion,
+	})
+}
+
+// dispatch queues a webhook summary independently, then renders and sends
+// email only when the SMTP transport is available.
+func (n *Notifier) dispatch(name string, values map[string]string) {
+	if n == nil {
+		return
+	}
+	n.queueAdminWebhook(name)
+	if n.eventEnabled != nil && !n.eventEnabled(name) {
+		return
+	}
+	if n.client == nil || !n.client.IsAvailable() {
 		return
 	}
 	if n.recipients == nil {
 		return
+	}
+	if n.identity != nil {
+		fqdn, appURL := n.identity()
+		values["hostname"] = fqdn
+		if _, exists := values["fqdn"]; !exists {
+			values["fqdn"] = fqdn
+		}
+		values["app_url"] = appURL
+	} else {
+		if _, exists := values["hostname"]; !exists {
+			values["hostname"] = values["fqdn"]
+		}
+		if _, exists := values["fqdn"]; !exists {
+			values["fqdn"] = ""
+		}
+		if _, exists := values["app_url"]; !exists {
+			values["app_url"] = ""
+		}
 	}
 	recipients := n.recipients()
 	if len(recipients) == 0 {
 		return
 	}
 
-	body, err := render(tpl, data)
+	language := "en"
+	if n.language != nil {
+		language = n.language()
+	}
+	formatUserFacingEmailDates(values, language)
+	source, err := emailtemplate.LoadLocalized(n.templateDir, name, language, values)
+	if err != nil {
+		log.Printf("notify: %s template unavailable: %v", name, err)
+		return
+	}
+	subject, body, err := emailtemplate.Render(source, values)
 	if err != nil {
 		log.Printf("notify: %s render: %v", name, err)
 		return
 	}
 	for _, to := range recipients {
-		if err := n.client.Send(to, subject, body); err != nil {
+		var err error
+		if sender, ok := n.client.(interface {
+			SendWithReplyTo(to, replyTo, subject, body string) error
+		}); ok && n.replyTo != nil {
+			err = sender.SendWithReplyTo(to, n.replyTo(), subject, body)
+		} else {
+			err = n.client.Send(to, subject, body)
+		}
+		if err != nil {
 			log.Printf("notify: %s send to %s: %v", name, to, err)
 		}
 	}
 }
 
-func render(tpl string, data any) (string, error) {
-	t, err := template.New("notify").Parse(tpl)
-	if err != nil {
-		return "", err
+func formatUserFacingEmailDates(values map[string]string, language string) {
+	for _, key := range []string{"timestamp", "recovery_time", "expiry_date", "valid_until", "next_retry", "next_run"} {
+		value, ok := values[key]
+		if !ok {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			continue
+		}
+		values[key] = i18n.FormatTimeInZone(parsed, language, os.Getenv("TZ"))
 	}
-	var b bytes.Buffer
-	if err := t.Execute(&b, data); err != nil {
-		return "", err
-	}
-	return b.String(), nil
 }
 
 func formatBytes(n int64) string {
@@ -159,45 +343,3 @@ func formatBytes(n int64) string {
 		return fmt.Sprintf("%.2f GB", float64(n)/(k*k*k))
 	}
 }
-
-const backupCompleteTpl = `Backup completed successfully for {{.AppName}}.
-
-File: {{.Filename}}
-Size: {{.Size}}
-Time: {{.Time}}
-
-This is an automated message from {{.AppName}}.
-`
-
-const backupFailedTpl = `Backup FAILED for {{.AppName}}.
-
-Reason: {{.Reason}}
-Time: {{.Time}}
-
-Please check the server logs and recent retention activity.
-This is an automated message from {{.AppName}}.
-`
-
-const sslExpiringTpl = `SSL certificate for {{.Domain}} on {{.AppName}} is expiring in {{.DaysLeft}} day(s).
-
-If automatic renewal is enabled, no action is required — this is a
-heads-up. If renewal fails or is disabled, plan a manual rotation.
-
-Time: {{.Time}}
-This is an automated message from {{.AppName}}.
-`
-
-const sslRenewedTpl = `SSL certificate for {{.Domain}} on {{.AppName}} was renewed successfully.
-
-Time: {{.Time}}
-This is an automated message from {{.AppName}}.
-`
-
-const schedulerErrorTpl = `Scheduled task "{{.TaskName}}" failed on {{.AppName}}.
-
-Reason: {{.Reason}}
-Time: {{.Time}}
-
-Check the scheduler logs and recent runs in the admin panel.
-This is an automated message from {{.AppName}}.
-`

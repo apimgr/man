@@ -120,7 +120,9 @@ credentials.
 #### Core Features
 
 #### Man Page Database
-- **Embedded pages**: All man pages compiled into the binary
+- **Embedded pages**: Every license-eligible page in the verified catalog is
+  compiled into the binary; the catalog is intentionally partial and expands
+  only when source provenance and redistribution terms are established.
 - **Multi-platform**: BSD (FreeBSD, OpenBSD, NetBSD), macOS, Linux (various distros), Void Linux
 - **All sections**: 1-9 (User commands, System calls, Library functions, etc.)
 - **Versioned**: Track which OS version each page comes from

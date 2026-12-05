@@ -7,32 +7,71 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+
+	"github.com/casapps/casman/src/paths"
 )
 
 // Client represents an API client for the casman server.
 type Client struct {
-	ServerURL  string
-	Token      string
-	HTTPClient *http.Client
+	ServerURL   string
+	Token       string
+	Language    string
+	APIVersion  string
+	Retry       int
+	RetryDelay  time.Duration
+	SearchLimit int
+	HTTPClient  *http.Client
+	cache       *responseCache
+}
+
+// ResponseError carries the server status and standard error code for CLI mapping.
+type ResponseError struct {
+	StatusCode int
+	Code       string
+	Message    string
+}
+
+func (e *ResponseError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Code != "" {
+		return e.Code
+	}
+	return fmt.Sprintf("server returned HTTP %d", e.StatusCode)
 }
 
 // ManPage represents a man page from the API.
 type ManPage struct {
-	ID              int64          `json:"id"`
-	Name            string         `json:"name"`
-	Section         string         `json:"section"`
-	Title           string         `json:"title"`
-	Platform        string         `json:"platform"`
-	Language        string         `json:"language"`
-	SourceFormat    string         `json:"source_format,omitempty"`
-	ContentHTML     string         `json:"content_html,omitempty"`
-	ContentText     string         `json:"content_text,omitempty"`
-	ContentMarkdown string         `json:"content_markdown,omitempty"`
-	ContentRaw      string         `json:"content_raw,omitempty"`
-	Synopsis        string         `json:"synopsis,omitempty"`
-	Description     string         `json:"description,omitempty"`
-	SeeAlso         []SeeAlsoEntry `json:"see_also,omitempty"`
+	ID                  int64          `json:"id"`
+	Name                string         `json:"name"`
+	Section             string         `json:"section"`
+	Title               string         `json:"title"`
+	Platform            string         `json:"platform"`
+	Distro              string         `json:"distro,omitempty"`
+	Version             string         `json:"version,omitempty"`
+	Language            string         `json:"language"`
+	SourceFormat        string         `json:"source_format,omitempty"`
+	SourceID            string         `json:"source_id,omitempty"`
+	SourceNoticeID      string         `json:"source_notice_id,omitempty"`
+	SourcePublisher     string         `json:"source_publisher,omitempty"`
+	SourceURL           string         `json:"source_url,omitempty"`
+	SourceVersion       string         `json:"source_version,omitempty"`
+	SourceRevision      string         `json:"source_revision,omitempty"`
+	SourceLicense       string         `json:"source_license,omitempty"`
+	SourceLicenseURL    string         `json:"source_license_url,omitempty"`
+	SourceLicenseBasis  string         `json:"source_license_basis,omitempty"`
+	SourceRetrievedAt   string         `json:"source_retrieved_at,omitempty"`
+	SourceModifications string         `json:"source_modifications,omitempty"`
+	ContentHTML         string         `json:"content_html,omitempty"`
+	ContentText         string         `json:"content_text,omitempty"`
+	ContentMarkdown     string         `json:"content_markdown,omitempty"`
+	ContentRaw          string         `json:"content_raw,omitempty"`
+	Synopsis            string         `json:"synopsis,omitempty"`
+	Description         string         `json:"description,omitempty"`
+	SeeAlso             []SeeAlsoEntry `json:"see_also,omitempty"`
 }
 
 // SeeAlsoEntry represents a reference to another man page.
@@ -58,6 +97,7 @@ type SearchResponse struct {
 	Query   string         `json:"query"`
 	Total   int            `json:"total"`
 	Page    int            `json:"page"`
+	Limit   int            `json:"limit"`
 	Results []SearchResult `json:"results"`
 }
 
@@ -88,32 +128,57 @@ type Platform struct {
 
 // New creates a new API client.
 func New(serverURL, token string) *Client {
-	if serverURL == "" {
-		serverURL = "http://localhost:64580"
-	}
+	return NewConfigured(serverURL, token, "v1", 30*time.Second, 3, time.Second)
+}
 
+// NewConfigured creates a client using the connection settings from cli.yml.
+func NewConfigured(serverURL, token, apiVersion string, timeout time.Duration, retries int, retryDelay time.Duration) *Client {
+	if apiVersion == "" {
+		apiVersion = "v1"
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	if retries < 0 {
+		retries = 0
+	}
+	if retryDelay < 0 {
+		retryDelay = 0
+	}
 	return &Client{
-		ServerURL: serverURL,
-		Token:     token,
+		ServerURL:   serverURL,
+		Token:       token,
+		APIVersion:  apiVersion,
+		Retry:       retries,
+		RetryDelay:  retryDelay,
+		SearchLimit: 20,
 		HTTPClient: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout: timeout,
 		},
 	}
 }
 
+func (c *Client) endpoint(path string) string {
+	version := c.APIVersion
+	if version == "" {
+		version = "v1"
+	}
+	return fmt.Sprintf("%s/api/%s/%s", c.ServerURL, version, strings.TrimLeft(path, "/"))
+}
+
 // GetManPage retrieves a man page by name.
 func (c *Client) GetManPage(name string) (*ManPage, error) {
-	return c.getManPageFromURL(fmt.Sprintf("%s/api/v1/man/%s", c.ServerURL, url.PathEscape(name)))
+	return c.getManPageFromURL(c.endpoint("man/" + url.PathEscape(name)))
 }
 
 // GetManPageSection retrieves a man page by section and name.
 func (c *Client) GetManPageSection(section, name string) (*ManPage, error) {
-	return c.getManPageFromURL(fmt.Sprintf("%s/api/v1/man/%s/%s", c.ServerURL, section, url.PathEscape(name)))
+	return c.getManPageFromURL(c.endpoint("man/" + url.PathEscape(section) + "/" + url.PathEscape(name)))
 }
 
 // GetManPagePlatform retrieves a man page by platform, section, and name.
 func (c *Client) GetManPagePlatform(platform, section, name string) (*ManPage, error) {
-	return c.getManPageFromURL(fmt.Sprintf("%s/api/v1/man/%s/%s/%s", c.ServerURL, platform, section, url.PathEscape(name)))
+	return c.getManPageFromURL(c.endpoint("man/" + url.PathEscape(platform) + "/" + url.PathEscape(section) + "/" + url.PathEscape(name)))
 }
 
 func (c *Client) getManPageFromURL(url string) (*ManPage, error) {
@@ -134,6 +199,11 @@ func (c *Client) getManPageFromURL(url string) (*ManPage, error) {
 func (c *Client) Search(query string, section, platform string, page int) (*SearchResponse, error) {
 	params := url.Values{}
 	params.Set("q", query)
+	limit := c.SearchLimit
+	if limit <= 0 {
+		limit = 20
+	}
+	params.Set("limit", fmt.Sprintf("%d", limit))
 	if section != "" {
 		params.Set("section", section)
 	}
@@ -144,7 +214,7 @@ func (c *Client) Search(query string, section, platform string, page int) (*Sear
 		params.Set("page", fmt.Sprintf("%d", page))
 	}
 
-	url := fmt.Sprintf("%s/api/v1/search?%s", c.ServerURL, params.Encode())
+	url := c.endpoint("search") + "?" + params.Encode()
 	body, err := c.doRequest("GET", url)
 	if err != nil {
 		return nil, err
@@ -160,7 +230,7 @@ func (c *Client) Search(query string, section, platform string, page int) (*Sear
 
 // Whatis retrieves whatis information for a name.
 func (c *Client) Whatis(name string) ([]SearchResult, error) {
-	url := fmt.Sprintf("%s/api/v1/whatis/%s", c.ServerURL, url.PathEscape(name))
+	url := c.endpoint("whatis/" + url.PathEscape(name))
 	body, err := c.doRequest("GET", url)
 	if err != nil {
 		return nil, err
@@ -179,7 +249,7 @@ func (c *Client) Apropos(query string) ([]SearchResult, error) {
 	params := url.Values{}
 	params.Set("q", query)
 
-	url := fmt.Sprintf("%s/api/v1/apropos?%s", c.ServerURL, params.Encode())
+	url := c.endpoint("apropos") + "?" + params.Encode()
 	body, err := c.doRequest("GET", url)
 	if err != nil {
 		return nil, err
@@ -198,7 +268,7 @@ func (c *Client) Apropos(query string) ([]SearchResult, error) {
 
 // GetStats retrieves database statistics.
 func (c *Client) GetStats() (*Stats, error) {
-	url := fmt.Sprintf("%s/api/v1/stats", c.ServerURL)
+	url := c.endpoint("stats")
 	body, err := c.doRequest("GET", url)
 	if err != nil {
 		return nil, err
@@ -214,7 +284,7 @@ func (c *Client) GetStats() (*Stats, error) {
 
 // GetSections retrieves all sections.
 func (c *Client) GetSections() ([]Section, error) {
-	url := fmt.Sprintf("%s/api/v1/sections", c.ServerURL)
+	url := c.endpoint("sections")
 	body, err := c.doRequest("GET", url)
 	if err != nil {
 		return nil, err
@@ -230,7 +300,7 @@ func (c *Client) GetSections() ([]Section, error) {
 
 // GetPlatforms retrieves all platforms.
 func (c *Client) GetPlatforms() ([]Platform, error) {
-	url := fmt.Sprintf("%s/api/v1/platforms", c.ServerURL)
+	url := c.endpoint("platforms")
 	body, err := c.doRequest("GET", url)
 	if err != nil {
 		return nil, err
@@ -246,7 +316,7 @@ func (c *Client) GetPlatforms() ([]Platform, error) {
 
 // HealthCheck checks if the server is healthy.
 func (c *Client) HealthCheck() (bool, error) {
-	url := fmt.Sprintf("%s/api/v1/healthz", c.ServerURL)
+	url := c.endpoint("server/healthz")
 	body, err := c.doRequest("GET", url)
 	if err != nil {
 		return false, err
@@ -261,40 +331,128 @@ func (c *Client) HealthCheck() (bool, error) {
 	return ok && status == "healthy", nil
 }
 
+// AuthCheck verifies the configured bearer token with the server.
+func (c *Client) AuthCheck() error {
+	_, err := c.doRequest("GET", c.endpoint("server/auth/check"))
+	return err
+}
+
+// AutodiscoverCheck confirms the server identifies itself as this project.
+func (c *Client) AutodiscoverCheck() error {
+	base, err := url.Parse(strings.TrimSpace(c.ServerURL))
+	if err != nil || base.Host == "" || base.User != nil {
+		return fmt.Errorf("invalid server URL")
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/api/autodiscover"
+	base.RawPath, base.RawQuery, base.Fragment = "", "", ""
+	body, err := c.doRequest(http.MethodGet, base.String())
+	if err != nil {
+		return err
+	}
+	var response struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Name string `json:"name"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return fmt.Errorf("parsing autodiscover response: %w", err)
+	}
+	if !response.OK || response.Data.Name != paths.ProjectName {
+		return fmt.Errorf("server did not identify as %s through /api/autodiscover", paths.ProjectName)
+	}
+	return nil
+}
+
 func (c *Client) doRequest(method, url string) ([]byte, error) {
+	if cacheableRequest(method, url) && c.cache != nil {
+		if body, ok := c.cache.Get(url, c.cacheScope()); ok {
+			return body, nil
+		}
+	}
 	req, err := http.NewRequest(method, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "casman-cli")
+	req.Header.Set("User-Agent", paths.ProjectName+"-cli/1")
+	if c.Language != "" {
+		req.Header.Set("Accept-Language", c.Language)
+	}
 
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("making request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	if resp.StatusCode >= 400 {
-		// Try to extract error message
-		var errResp map[string]interface{}
-		if json.Unmarshal(body, &errResp) == nil {
-			if msg, ok := errResp["error"].(string); ok {
-				return nil, fmt.Errorf("server error: %s", msg)
+	for attempt := 0; ; attempt++ {
+		resp, err := c.HTTPClient.Do(req)
+		if err != nil {
+			if attempt < c.Retry {
+				time.Sleep(c.RetryDelay)
+				continue
+			}
+			return nil, fmt.Errorf("making request: %w", err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			if attempt < c.Retry {
+				time.Sleep(c.RetryDelay)
+				continue
+			}
+			return nil, fmt.Errorf("reading response: %w", readErr)
+		}
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			if attempt < c.Retry {
+				time.Sleep(c.RetryDelay)
+				continue
 			}
 		}
-		return nil, fmt.Errorf("server error: %d", resp.StatusCode)
+		if resp.StatusCode >= 400 {
+			var errResp struct {
+				Code    string `json:"error"`
+				Message string `json:"message"`
+			}
+			_ = json.Unmarshal(body, &errResp)
+			return nil, &ResponseError{StatusCode: resp.StatusCode, Code: errResp.Code, Message: errResp.Message}
+		}
+		if cacheableRequest(method, url) && c.cache != nil {
+			c.cache.Put(url, c.cacheScope(), body)
+		}
+		return body, nil
 	}
+}
 
-	return body, nil
+func (c *Client) cacheScope() string {
+	return c.Token + "\x00" + c.Language
+}
+
+func cacheableRequest(method, requestURL string) bool {
+	if method != http.MethodGet {
+		return false
+	}
+	parsed, err := url.Parse(requestURL)
+	if err != nil {
+		return false
+	}
+	path := strings.TrimSuffix(parsed.Path, "/")
+	return !strings.HasSuffix(path, "/api/autodiscover") && !strings.HasSuffix(path, "/healthz") && !strings.HasSuffix(path, "/server/auth/check")
+}
+
+// ConfigureResponseCache enables a private, bounded cache for successful GET responses.
+func (c *Client) ConfigureResponseCache(directory string, enabled bool, ttl time.Duration, maxBytes int64) error {
+	if c == nil {
+		return fmt.Errorf("API client is required")
+	}
+	if !enabled {
+		c.cache = nil
+		return nil
+	}
+	cache, err := newResponseCache(directory, ttl, maxBytes)
+	if err != nil {
+		return err
+	}
+	c.cache = cache
+	return nil
 }

@@ -1,7 +1,26 @@
 // Package model defines data structures for casman.
 package model
 
-import "time"
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// ManPageContentID is the stable public-content identifier used by operator
+// geographic restrictions. Its identity follows IDEA.md's catalog tuple.
+func ManPageContentID(name, section, platform, language string) string {
+	if language == "" {
+		language = "en"
+	}
+	identity := strings.Join([]string{name, section, platform, language}, "\x00")
+	return "manpage:" + base64.RawURLEncoding.EncodeToString([]byte(identity))
+}
+
+func (p ManPage) GeoIPContentID() string {
+	return ManPageContentID(p.Name, p.Section, p.Platform, p.Language)
+}
 
 // ManPage represents a single man page entry.
 type ManPage struct {
@@ -15,9 +34,19 @@ type ManPage struct {
 	Language string `json:"language,omitempty"`
 
 	// Source information
-	SourceFormat string `json:"source_format"` // groff, mdoc, markdown
-	SourceRaw    string `json:"-"`             // Original source (not in JSON)
-	SourceURL    string `json:"source_url,omitempty"`
+	SourceFormat        string `json:"source_format"` // groff, mdoc, markdown
+	SourceRaw           string `json:"-"`             // Original source (not in JSON)
+	SourceID            string `json:"source_id,omitempty"`
+	SourceNoticeID      string `json:"source_notice_id,omitempty"`
+	SourcePublisher     string `json:"source_publisher,omitempty"`
+	SourceURL           string `json:"source_url,omitempty"`
+	SourceVersion       string `json:"source_version,omitempty"`
+	SourceRevision      string `json:"source_revision,omitempty"`
+	SourceLicense       string `json:"source_license,omitempty"`
+	SourceLicenseURL    string `json:"source_license_url,omitempty"`
+	SourceLicenseBasis  string `json:"source_license_basis,omitempty"`
+	SourceRetrievedAt   string `json:"source_retrieved_at,omitempty"`
+	SourceModifications string `json:"source_modifications,omitempty"`
 
 	// Pre-rendered content
 	ContentHTML     string `json:"content_html,omitempty"`
@@ -36,13 +65,32 @@ type ManPage struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// SourceNotice identifies one exact third-party content notice used by pages.
+type SourceNotice struct {
+	ID            string `json:"source_notice_id"`
+	SourceID      string `json:"source_id"`
+	Publisher     string `json:"source_publisher"`
+	Version       string `json:"source_version"`
+	Revision      string `json:"source_revision"`
+	URL           string `json:"source_url"`
+	License       string `json:"source_license"`
+	LicenseURL    string `json:"source_license_url"`
+	LicenseBasis  string `json:"source_license_basis"`
+	RetrievedAt   string `json:"source_retrieved_at"`
+	Modifications string `json:"source_modifications"`
+	LicenseText   string `json:"source_license_text"`
+}
+
 // ManPageSummary is a lightweight man page representation for listings.
 type ManPageSummary struct {
-	Name     string `json:"name"`
-	Section  string `json:"section"`
-	Title    string `json:"title"`
-	Platform string `json:"platform"`
-	URL      string `json:"url"`
+	Name         string    `json:"name"`
+	Section      string    `json:"section"`
+	Title        string    `json:"title"`
+	Platform     string    `json:"platform"`
+	Language     string    `json:"-"`
+	URL          string    `json:"url"`
+	LastModified time.Time `json:"-"`
+	ContentID    string    `json:"-"`
 }
 
 // SeeAlsoEntry represents a reference to another man page.
@@ -70,25 +118,26 @@ type Platform struct {
 
 // SearchResult represents a single search result.
 type SearchResult struct {
-	Name     string  `json:"name"`
-	Section  string  `json:"section"`
-	Title    string  `json:"title"`
-	Platform string  `json:"platform"`
-	Distro   string  `json:"distro,omitempty"`
-	Snippet  string  `json:"snippet,omitempty"`
-	Score    float64 `json:"score"`
-	URL      string  `json:"url"`
+	Name      string  `json:"name"`
+	Section   string  `json:"section"`
+	Title     string  `json:"title"`
+	Platform  string  `json:"platform"`
+	Distro    string  `json:"distro,omitempty"`
+	Snippet   string  `json:"snippet,omitempty"`
+	Score     float64 `json:"score"`
+	URL       string  `json:"url"`
+	ContentID string  `json:"-"`
 }
 
 // SearchResponse represents the full search response.
 type SearchResponse struct {
-	Query       string          `json:"query"`
-	Total       int             `json:"total"`
-	Page        int             `json:"page"`
-	Limit       int             `json:"limit"`
-	Results     []SearchResult  `json:"results"`
-	Suggestions []string        `json:"suggestions,omitempty"`
-	Filters     *SearchFilters  `json:"filters,omitempty"`
+	Query       string         `json:"query"`
+	Total       int            `json:"total"`
+	Page        int            `json:"page"`
+	Limit       int            `json:"limit"`
+	Results     []SearchResult `json:"results"`
+	Suggestions []string       `json:"suggestions,omitempty"`
+	Filters     *SearchFilters `json:"filters,omitempty"`
 }
 
 // SearchFilters contains available filter options with counts.
@@ -107,6 +156,7 @@ type FilterOption struct {
 type TLDR struct {
 	Name           string        `json:"name"`
 	Section        string        `json:"section"`
+	ContentID      string        `json:"-"`
 	OneLiner       string        `json:"one_liner"`
 	CommonExamples []TLDRExample `json:"common_examples"`
 	KeyOptions     []TLDROption  `json:"key_options"`
@@ -137,11 +187,17 @@ type Stats struct {
 	LastUpdated    time.Time      `json:"last_updated"`
 }
 
+// LanguageCoverage describes stored content for one language code.
+type LanguageCoverage struct {
+	Code      string `json:"code"`
+	PageCount int    `json:"page_count"`
+}
+
 // CompareResult represents a comparison of a man page across platforms.
 type CompareResult struct {
-	Name      string              `json:"name"`
-	Section   string              `json:"section"`
-	Platforms []ComparePlatform   `json:"platforms"`
+	Name      string            `json:"name"`
+	Section   string            `json:"section"`
+	Platforms []ComparePlatform `json:"platforms"`
 }
 
 // ComparePlatform represents a single platform's version in a comparison.
@@ -152,6 +208,7 @@ type ComparePlatform struct {
 	Options     []string `json:"options,omitempty"`
 	ContentHTML string   `json:"content_html,omitempty"`
 	Available   bool     `json:"available"`
+	ContentID   string   `json:"-"`
 }
 
 // WhatisResult represents a whatis lookup result.
@@ -180,7 +237,9 @@ type FeedEntry struct {
 	Summary   string    `json:"summary"`
 	URL       string    `json:"url"`
 	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"-"`
 	IsNew     bool      `json:"is_new"`
+	ContentID string    `json:"-"`
 }
 
 // Sections defines all standard man page sections.
@@ -211,15 +270,23 @@ var Platforms = []Platform{
 	{ID: "posix", Name: "POSIX", Description: "POSIX standard"},
 }
 
+// DPOContactResponse is the public DPO and privacy-link response.
+type DPOContactResponse struct {
+	Name       string  `json:"name"`
+	Email      string  `json:"email"`
+	PrivacyURL *string `json:"privacy_url"`
+}
+
 // HealthResponse represents the /healthz response per PART 13.
 type HealthResponse struct {
 	// Project identification
 	Project ProjectInfo `json:"project"`
 
 	// Overall status
-	Status         string   `json:"status"`
-	PendingRestart bool     `json:"pending_restart,omitempty"`
-	RestartReason  []string `json:"restart_reason,omitempty"`
+	Status         string           `json:"status"`
+	PendingRestart bool             `json:"pending_restart,omitempty"`
+	RestartReason  []string         `json:"restart_reason,omitempty"`
+	Maintenance    *MaintenanceInfo `json:"maintenance,omitempty"`
 
 	// Version & build info
 	Version   string    `json:"version"`
@@ -247,6 +314,23 @@ type HealthResponse struct {
 	AppData AppDataInfo `json:"app_data,omitempty"`
 }
 
+// MaintenanceInfo describes a recoverable critical error and its retry state.
+type MaintenanceInfo struct {
+	Reason      string          `json:"reason"`
+	Message     string          `json:"message"`
+	Since       string          `json:"since"`
+	SelfHealing SelfHealingInfo `json:"self_healing"`
+}
+
+// SelfHealingInfo reports automatic recovery attempts.
+type SelfHealingInfo struct {
+	Enabled     bool    `json:"enabled"`
+	Exhausted   bool    `json:"exhausted"`
+	Attempts    int     `json:"attempts"`
+	LastAttempt *string `json:"last_attempt"`
+	NextAttempt *string `json:"next_attempt"`
+}
+
 // ProjectInfo contains branding information.
 type ProjectInfo struct {
 	Name        string `json:"name"`
@@ -272,8 +356,20 @@ type ClusterInfo struct {
 
 // FeaturesInfo contains enabled features.
 type FeaturesInfo struct {
-	Tor   TorInfo `json:"tor"`
-	GeoIP bool    `json:"geoip"`
+	Tor      TorInfo              `json:"tor"`
+	I2P      I2PInfo              `json:"i2p"`
+	GeoIP    string               `json:"geoip"`
+	Cache    CacheFeatureInfo     `json:"cache"`
+	Database *DatabaseFeatureInfo `json:"database,omitempty"`
+}
+
+// CacheFeatureInfo describes active cache fallback behavior.
+type CacheFeatureInfo struct {
+	Fallback bool `json:"fallback"`
+}
+
+type DatabaseFeatureInfo struct {
+	Fallback bool `json:"fallback"`
 }
 
 // TorInfo contains Tor hidden service status.
@@ -281,17 +377,53 @@ type TorInfo struct {
 	Enabled  bool   `json:"enabled"`
 	Running  bool   `json:"running"`
 	Status   string `json:"status"`
-	Hostname string `json:"hostname,omitempty"`
+	Hostname string `json:"hostname"`
+}
+
+// I2PInfo contains the public-safe lifecycle state of the I2P eepsite.
+type I2PInfo struct {
+	Enabled  bool   `json:"enabled"`
+	Running  bool   `json:"running"`
+	Status   string `json:"status"`
+	State    string `json:"state"`
+	Hostname string `json:"hostname"`
+	Provider string `json:"provider"`
 }
 
 // ChecksInfo contains component health status.
 type ChecksInfo struct {
-	Database  string `json:"database"`
-	Cache     string `json:"cache"`
-	Disk      string `json:"disk"`
-	Scheduler string `json:"scheduler"`
-	Cluster   string `json:"cluster,omitempty"`
-	Tor       string `json:"tor,omitempty"`
+	Database      string            `json:"database"`
+	Cache         string            `json:"cache"`
+	Disk          string            `json:"disk"`
+	Scheduler     string            `json:"scheduler"`
+	Cluster       string            `json:"cluster,omitempty"`
+	Tor           string            `json:"tor,omitempty"`
+	I2P           string            `json:"i2p,omitempty"`
+	GeoIPASN      string            `json:"geoip_asn,omitempty"`
+	GeoIPCountry  string            `json:"geoip_country,omitempty"`
+	GeoIPCityIPv4 string            `json:"geoip_city_ipv4,omitempty"`
+	GeoIPCityIPv6 string            `json:"geoip_city_ipv6,omitempty"`
+	Additional    map[string]string `json:"-"`
+}
+
+func (c ChecksInfo) MarshalJSON() ([]byte, error) {
+	type checksAlias ChecksInfo
+	base, err := json.Marshal(checksAlias(c))
+	if err != nil || len(c.Additional) == 0 {
+		return base, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(base, &fields); err != nil {
+		return nil, err
+	}
+	for key, value := range c.Additional {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		fields[key] = encoded
+	}
+	return json.Marshal(fields)
 }
 
 // HealthStats contains public-safe statistics.

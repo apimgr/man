@@ -10,8 +10,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
+	"github.com/go-acme/lego/v4/challenge"
 	"github.com/go-acme/lego/v4/challenge/tlsalpn01"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/providers/dns"
@@ -39,7 +42,8 @@ type ProvisionerConfig struct {
 	// Challenge selects HTTP-01, TLS-ALPN-01, or DNS-01.
 	Challenge ChallengeType
 	// DNSProvider is the lego provider ID when Challenge == DNS01.
-	DNSProvider string
+	DNSProvider    string
+	DNSCredentials map[string]string
 	// CADirURL overrides the ACME directory; empty defaults to Let's Encrypt
 	// production. Use lego.LEDirectoryStaging for staging.
 	CADirURL string
@@ -51,14 +55,18 @@ type ProvisionerConfig struct {
 
 // Provisioner orchestrates ACME issuance and on-disk cert caching.
 type Provisioner struct {
-	cfg           ProvisionerConfig
-	vault         *Vault
-	user          *acmeUser
-	client        *lego.Client
-	httpChallenge *httpChallenge
+	cfg             ProvisionerConfig
+	cacheDir        string
+	registeredEmail string
+	vault           *Vault
+	user            *acmeUser
+	client          *lego.Client
+	httpChallenge   *httpChallenge
 
-	mu    sync.RWMutex
-	certs map[string]*tls.Certificate
+	clientMu       sync.Mutex
+	mu             sync.RWMutex
+	certs          map[string]*tls.Certificate
+	challengeCerts map[string]*tls.Certificate
 }
 
 // NewProvisioner builds a provisioner ready to serve GetCertificate. The vault
@@ -80,22 +88,18 @@ func NewProvisioner(cfg ProvisionerConfig, vault *Vault) (*Provisioner, error) {
 		cfg.Challenge = HTTP01
 	}
 
-	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
-		return nil, fmt.Errorf("creating %s: %w", cfg.DataDir, err)
+	if cfg.CADirURL == "" {
+		cfg.CADirURL = lego.LEDirectoryProduction
 	}
-
-	user, err := loadOrCreateAccount(cfg.DataDir, cfg.Email)
+	cacheDir := provisionerCacheDir(cfg)
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return nil, fmt.Errorf("creating %s: %w", cacheDir, err)
+	}
+	user, err := loadOrCreateAccount(cacheDir, cfg.Email)
 	if err != nil {
 		return nil, err
 	}
-
-	legoCfg := lego.NewConfig(user)
-	if cfg.CADirURL != "" {
-		legoCfg.CADirURL = cfg.CADirURL
-	}
-	legoCfg.Certificate.KeyType = certcrypto.RSA2048
-
-	client, err := lego.NewClient(legoCfg)
+	client, err := newLegoClient(cfg, user)
 	if err != nil {
 		return nil, fmt.Errorf("lego client: %w", err)
 	}
@@ -106,18 +110,21 @@ func NewProvisioner(cfg ProvisionerConfig, vault *Vault) (*Provisioner, error) {
 			return nil, fmt.Errorf("acme registration: %w", err)
 		}
 		user.Registration = reg
-		if err := saveAccount(cfg.DataDir, user); err != nil {
+		if err := saveAccount(cacheDir, user); err != nil {
 			return nil, err
 		}
 	}
 
 	p := &Provisioner{
-		cfg:           cfg,
-		vault:         vault,
-		user:          user,
-		client:        client,
-		httpChallenge: newHTTPChallenge(),
-		certs:         map[string]*tls.Certificate{},
+		cfg:             cfg,
+		cacheDir:        cacheDir,
+		registeredEmail: cfg.Email,
+		vault:           vault,
+		user:            user,
+		client:          client,
+		httpChallenge:   newHTTPChallenge(),
+		certs:           map[string]*tls.Certificate{},
+		challengeCerts:  map[string]*tls.Certificate{},
 	}
 	if err := p.loadDiskCerts(); err != nil {
 		log.Printf("ssl: warming cert cache: %v", err)
@@ -125,11 +132,171 @@ func NewProvisioner(cfg ProvisionerConfig, vault *Vault) (*Provisioner, error) {
 	return p, nil
 }
 
+// UpdateConfig applies ACME-only settings without recreating the TLS listener.
+// A changed CA is prepared lazily on the next issuance or renewal.
+func (p *Provisioner) UpdateConfig(cfg ProvisionerConfig) error {
+	if p == nil {
+		return errors.New("ssl: provisioner is required")
+	}
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+	if cfg.HTTPPort == "" {
+		cfg.HTTPPort = "80"
+	}
+	if cfg.TLSPort == "" {
+		cfg.TLSPort = "443"
+	}
+	if cfg.DataDir == "" || cfg.DataDir != p.cfg.DataDir || cfg.HTTPPort != p.cfg.HTTPPort || cfg.TLSPort != p.cfg.TLSPort {
+		return errors.New("ssl: ACME data directory and challenge ports require restart")
+	}
+	if cfg.Email == "" {
+		return errors.New("ssl: ACME registration email is required")
+	}
+	if cfg.CADirURL == "" {
+		cfg.CADirURL = lego.LEDirectoryProduction
+	}
+	if cfg.Challenge == "" {
+		cfg.Challenge = HTTP01
+	}
+	if cfg.DNSCredentials == nil {
+		cfg.DNSCredentials = map[string]string{}
+	} else {
+		credentials := make(map[string]string, len(cfg.DNSCredentials))
+		for key, value := range cfg.DNSCredentials {
+			credentials[key] = value
+		}
+		cfg.DNSCredentials = credentials
+	}
+	oldCacheDir := p.cacheDir
+	newCacheDir := provisionerCacheDir(cfg)
+	if newCacheDir != oldCacheDir {
+		if err := os.MkdirAll(newCacheDir, 0o700); err != nil {
+			return fmt.Errorf("creating %s: %w", newCacheDir, err)
+		}
+	}
+	p.cfg.Email = cfg.Email
+	p.cfg.Challenge = cfg.Challenge
+	p.cfg.DNSProvider = cfg.DNSProvider
+	p.cfg.DNSCredentials = cfg.DNSCredentials
+	p.cfg.CADirURL = cfg.CADirURL
+	if newCacheDir != oldCacheDir {
+		p.user = nil
+		p.client = nil
+		p.mu.Lock()
+		p.cacheDir = newCacheDir
+		p.challengeCerts = make(map[string]*tls.Certificate)
+		p.mu.Unlock()
+		p.registeredEmail = ""
+		if err := p.loadDiskCerts(); err != nil {
+			return fmt.Errorf("loading ACME certificate cache: %w", err)
+		}
+	}
+	return nil
+}
+
+// SanitizeError removes configured DNS credentials and line breaks before an
+// ACME failure is written to logs or included in operator notification mail.
+func (p *Provisioner) SanitizeError(err error) string {
+	if err == nil {
+		return "certificate renewal failed"
+	}
+	message := strings.NewReplacer("\r", " ", "\n", " ").Replace(err.Error())
+	if p != nil {
+		p.clientMu.Lock()
+		for _, credential := range p.cfg.DNSCredentials {
+			if credential != "" {
+				message = strings.ReplaceAll(message, credential, "[redacted]")
+			}
+		}
+		p.clientMu.Unlock()
+	}
+	if strings.TrimSpace(message) == "" {
+		return "certificate renewal failed"
+	}
+	return message
+}
+
+func provisionerCacheDir(cfg ProvisionerConfig) string {
+	if cfg.CADirURL == "" || cfg.CADirURL == lego.LEDirectoryProduction {
+		return cfg.DataDir
+	}
+	sum := sha256.Sum256([]byte(cfg.CADirURL))
+	return filepath.Join(cfg.DataDir, "acme-"+hex.EncodeToString(sum[:8]))
+}
+
+func newLegoClient(cfg ProvisionerConfig, user *acmeUser) (*lego.Client, error) {
+	legoCfg := lego.NewConfig(user)
+	if cfg.CADirURL != "" {
+		legoCfg.CADirURL = cfg.CADirURL
+	}
+	legoCfg.Certificate.KeyType = certcrypto.RSA2048
+	return lego.NewClient(legoCfg)
+}
+
+func (p *Provisioner) ensureClientLocked() error {
+	if p.user == nil {
+		user, err := loadOrCreateAccount(p.cacheDir, p.cfg.Email)
+		if err != nil {
+			return err
+		}
+		p.user = user
+	}
+	p.user.Email = p.cfg.Email
+	if p.client == nil {
+		client, err := newLegoClient(p.cfg, p.user)
+		if err != nil {
+			return fmt.Errorf("lego client: %w", err)
+		}
+		if p.user.Registration == nil {
+			reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+			if err != nil {
+				return fmt.Errorf("acme registration: %w", err)
+			}
+			p.user.Registration = reg
+		} else if p.registeredEmail != p.cfg.Email {
+			reg, err := client.Registration.UpdateRegistration(registration.RegisterOptions{TermsOfServiceAgreed: true})
+			if err != nil {
+				return fmt.Errorf("updating ACME registration: %w", err)
+			}
+			p.user.Registration = reg
+		}
+		if err := saveAccount(p.cacheDir, p.user); err != nil {
+			return err
+		}
+		p.client = client
+		p.registeredEmail = p.cfg.Email
+		return nil
+	}
+	if p.registeredEmail != p.cfg.Email {
+		reg, err := p.client.Registration.UpdateRegistration(registration.RegisterOptions{TermsOfServiceAgreed: true})
+		if err != nil {
+			return fmt.Errorf("updating ACME registration: %w", err)
+		}
+		p.user.Registration = reg
+		if err := saveAccount(p.cacheDir, p.user); err != nil {
+			return err
+		}
+		p.registeredEmail = p.cfg.Email
+	}
+	return nil
+}
+
 // GetCertificate is the tls.Config.GetCertificate hook.
 func (p *Provisioner) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	host := strings.ToLower(strings.TrimSpace(hello.ServerName))
 	if host == "" {
 		return nil, errors.New("ssl: missing SNI ServerName")
+	}
+	for _, protocol := range hello.SupportedProtos {
+		if protocol == tlsalpn01.ACMETLS1Protocol {
+			p.mu.RLock()
+			cert := p.challengeCerts[host]
+			p.mu.RUnlock()
+			if cert == nil {
+				return nil, fmt.Errorf("ssl: no active TLS-ALPN challenge for %s", host)
+			}
+			return cert, nil
+		}
 	}
 
 	p.mu.RLock()
@@ -152,6 +319,11 @@ func (p *Provisioner) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certifica
 func (p *Provisioner) Provision(ctx context.Context, domains []string) (*tls.Certificate, error) {
 	if len(domains) == 0 {
 		return nil, errors.New("ssl: provision requires at least one domain")
+	}
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+	if err := p.ensureClientLocked(); err != nil {
+		return nil, err
 	}
 	if err := p.applyChallenge(ctx); err != nil {
 		return nil, err
@@ -202,8 +374,14 @@ func (p *Provisioner) LoadStaticCert(certFile, keyFile string) error {
 // CertPaths returns the cert/key file paths for a primary domain.
 func (p *Provisioner) CertPaths(domain string) (cert, key string) {
 	d := safeDomain(domain)
-	return filepath.Join(p.cfg.DataDir, d+".crt"),
-		filepath.Join(p.cfg.DataDir, d+".key")
+	p.mu.RLock()
+	cacheDir := p.cacheDir
+	p.mu.RUnlock()
+	if cacheDir == "" {
+		cacheDir = p.cfg.DataDir
+	}
+	return filepath.Join(cacheDir, d+".crt"),
+		filepath.Join(cacheDir, d+".key")
 }
 
 // CachedDomains lists domains currently in the in-memory cache.
@@ -224,7 +402,13 @@ func (p *Provisioner) cache(domain string, cert *tls.Certificate) {
 }
 
 func (p *Provisioner) loadDiskCerts() error {
-	entries, err := os.ReadDir(p.cfg.DataDir)
+	p.mu.RLock()
+	cacheDir := p.cacheDir
+	p.mu.RUnlock()
+	if cacheDir == "" {
+		cacheDir = p.cfg.DataDir
+	}
+	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -250,10 +434,10 @@ func (p *Provisioner) loadDiskCerts() error {
 
 func (p *Provisioner) persistResource(res *certificate.Resource) error {
 	certFile, keyFile := p.CertPaths(res.Domain)
-	if err := os.WriteFile(certFile, res.Certificate, 0644); err != nil {
+	if err := os.WriteFile(certFile, res.Certificate, 0o644); err != nil {
 		return fmt.Errorf("write cert: %w", err)
 	}
-	if err := os.WriteFile(keyFile, res.PrivateKey, 0600); err != nil {
+	if err := os.WriteFile(keyFile, res.PrivateKey, 0o600); err != nil {
 		return fmt.Errorf("write key: %w", err)
 	}
 	return nil
@@ -265,14 +449,34 @@ func (p *Provisioner) applyChallenge(ctx context.Context) error {
 		// Use the inline handler so we share port 80 with the redirect server.
 		return p.client.Challenge.SetHTTP01Provider(p.httpChallenge)
 	case TLSALPN01:
-		// TLS-ALPN-01 binds its own listener on the configured TLS port; this
-		// is only viable when we are not already listening there ourselves.
-		return p.client.Challenge.SetTLSALPN01Provider(tlsalpn01.NewProviderServer("", p.cfg.TLSPort))
+		return p.client.Challenge.SetTLSALPN01Provider(tlsALPNChallengeProvider{provisioner: p})
 	case DNS01:
 		return p.applyDNSChallenge(ctx)
 	default:
 		return fmt.Errorf("ssl: unsupported challenge %q", p.cfg.Challenge)
 	}
+}
+
+type tlsALPNChallengeProvider struct {
+	provisioner *Provisioner
+}
+
+func (p tlsALPNChallengeProvider) Present(domain, _, keyAuth string) error {
+	cert, err := tlsalpn01.ChallengeCert(domain, keyAuth)
+	if err != nil {
+		return fmt.Errorf("ssl: create TLS-ALPN challenge certificate: %w", err)
+	}
+	p.provisioner.mu.Lock()
+	p.provisioner.challengeCerts[strings.ToLower(domain)] = cert
+	p.provisioner.mu.Unlock()
+	return nil
+}
+
+func (p tlsALPNChallengeProvider) CleanUp(domain, _, _ string) error {
+	p.provisioner.mu.Lock()
+	delete(p.provisioner.challengeCerts, strings.ToLower(domain))
+	p.provisioner.mu.Unlock()
+	return nil
 }
 
 func (p *Provisioner) applyDNSChallenge(_ context.Context) error {
@@ -287,24 +491,51 @@ func (p *Provisioner) applyDNSChallenge(_ context.Context) error {
 		return p.client.Challenge.SetDNS01Provider(mp)
 	}
 
-	if p.vault == nil {
-		return errors.New("ssl: dns-01 selected but vault is nil")
+	creds := p.cfg.DNSCredentials
+	if len(creds) == 0 {
+		if p.vault == nil {
+			return errors.New("ssl: dns-01 selected but no credentials configured")
+		}
+		var err error
+		creds, err = p.vault.Load(p.cfg.DNSProvider)
+		if err != nil {
+			return fmt.Errorf("loading dns credentials: %w", err)
+		}
 	}
-	creds, err := p.vault.Load(p.cfg.DNSProvider)
+	provider, err := newDNSProvider(p.cfg.DNSProvider, creds)
 	if err != nil {
-		return fmt.Errorf("loading dns credentials: %w", err)
-	}
-	restore := setEnv(creds)
-	defer restore()
-
-	provider, err := dns.NewDNSChallengeProviderByName(p.cfg.DNSProvider)
-	if err != nil {
-		return fmt.Errorf("dns provider %s: %w", p.cfg.DNSProvider, err)
+		return err
 	}
 	return p.client.Challenge.SetDNS01Provider(provider)
 }
 
+// ValidateDNSCredentials constructs a provider without contacting DNS or
+// creating a record, ensuring its required credentials are present.
+func ValidateDNSCredentials(name string, credentials map[string]string) error {
+	if name == "" {
+		return errors.New("ssl: dns-01 selected but no DNS provider configured")
+	}
+	if name == Manual {
+		return nil
+	}
+	_, err := newDNSProvider(name, credentials)
+	return err
+}
+
+func newDNSProvider(name string, credentials map[string]string) (challenge.Provider, error) {
+	restore := setEnv(credentials)
+	defer restore()
+	provider, err := dns.NewDNSChallengeProviderByName(name)
+	if err != nil {
+		return nil, fmt.Errorf("dns provider %s: %w", name, err)
+	}
+	return provider, nil
+}
+
+var providerEnvMu sync.Mutex
+
 func setEnv(kv map[string]string) func() {
+	providerEnvMu.Lock()
 	prev := map[string]string{}
 	have := map[string]bool{}
 	for k, v := range kv {
@@ -315,6 +546,7 @@ func setEnv(kv map[string]string) func() {
 		_ = os.Setenv(k, v)
 	}
 	return func() {
+		defer providerEnvMu.Unlock()
 		for k := range kv {
 			if have[k] {
 				_ = os.Setenv(k, prev[k])
@@ -392,7 +624,7 @@ func loadOrCreateAccount(dataDir, email string) (*acmeUser, error) {
 			return nil, err
 		}
 		pemData := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
-		if err := os.WriteFile(keyPath, pemData, 0600); err != nil {
+		if err := os.WriteFile(keyPath, pemData, 0o600); err != nil {
 			return nil, fmt.Errorf("write account.key: %w", err)
 		}
 	} else {
@@ -418,5 +650,5 @@ func saveAccount(dataDir string, user *acmeUser) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(regPath, data, 0600)
+	return os.WriteFile(regPath, data, 0o600)
 }

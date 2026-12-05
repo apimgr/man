@@ -1,0 +1,104 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestResponseCacheReusesPrivateSuccessfulGETResponses(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"healthy"}`))
+	}))
+	defer server.Close()
+	directory := t.TempDir()
+	client := NewConfigured(server.URL, "owner-a", "v1", time.Second, 0, 0)
+	if err := client.ConfigureResponseCache(directory, true, time.Minute, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	first, err := client.doRequest(http.MethodGet, server.URL+"/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.doRequest(http.MethodGet, server.URL+"/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) || requests.Load() != 1 {
+		t.Fatalf("cache response/count = %q/%q and %d; want same response and one request", first, second, requests.Load())
+	}
+	info, err := os.Stat(directory)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("cache directory permissions = %v, %v; want 0700", info, err)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("cache entries = %d, %v; want one entry", len(entries), err)
+	}
+	fileInfo, err := entries[0].Info()
+	if err != nil || fileInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("cache file permissions = %v, %v; want 0600", fileInfo, err)
+	}
+
+	client.Token = "owner-b"
+	if _, err := client.doRequest(http.MethodGet, server.URL+"/health"); err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("token-scoped cache reused another owner's entry; request count = %d", requests.Load())
+	}
+}
+
+func TestResponseCacheExpiresEntries(t *testing.T) {
+	cache, err := newResponseCache(t.TempDir(), time.Minute, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestURL := "https://example.test/api/v1/health"
+	cache.Put(requestURL, "", []byte(`{"status":"healthy"}`))
+	path := cache.path(requestURL, "")
+	data, err := json.Marshal(cachedResponse{ExpiresAt: time.Now().Add(-time.Second), Body: []byte("stale")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.Get(requestURL, ""); ok {
+		t.Fatal("expired response was returned")
+	}
+	if _, err := os.Stat(filepath.Clean(path)); !os.IsNotExist(err) {
+		t.Fatalf("expired response file remains: %v", err)
+	}
+}
+
+func TestResponseCacheSkipsDiscoveryHealthAndTokenCheck(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"status":"healthy"}`))
+	}))
+	defer server.Close()
+	client := New(server.URL, "token")
+	if err := client.ConfigureResponseCache(t.TempDir(), true, time.Minute, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/autodiscover", "/api/v1/server/healthz", "/api/v1/server/auth/check"} {
+		for range 2 {
+			if _, err := client.doRequest(http.MethodGet, server.URL+path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if requests.Load() != 6 {
+		t.Fatalf("discovery/health/auth responses were cached; request count = %d, want 6", requests.Load())
+	}
+}

@@ -2,54 +2,1363 @@
 package store
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log"
+	"math"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/casapps/casman/src/server/model"
+	_ "modernc.org/sqlite"
 )
 
 // DB wraps the SQL database connection.
 type DB struct {
-	conn *sql.DB
+	schemaInitRetry              bool
+	remoteRecoveryMu             sync.RWMutex
+	remoteRecoveryObserver       func() error
+	remoteOfflineObserver        func(string, time.Time)
+	remoteRecoveryPending        atomic.Bool
+	remoteRecoveryRunning        atomic.Bool
+	remoteOfflineSince           time.Time
+	conn                         *sql.DB
+	readConn                     *sql.DB
+	writeConn                    *sql.DB
+	databasePath                 string
+	remoteDSN                    string
+	remote                       bool
+	cache                        *remoteSQLiteCache
+	auditLogMu                   sync.RWMutex
+	auditLog                     *AuditLog
+	auditDeliver                 func(AuditEntry)
+	auditEventPolicy             map[string]bool
+	auditTokenUsage              bool
+	auditDisabled                bool
+	writeObserverMu              sync.RWMutex
+	writeObserver                func(time.Duration, int)
+	hotMu                        sync.Mutex
+	rateCounters                 map[string]hotRateCounter
+	pendingViews                 []hotPageView
+	tokenActivity                map[string]hotTokenActivity
+	flushStop                    chan struct{}
+	flushDone                    chan struct{}
+	closeOnce                    sync.Once
+	closeErr                     error
+	schemaMu                     sync.RWMutex
+	schemaMigrations             []schemaMigration
+	schemaDegraded               bool
+	schemaFailedAt               time.Time
+	maintenanceReason            string
+	selfHealingLoop              atomic.Bool
+	runtimeClosed                atomic.Bool
+	selfHealingMu                sync.RWMutex
+	selfHealingInterval          time.Duration
+	selfHealingMaxAttempts       int
+	selfHealingAttempts          int
+	selfHealingLastAttempt       time.Time
+	selfHealingNextAttempt       time.Time
+	selfHealingExhausted         bool
+	selfHealingExhaustedNotified bool
+	selfHealingObserver          func(attempts int, reason string)
+}
+
+type schemaMigration struct {
+	statement string
+	run       func(*sql.Tx) error
+}
+
+type connectionPoolConfig struct {
+	maxOpen     int
+	maxIdle     int
+	maxLifetime time.Duration
+	maxIdleTime time.Duration
+}
+
+// DatabaseConfig contains the database settings consumed by this package.
+type DatabaseConfig struct {
+	Driver                   string
+	Path                     string
+	URL                      string
+	Token                    string
+	Pool                     DatabasePoolConfig
+	Cache                    DatabaseCacheConfig
+	SelfHealingRetryInterval string
+	SelfHealingMaxAttempts   int
+}
+
+type DatabaseCacheConfig struct {
+	Path         string
+	SyncInterval string
+	MaxAge       string
+}
+
+type DatabasePoolConfig struct {
+	MaxOpen     int
+	MaxIdle     int
+	MaxLifetime string
+	MaxIdleTime string
+}
+
+// APIToken stores credential metadata; raw token values are never stored.
+type APIToken struct {
+	ID         string
+	OwnerID    string
+	Kind       string
+	Scope      string
+	Name       string
+	Hash       string
+	Prefix     string
+	Last4      string
+	Encrypted  string
+	CreatedAt  int64
+	RotatedAt  sql.NullInt64
+	ExpiresAt  sql.NullInt64
+	LastUsedAt sql.NullInt64
+	RevokedAt  sql.NullInt64
+	RevokedWhy string
+}
+
+// TokenOwner pairs an owner identity with its first primary token.
+type TokenOwner struct {
+	ID        string
+	CreatedAt int64
+	Token     APIToken
 }
 
 // New creates a new database connection.
 func New(path string) (*DB, error) {
-	conn, err := sql.Open("sqlite", path)
+	return NewWithQueryLogger(path, nil)
+}
+
+// NewWithQueryLogger opens SQLite and reports completed statements when logger
+// is provided. Argument values are never sent to the logger.
+func NewWithQueryLogger(path string, logger queryLogFunc) (*DB, error) {
+	db, err := openSQLiteFile(path, logger)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
+	return initializeDB(db)
+}
 
-	// Enable WAL mode for better concurrency
-	if _, err := conn.Exec("PRAGMA journal_mode=WAL"); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("enabling WAL mode: %w", err)
+// NewWithDatabaseConfig opens the configured SQLite or remote libSQL store.
+func NewWithDatabaseConfig(cfg DatabaseConfig, logger QueryLogger) (*DB, error) {
+	driverName := strings.ToLower(strings.TrimSpace(cfg.Driver))
+	if driverName == "" {
+		driverName = "sqlite"
 	}
-
-	// Enable foreign keys
-	if _, err := conn.Exec("PRAGMA foreign_keys=ON"); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("enabling foreign keys: %w", err)
+	switch driverName {
+	case "sqlite", "sqlite2", "sqlite3":
+		path := strings.TrimSpace(cfg.Path)
+		if path == "" {
+			path = strings.TrimSpace(cfg.URL)
+		}
+		pool := configuredConnectionPool(cfg.Pool.MaxOpen, cfg.Pool.MaxIdle, cfg.Pool.MaxLifetime, cfg.Pool.MaxIdleTime)
+		db, err := openSQLiteFileWithPool(path, logger, pool)
+		if err != nil {
+			return nil, fmt.Errorf("opening database: %w", err)
+		}
+		configureSelfHealing(db, cfg)
+		return initializeDB(db)
+	case "libsql", "turso":
+		pool := configuredConnectionPool(cfg.Pool.MaxOpen, cfg.Pool.MaxIdle, cfg.Pool.MaxLifetime, cfg.Pool.MaxIdleTime)
+		readConn, writeConn, err := openLibSQLHandlesWithOffline(cfg.URL, cfg.Token, logger, pool, true)
+		if err != nil {
+			return nil, err
+		}
+		db := &DB{conn: writeConn, readConn: readConn, writeConn: writeConn, remote: true, remoteDSN: cfg.URL}
+		configureSelfHealing(db, cfg)
+		db.cache, err = openRemoteSQLiteCache(cfg.Cache, pool)
+		if err != nil {
+			_ = readConn.Close()
+			_ = writeConn.Close()
+			return nil, err
+		}
+		initialized, err := initializeDB(db)
+		if err != nil {
+			return nil, err
+		}
+		if initialized.cache != nil {
+			cache := initialized.cache
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			syncErr := cache.sync(ctx, initialized)
+			cancel()
+			if syncErr != nil {
+				cache.remoteDown.Store(initialized.remotePingFailed())
+				cache.warnSyncFailure(syncErr)
+			}
+			cache.start(initialized)
+		}
+		return initialized, nil
+	default:
+		return nil, fmt.Errorf("unsupported database driver %q", driverName)
 	}
+}
 
-	db := &DB{conn: conn}
+func configureSelfHealing(db *DB, cfg DatabaseConfig) {
+	db.selfHealingInterval = 30 * time.Second
+	if interval, err := time.ParseDuration(cfg.SelfHealingRetryInterval); err == nil && interval > 0 {
+		db.selfHealingInterval = interval
+	}
+	db.selfHealingMaxAttempts = cfg.SelfHealingMaxAttempts
+}
+
+func configuredConnectionPool(maxOpen, maxIdle int, maxLifetime, maxIdleTime string) connectionPoolConfig {
+	pool := connectionPoolConfig{maxOpen: sqliteReaderMaxOpen, maxIdle: sqliteReaderMaxIdle, maxLifetime: 5 * time.Minute, maxIdleTime: time.Minute}
+	if maxOpen > 0 {
+		pool.maxOpen = maxOpen
+	}
+	if maxIdle > 0 {
+		pool.maxIdle = maxIdle
+	}
+	if value, err := time.ParseDuration(maxLifetime); err == nil && value >= 0 {
+		pool.maxLifetime = value
+	}
+	if value, err := time.ParseDuration(maxIdleTime); err == nil && value >= 0 {
+		pool.maxIdleTime = value
+	}
+	return pool
+}
+
+func initializeDB(db *DB) (*DB, error) {
+	if db.selfHealingInterval <= 0 {
+		db.selfHealingInterval = 30 * time.Second
+	}
+	db.rateCounters = make(map[string]hotRateCounter)
+	db.tokenActivity = make(map[string]hotTokenActivity)
 
 	// Initialize schema
 	if err := db.initSchema(); err != nil {
-		conn.Close()
+		if db.enterRemoteOfflineMaintenance() {
+			return db, nil
+		}
+		if db.SchemaDegraded() {
+			db.startRuntime()
+			return db, nil
+		}
+		_ = db.Close()
 		return nil, fmt.Errorf("initializing schema: %w", err)
 	}
-
+	if _, err := db.DeleteExpiredIPBlocks(context.Background(), time.Now()); err != nil {
+		if db.enterRemoteOfflineMaintenance() {
+			return db, nil
+		}
+		if db.SchemaDegraded() {
+			db.startRuntime()
+			return db, nil
+		}
+		_ = db.Close()
+		return nil, fmt.Errorf("cleaning expired IP blocks: %w", err)
+	}
+	db.startRuntime()
 	return db, nil
+}
+
+func (db *DB) enterRemoteOfflineMaintenance() bool {
+	if db == nil || !db.remote || db.cache == nil || !db.remotePingFailed() {
+		return false
+	}
+	db.cache.remoteDown.Store(true)
+	if db.HasUsableCache() {
+		db.markRemoteDegraded("remote connection probe failed")
+		db.schemaMu.Lock()
+		db.schemaInitRetry = false
+		db.schemaDegraded = false
+		db.maintenanceReason = ""
+		db.schemaFailedAt = time.Time{}
+		db.schemaMu.Unlock()
+		db.startRuntime()
+		return true
+	}
+	db.cache.remoteDown.Store(true)
+	db.remoteRecoveryPending.Store(true)
+	db.schemaMu.Lock()
+	db.schemaInitRetry = true
+	db.schemaDegraded = true
+	db.maintenanceReason = "database_connection"
+	if db.schemaFailedAt.IsZero() {
+		db.schemaFailedAt = time.Now().UTC()
+	}
+	db.schemaMu.Unlock()
+	log.Printf("ERROR: remote database unavailable during startup; entering maintenance mode")
+	db.startRuntime()
+	return true
+}
+
+func (db *DB) markRemoteDegraded(reason string) {
+	if db == nil || !db.remote || db.cache == nil {
+		return
+	}
+	db.cache.remoteDown.Store(true)
+	if db.remoteRecoveryPending.Swap(true) {
+		return
+	}
+	_, _ = db.cache.writeConn.Exec(`UPDATE mirror_state SET degraded=1 WHERE id=1`)
+	db.remoteRecoveryMu.Lock()
+	db.remoteOfflineSince = time.Now().UTC()
+	since := db.remoteOfflineSince
+	db.remoteRecoveryMu.Unlock()
+	db.cache.replayed.Store(0)
+	db.cache.conflicts.Store(0)
+	if strings.TrimSpace(reason) == "" {
+		reason = "remote connection probe failed"
+	}
+	log.Printf("ERROR: Database degraded: the remote database is unreachable (%s); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns.", reason)
+	_ = db.LogAudit(AuditEvent{Level: "error", Category: "system", Action: "database.degraded", ActorType: "system", Details: fmt.Sprintf(`{"error":%q,"since":%q}`, reason, since.Format(time.RFC3339)), Success: false})
+	db.remoteRecoveryMu.RLock()
+	offlineObserver := db.remoteOfflineObserver
+	db.remoteRecoveryMu.RUnlock()
+	if offlineObserver != nil {
+		offlineObserver(reason, since)
+	}
+	select {
+	case db.cache.wake <- struct{}{}:
+	default:
+	}
+}
+
+// SetRemoteOfflineObserver registers a callback for the transition to the
+// local mirror after a remote database outage.
+func (db *DB) SetRemoteOfflineObserver(observer func(string, time.Time)) {
+	if db == nil {
+		return
+	}
+	db.remoteRecoveryMu.Lock()
+	db.remoteOfflineObserver = observer
+	db.remoteRecoveryMu.Unlock()
+}
+
+func (db *DB) startRuntime() {
+	db.flushStop = make(chan struct{})
+	db.flushDone = make(chan struct{})
+	db.startHotCounterFlusher()
+	db.startSelfHealingLoop()
+}
+
+func (db *DB) startSelfHealingLoop() {
+	if db == nil || db.runtimeClosed.Load() || !db.selfHealingLoop.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer func() {
+			db.selfHealingLoop.Store(false)
+			db.selfHealingMu.RLock()
+			exhausted := db.selfHealingExhausted
+			db.selfHealingMu.RUnlock()
+			if db.SchemaDegraded() && !exhausted && !db.runtimeClosed.Load() {
+				db.startSelfHealingLoop()
+			}
+		}()
+		db.retrySchemaMigrations()
+	}()
+}
+
+// OpenSQLiteFile opens the read and write handles for a SQLite file without
+// creating application-specific tables.
+func OpenSQLiteFile(path string) (*DB, error) {
+	return openSQLiteFile(path, nil)
+}
+
+func openSQLiteFile(path string, logger queryLogFunc) (*DB, error) {
+	return openSQLiteFileWithPool(path, logger, configuredConnectionPool(0, 0, "", ""))
+}
+
+func openSQLiteFileWithPool(path string, logger QueryLogger, pool connectionPoolConfig) (*DB, error) {
+	databasePath, err := sqliteFilePath(path)
+	if err != nil {
+		return nil, err
+	}
+	readConn, writeConn, err := openSQLiteHandles(path, logger, pool)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(databasePath, 0o600); err != nil {
+		_ = readConn.Close()
+		_ = writeConn.Close()
+		return nil, fmt.Errorf("protect SQLite database %q: %w", databasePath, err)
+	}
+	return &DB{conn: writeConn, readConn: readConn, writeConn: writeConn, databasePath: databasePath}, nil
+}
+
+// Path returns the resolved file path used by this SQLite store.
+func (db *DB) Path() string {
+	if db == nil || db.remote {
+		return ""
+	}
+	return db.databasePath
+}
+
+// Read runs a callback against the query-only pool with the standard read timeout.
+func (db *DB) Read(ctx context.Context, read func(context.Context, *sql.DB) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, sqliteReadTimeout)
+	defer cancel()
+	if db.remote && db.cache != nil && db.RemoteOffline() && db.HasUsableCache() {
+		return read(ctx, db.cache.readConn)
+	}
+	err := db.classifyRemoteError(read(ctx, db.readConn))
+	if errors.Is(err, ErrRemoteUnavailable) && db.cache != nil && db.HasUsableCache() {
+		return read(ctx, db.cache.readConn)
+	}
+	return err
+}
+
+// PingContext checks the query-only SQLite handle within the caller's deadline.
+func (db *DB) PingContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, sqliteReadTimeout)
+	defer cancel()
+	return db.readConn.PingContext(ctx)
+}
+
+// PingWriteContext runs a read-only probe through the write handle without
+// creating a transaction or invalidating the remote read cache.
+func (db *DB) PingWriteContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, sqliteReadTimeout)
+	defer cancel()
+	var value int
+	err := db.writeConn.QueryRowContext(ctx, "SELECT 1").Scan(&value)
+	return db.classifyRemoteError(err)
+}
+
+func (db *DB) probeDatabaseWrite(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "UPDATE maintenance_probe SET generation=generation+1 WHERE id=1")
+		if err != nil {
+			return err
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows != 1 {
+			return fmt.Errorf("database maintenance write probe affected %d rows", rows)
+		}
+		return nil
+	})
 }
 
 // Close closes the database connection.
 func (db *DB) Close() error {
-	return db.conn.Close()
+	if db == nil {
+		return nil
+	}
+	db.closeOnce.Do(func() {
+		db.runtimeClosed.Store(true)
+		var cacheErr error
+		if db.cache != nil {
+			cacheErr = db.cache.close()
+		}
+		if db.flushStop != nil {
+			close(db.flushStop)
+			<-db.flushDone
+		}
+		flushErr := db.FlushHotCounters(context.Background())
+		var checkpointErr error
+		if db.writeConn != nil && !db.remote {
+			var busy, logFrames, checkpointed int
+			checkpointErr = db.writeConn.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
+			if checkpointErr == nil && busy != 0 {
+				checkpointErr = fmt.Errorf("WAL checkpoint remained busy (%d frames, %d checkpointed)", logFrames, checkpointed)
+			}
+		}
+		var readErr, writeErr error
+		if db.readConn != nil {
+			readErr = db.readConn.Close()
+		}
+		if db.writeConn != nil {
+			writeErr = db.writeConn.Close()
+		}
+		db.closeErr = errors.Join(cacheErr, flushErr, checkpointErr, readErr, writeErr)
+	})
+	return db.closeErr
+}
+
+// ConnectionStats returns the underlying pool counters without exposing SQL data.
+func (db *DB) ConnectionStats() sql.DBStats {
+	if db == nil || db.readConn == nil || db.writeConn == nil {
+		return sql.DBStats{}
+	}
+	read, write := db.readConn.Stats(), db.writeConn.Stats()
+	read.MaxOpenConnections += write.MaxOpenConnections
+	read.OpenConnections += write.OpenConnections
+	read.InUse += write.InUse
+	read.Idle += write.Idle
+	read.WaitCount += write.WaitCount
+	read.WaitDuration += write.WaitDuration
+	read.MaxIdleClosed += write.MaxIdleClosed
+	read.MaxIdleTimeClosed += write.MaxIdleTimeClosed
+	read.MaxLifetimeClosed += write.MaxLifetimeClosed
+	return read
+}
+
+// ActiveOwnerTokenCounts reports unrevoked, unexpired token counts by kind.
+func (db *DB) ActiveOwnerTokenCounts(now time.Time) (int, int, error) {
+	rows, err := db.Query(`SELECT kind, COUNT(*) FROM api_tokens WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) GROUP BY kind`, now.Unix())
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var primary, linked int
+	for rows.Next() {
+		var kind string
+		var count int
+		if err := rows.Scan(&kind, &count); err != nil {
+			return 0, 0, err
+		}
+		switch kind {
+		case "primary":
+			primary = count
+		case "linked":
+			linked = count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	return primary, linked, nil
+}
+
+// CreateTokenOwner atomically creates a new owner and its primary token.
+func (db *DB) CreateTokenOwner(owner TokenOwner) error {
+	return db.CreateTokenOwnerWithAudit(owner, AuditMetadata{ActorType: "owner", ActorID: owner.ID})
+}
+
+// CreateTokenOwnerWithAudit records the request identity that issued an owner token.
+func (db *DB) CreateTokenOwnerWithAudit(owner TokenOwner, audit AuditMetadata) error {
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO owners (id, created_at, last_seen_at) VALUES (?, ?, ?)`, owner.ID, owner.CreatedAt, owner.CreatedAt); err != nil {
+			return err
+		}
+		token := owner.Token
+		if _, err := tx.Exec(`INSERT INTO api_tokens (id, owner_id, kind, scope, name, token_hash, token_prefix, token_last4, token_enc, created_at) VALUES (?, ?, 'primary', 'global', NULL, ?, ?, ?, ?, ?)`, token.ID, owner.ID, token.Hash, token.Prefix, token.Last4, token.Encrypted, token.CreatedAt); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return db.LogAudit(applyAuditMetadata(AuditEvent{Level: "info", Category: "auth", Action: "token.created", ActorType: "owner", ActorID: owner.ID, TargetType: "owner_token", TargetID: owner.Token.Prefix, Details: `{"source":"issue"}`, Success: true}, audit))
+}
+
+// TokenOwnerMergeResult reports the amount of owner data linked into the
+// destination owner. Resource counts include deduplicated source rows.
+type TokenOwnerMergeResult struct {
+	LinkedTokensMoved int
+	ResourcesMoved    int
+}
+
+// TokenMergeLimitError reports the projected active linked-token count.
+type TokenMergeLimitError struct {
+	MaxLinked    int
+	ActiveLinked int
+}
+
+func (e *TokenMergeLimitError) Error() string {
+	return fmt.Sprintf("merging would leave %d active linked tokens; the limit is %d", e.ActiveLinked, e.MaxLinked)
+}
+
+type ownerResourceColumn struct {
+	name     string
+	typeName string
+}
+
+type ownerResourceIndex struct {
+	name    string
+	columns []string
+}
+
+type ownerResourceTable struct {
+	name           string
+	columns        []ownerResourceColumn
+	primaryKey     []string
+	uniquePerOwner []ownerResourceIndex
+}
+
+type ownerResourceRow struct {
+	values   map[string]any
+	identity map[string]any
+}
+
+// MergeTokenOwner links every source owner's data into the target and converts
+// the source primary token into a linked read-write token in one transaction.
+func (db *DB) MergeTokenOwner(sourceOwnerID, targetOwnerID, linkedPrimaryName string, maxLinked int, now time.Time, audit AuditMetadata) (TokenOwnerMergeResult, error) {
+	var result TokenOwnerMergeResult
+	if sourceOwnerID == "" || targetOwnerID == "" || sourceOwnerID == targetOwnerID || maxLinked < 1 {
+		return result, fmt.Errorf("source, target, and a positive linked-token limit are required")
+	}
+	var sourcePrimary, targetPrimary APIToken
+	err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		if err := scanOwnerPrimary(tx, sourceOwnerID, &sourcePrimary); err != nil {
+			return err
+		}
+		if err := scanOwnerPrimary(tx, targetOwnerID, &targetPrimary); err != nil {
+			return err
+		}
+		var activeTarget, activeSource int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM api_tokens WHERE owner_id=? AND kind='linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`, targetOwnerID, now.Unix()).Scan(&activeTarget); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM api_tokens WHERE owner_id=? AND kind='linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`, sourceOwnerID, now.Unix()).Scan(&activeSource); err != nil {
+			return err
+		}
+		projected := activeTarget + activeSource + 1
+		if projected > maxLinked {
+			return &TokenMergeLimitError{MaxLinked: maxLinked, ActiveLinked: projected}
+		}
+
+		rows, err := tx.Query(`SELECT id, kind, COALESCE(scope, CASE kind WHEN 'primary' THEN 'global' ELSE 'read-write' END), COALESCE(name,''), token_hash, token_prefix, token_last4, token_enc, created_at, expires_at FROM api_tokens WHERE owner_id=? ORDER BY CASE kind WHEN 'primary' THEN 0 ELSE 1 END, created_at, id`, sourceOwnerID)
+		if err != nil {
+			return err
+		}
+		type sourceToken struct {
+			id, kind, scope, name string
+			expires               sql.NullInt64
+		}
+		var sourceTokens []sourceToken
+		for rows.Next() {
+			var token sourceToken
+			var hash, prefix, last4, encrypted string
+			var created int64
+			if err := rows.Scan(&token.id, &token.kind, &token.scope, &token.name, &hash, &prefix, &last4, &encrypted, &created, &token.expires); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			sourceTokens = append(sourceTokens, token)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(sourceTokens) == 0 || sourceTokens[0].kind != "primary" {
+			return sql.ErrNoRows
+		}
+		var targetNames []string
+		nameRows, err := tx.Query(`SELECT COALESCE(name,'') FROM api_tokens WHERE owner_id=? AND kind='linked'`, targetOwnerID)
+		if err != nil {
+			return err
+		}
+		for nameRows.Next() {
+			var name string
+			if err := nameRows.Scan(&name); err != nil {
+				_ = nameRows.Close()
+				return err
+			}
+			targetNames = append(targetNames, name)
+		}
+		if err := nameRows.Err(); err != nil {
+			_ = nameRows.Close()
+			return err
+		}
+		if err := nameRows.Close(); err != nil {
+			return err
+		}
+		usedNames := make(map[string]struct{}, len(targetNames)+len(sourceTokens))
+		for _, name := range targetNames {
+			usedNames[name] = struct{}{}
+		}
+		for index, token := range sourceTokens {
+			if token.kind != "primary" && token.kind != "linked" {
+				continue
+			}
+			name := token.name
+			scope := token.scope
+			expires := nullableInt(token.expires)
+			if token.kind == "primary" {
+				name = linkedPrimaryName
+				scope = "read-write"
+				expires = nil
+			}
+			name = uniqueOwnerTokenName(name, usedNames)
+			usedNames[name] = struct{}{}
+			resultUpdate, err := tx.Exec(`UPDATE api_tokens SET owner_id=?, kind='linked', scope=?, name=?, expires_at=? WHERE id=? AND owner_id=?`, targetOwnerID, scope, name, expires, token.id, sourceOwnerID)
+			if err != nil {
+				return err
+			}
+			changed, err := resultUpdate.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if changed != 1 {
+				return sql.ErrNoRows
+			}
+			if index == 0 || token.kind == "linked" {
+				result.LinkedTokensMoved++
+			}
+		}
+		resources, err := mergeOwnerResourceRows(tx, sourceOwnerID, targetOwnerID)
+		if err != nil {
+			return err
+		}
+		result.ResourcesMoved = resources
+		deleted, err := tx.Exec(`DELETE FROM owners WHERE id=?`, sourceOwnerID)
+		if err != nil {
+			return err
+		}
+		count, err := deleted.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
+	if err != nil {
+		return TokenOwnerMergeResult{}, err
+	}
+	details, _ := json.Marshal(map[string]any{
+		"source_owner_id":       sourceOwnerID,
+		"target_owner_id":       targetOwnerID,
+		"source_primary_prefix": sourcePrimary.Prefix,
+		"target_primary_prefix": targetPrimary.Prefix,
+		"linked_count_moved":    result.LinkedTokensMoved,
+		"resources_moved":       result.ResourcesMoved,
+	})
+	event := applyAuditMetadata(AuditEvent{Level: "info", Category: "auth", Action: "token.merged", ActorType: "owner", ActorID: sourceOwnerID, TargetType: "owner", TargetID: targetOwnerID, Details: string(details), Success: true}, audit)
+	if err := db.LogAudit(event); err != nil {
+		log.Printf("WARN: merged owner tokens but could not record token.merged audit event")
+	}
+	return result, nil
+}
+
+func scanOwnerPrimary(tx *sql.Tx, ownerID string, token *APIToken) error {
+	return tx.QueryRow(`SELECT id, owner_id, kind, scope, COALESCE(name,''), token_hash, token_prefix, token_last4, token_enc, created_at, rotated_at, expires_at, last_used_at, revoked_at, COALESCE(revoked_reason,'') FROM api_tokens WHERE owner_id=? AND kind='primary' AND revoked_at IS NULL`, ownerID).Scan(&token.ID, &token.OwnerID, &token.Kind, &token.Scope, &token.Name, &token.Hash, &token.Prefix, &token.Last4, &token.Encrypted, &token.CreatedAt, &token.RotatedAt, &token.ExpiresAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedWhy)
+}
+
+func uniqueOwnerTokenName(name string, used map[string]struct{}) string {
+	if _, exists := used[name]; !exists {
+		return name
+	}
+	for suffix := 2; ; suffix++ {
+		candidate := fmt.Sprintf("%s (%d)", name, suffix)
+		if _, exists := used[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
+func mergeOwnerResourceRows(tx *sql.Tx, sourceOwnerID, targetOwnerID string) (int, error) {
+	tables, err := listOwnerResourceTables(tx)
+	if err != nil {
+		return 0, err
+	}
+	moved := 0
+	for _, table := range tables {
+		rows, err := loadOwnerResourceRows(tx, table, sourceOwnerID)
+		if err != nil {
+			return 0, err
+		}
+		for _, row := range rows {
+			duplicate, err := ownerResourceDuplicateExists(tx, table, targetOwnerID, row)
+			if err != nil {
+				return 0, err
+			}
+			if duplicate {
+				if err := deleteOwnerResourceRow(tx, table, sourceOwnerID, row); err != nil {
+					return 0, err
+				}
+				moved++
+				continue
+			}
+			if err := resolveOwnerResourceUniqueConflicts(tx, table, targetOwnerID, row); err != nil {
+				return 0, err
+			}
+			if err := updateOwnerResourceRow(tx, table, sourceOwnerID, targetOwnerID, row); err != nil {
+				return 0, err
+			}
+			moved++
+		}
+	}
+	return moved, nil
+}
+
+func listOwnerResourceTables(tx *sql.Tx) ([]ownerResourceTable, error) {
+	rows, err := tx.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	tables := make([]ownerResourceTable, 0)
+	for _, name := range names {
+		if name == "owners" || name == "api_tokens" {
+			continue
+		}
+		quoted := quoteSQLiteIdentifier(name)
+		columns, err := tx.Query(`PRAGMA table_info(` + quoted + `)`)
+		if err != nil {
+			return nil, err
+		}
+		var table ownerResourceTable
+		table.name = name
+		hasOwner := false
+		for columns.Next() {
+			var cid, notNull, primary int
+			var column, typeName string
+			var defaultValue sql.NullString
+			if err := columns.Scan(&cid, &column, &typeName, &notNull, &defaultValue, &primary); err != nil {
+				_ = columns.Close()
+				return nil, err
+			}
+			table.columns = append(table.columns, ownerResourceColumn{name: column, typeName: typeName})
+			if column == "owner_id" {
+				hasOwner = true
+			}
+			if primary > 0 {
+				table.primaryKey = append(table.primaryKey, column)
+			}
+		}
+		if err := columns.Err(); err != nil {
+			_ = columns.Close()
+			return nil, err
+		}
+		if err := columns.Close(); err != nil {
+			return nil, err
+		}
+		if !hasOwner {
+			continue
+		}
+		indexes, err := tx.Query(`PRAGMA index_list(` + quoted + `)`)
+		if err != nil {
+			return nil, err
+		}
+		var indexNames []string
+		for indexes.Next() {
+			var sequence, unique, partial int
+			var indexName, origin string
+			if err := indexes.Scan(&sequence, &indexName, &unique, &origin, &partial); err != nil {
+				_ = indexes.Close()
+				return nil, err
+			}
+			if unique == 1 {
+				indexNames = append(indexNames, indexName)
+			}
+		}
+		if err := indexes.Err(); err != nil {
+			_ = indexes.Close()
+			return nil, err
+		}
+		if err := indexes.Close(); err != nil {
+			return nil, err
+		}
+		for _, indexName := range indexNames {
+			indexRows, err := tx.Query(`PRAGMA index_info(` + quoteSQLiteIdentifier(indexName) + `)`)
+			if err != nil {
+				return nil, err
+			}
+			var index ownerResourceIndex
+			index.name = indexName
+			hasOwnerIndex := false
+			for indexRows.Next() {
+				var sequence, columnID int
+				var column sql.NullString
+				if err := indexRows.Scan(&sequence, &columnID, &column); err != nil {
+					_ = indexRows.Close()
+					return nil, err
+				}
+				if !column.Valid {
+					continue
+				}
+				index.columns = append(index.columns, column.String)
+				if column.String == "owner_id" {
+					hasOwnerIndex = true
+				}
+			}
+			if err := indexRows.Err(); err != nil {
+				_ = indexRows.Close()
+				return nil, err
+			}
+			if err := indexRows.Close(); err != nil {
+				return nil, err
+			}
+			if hasOwnerIndex {
+				table.uniquePerOwner = append(table.uniquePerOwner, index)
+			}
+		}
+		tables = append(tables, table)
+	}
+	sort.Slice(tables, func(i, j int) bool { return tables[i].name < tables[j].name })
+	return tables, nil
+}
+
+func loadOwnerResourceRows(tx *sql.Tx, table ownerResourceTable, ownerID string) ([]ownerResourceRow, error) {
+	columns := make([]string, len(table.columns))
+	for i, column := range table.columns {
+		columns[i] = quoteSQLiteIdentifier(column.name)
+	}
+	query := `SELECT ` + strings.Join(columns, ",") + ` FROM ` + quoteSQLiteIdentifier(table.name) + ` WHERE "owner_id"=?`
+	rows, err := tx.Query(query, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var result []ownerResourceRow
+	for rows.Next() {
+		values := make([]any, len(table.columns))
+		pointers := make([]any, len(values))
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			return nil, err
+		}
+		row := ownerResourceRow{values: make(map[string]any, len(values)), identity: make(map[string]any, len(table.primaryKey))}
+		for i, column := range table.columns {
+			row.values[column.name] = values[i]
+		}
+		for _, key := range table.primaryKey {
+			row.identity[key] = row.values[key]
+		}
+		if len(table.primaryKey) == 0 {
+			return nil, fmt.Errorf("owner resource table %q must declare a primary key", table.name)
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
+func ownerResourceDuplicateExists(tx *sql.Tx, table ownerResourceTable, targetOwnerID string, row ownerResourceRow) (bool, error) {
+	conditions := []string{`"owner_id"=?`}
+	args := []any{targetOwnerID}
+	for _, column := range table.columns {
+		if column.name == "owner_id" {
+			continue
+		}
+		conditions = append(conditions, quoteSQLiteIdentifier(column.name)+` IS ?`)
+		args = append(args, row.values[column.name])
+	}
+	var count int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM `+quoteSQLiteIdentifier(table.name)+` WHERE `+strings.Join(conditions, ` AND `), args...).Scan(&count)
+	return count > 0, err
+}
+
+func resolveOwnerResourceUniqueConflicts(tx *sql.Tx, table ownerResourceTable, targetOwnerID string, row ownerResourceRow) error {
+	for _, index := range table.uniquePerOwner {
+		conflict, err := resourceIndexConflict(tx, table, index, targetOwnerID, row)
+		if err != nil {
+			return err
+		}
+		if !conflict {
+			continue
+		}
+		var rename *ownerResourceColumn
+		for columnIndex := range table.columns {
+			column := &table.columns[columnIndex]
+			if column.name == "owner_id" || !containsString(index.columns, column.name) {
+				continue
+			}
+			kind := strings.ToUpper(column.typeName)
+			if strings.Contains(kind, "CHAR") || strings.Contains(kind, "TEXT") || strings.Contains(kind, "CLOB") {
+				rename = column
+				break
+			}
+		}
+		if rename == nil {
+			return fmt.Errorf("owner resource unique conflict in %s.%s cannot be resolved", table.name, index.name)
+		}
+		base, ok := row.values[rename.name].(string)
+		if !ok {
+			return fmt.Errorf("owner resource unique conflict in %s.%s has a non-text key", table.name, index.name)
+		}
+		resolved := false
+		for suffix := 2; suffix < 10000; suffix++ {
+			row.values[rename.name] = fmt.Sprintf("%s (%d)", base, suffix)
+			conflict, err := resourceIndexConflict(tx, table, index, targetOwnerID, row)
+			if err != nil {
+				return err
+			}
+			if !conflict {
+				resolved = true
+				break
+			}
+		}
+		if !resolved {
+			return fmt.Errorf("owner resource unique conflict in %s.%s could not be resolved", table.name, index.name)
+		}
+	}
+	return nil
+}
+
+func resourceIndexConflict(tx *sql.Tx, table ownerResourceTable, index ownerResourceIndex, targetOwnerID string, row ownerResourceRow) (bool, error) {
+	conditions := make([]string, 0, len(index.columns))
+	args := make([]any, 0, len(index.columns))
+	for _, column := range index.columns {
+		if column == "owner_id" {
+			args = append(args, targetOwnerID)
+		} else {
+			args = append(args, row.values[column])
+		}
+		conditions = append(conditions, quoteSQLiteIdentifier(column)+` IS ?`)
+	}
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM `+quoteSQLiteIdentifier(table.name)+` WHERE `+strings.Join(conditions, ` AND `), args...).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func updateOwnerResourceRow(tx *sql.Tx, table ownerResourceTable, sourceOwnerID, targetOwnerID string, row ownerResourceRow) error {
+	sets := []string{`"owner_id"=?`}
+	args := []any{targetOwnerID}
+	updatedColumns := make(map[string]struct{})
+	for _, index := range table.uniquePerOwner {
+		for _, column := range index.columns {
+			if column != "owner_id" && !containsString(table.primaryKey, column) {
+				if _, exists := updatedColumns[column]; exists {
+					continue
+				}
+				updatedColumns[column] = struct{}{}
+				sets = append(sets, quoteSQLiteIdentifier(column)+`=?`)
+				args = append(args, row.values[column])
+			}
+		}
+	}
+	where := make([]string, 0, len(table.primaryKey)+1)
+	where = append(where, `"owner_id"=?`)
+	args = append(args, sourceOwnerID)
+	for _, key := range table.primaryKey {
+		where = append(where, quoteSQLiteIdentifier(key)+` IS ?`)
+		args = append(args, row.identity[key])
+	}
+	result, err := tx.Exec(`UPDATE `+quoteSQLiteIdentifier(table.name)+` SET `+strings.Join(sets, `,`)+` WHERE `+strings.Join(where, ` AND `), args...)
+	if err != nil {
+		return err
+	}
+	updatedRows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updatedRows != 1 {
+		return fmt.Errorf("owner resource %s row disappeared during merge", table.name)
+	}
+	return nil
+}
+
+func deleteOwnerResourceRow(tx *sql.Tx, table ownerResourceTable, ownerID string, row ownerResourceRow) error {
+	where := []string{`"owner_id"=?`}
+	args := []any{ownerID}
+	for _, key := range table.primaryKey {
+		where = append(where, quoteSQLiteIdentifier(key)+` IS ?`)
+		args = append(args, row.identity[key])
+	}
+	result, err := tx.Exec(`DELETE FROM `+quoteSQLiteIdentifier(table.name)+` WHERE `+strings.Join(where, ` AND `), args...)
+	if err != nil {
+		return err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if deleted != 1 {
+		return fmt.Errorf("owner resource %s duplicate row disappeared during merge", table.name)
+	}
+	return nil
+}
+
+func containsString(values []string, value string) bool {
+	for _, candidate := range values {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
+}
+
+// TokenByHash returns active token metadata and queues last-use timestamps.
+// Expired and revoked tokens are intentionally indistinguishable from missing ones.
+func (db *DB) TokenByHash(hash string, now time.Time) (*APIToken, error) {
+	var token APIToken
+	err := db.QueryRow(`SELECT id, owner_id, kind, COALESCE(scope, CASE kind WHEN 'primary' THEN 'global' ELSE 'read-write' END), COALESCE(name, ''), token_hash, token_prefix, token_last4, token_enc, created_at, rotated_at, expires_at, last_used_at, revoked_at, COALESCE(revoked_reason, '') FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, hash, now.Unix()).Scan(&token.ID, &token.OwnerID, &token.Kind, &token.Scope, &token.Name, &token.Hash, &token.Prefix, &token.Last4, &token.Encrypted, &token.CreatedAt, &token.RotatedAt, &token.ExpiresAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedWhy)
+	if err != nil {
+		return nil, err
+	}
+	if !token.LastUsedAt.Valid || token.LastUsedAt.Int64 <= now.Add(-time.Minute).Unix() {
+		db.queueTokenActivity(token.ID, token.OwnerID, now.Unix())
+	}
+	return &token, nil
+}
+
+// UpdateTokenEncrypted replaces only a token's protected recoverable copy.
+func (db *DB) UpdateTokenEncrypted(tokenID, expected, encrypted string) error {
+	if tokenID == "" || expected == "" || encrypted == "" {
+		return fmt.Errorf("token identifier and encrypted value are required")
+	}
+	return db.Write(context.Background(), func(tx *sql.Tx) error {
+		result, err := tx.Exec(`UPDATE api_tokens SET token_enc=? WHERE id=? AND token_enc=? AND revoked_at IS NULL`, encrypted, tokenID, expected)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
+}
+
+// ListOwnerTokens returns credential metadata in creation order, never raw tokens.
+func (db *DB) ListOwnerTokens(ownerID string) ([]APIToken, error) {
+	rows, err := db.Query(`SELECT id, owner_id, kind, COALESCE(scope, CASE kind WHEN 'primary' THEN 'global' ELSE 'read-write' END), COALESCE(name, ''), token_hash, token_prefix, token_last4, token_enc, created_at, rotated_at, expires_at, last_used_at, revoked_at, COALESCE(revoked_reason, '') FROM api_tokens WHERE owner_id = ? ORDER BY CASE kind WHEN 'primary' THEN 0 ELSE 1 END, created_at, id`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	tokens := make([]APIToken, 0)
+	for rows.Next() {
+		var token APIToken
+		if err := rows.Scan(&token.ID, &token.OwnerID, &token.Kind, &token.Scope, &token.Name, &token.Hash, &token.Prefix, &token.Last4, &token.Encrypted, &token.CreatedAt, &token.RotatedAt, &token.ExpiresAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedWhy); err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens, rows.Err()
+}
+
+// CreateLinkedToken inserts a linked credential after enforcing owner limits.
+func (db *DB) CreateLinkedToken(token APIToken, maxActive int) error {
+	return db.CreateLinkedTokenWithAudit(token, maxActive, AuditMetadata{ActorType: "owner", ActorID: token.OwnerID})
+}
+
+// CreateLinkedTokenWithAudit records the request identity that created a linked token.
+func (db *DB) CreateLinkedTokenWithAudit(token APIToken, maxActive int, audit AuditMetadata) error {
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM api_tokens WHERE owner_id=? AND kind='linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, token.OwnerID, token.CreatedAt).Scan(&count); err != nil {
+			return err
+		}
+		if count >= maxActive {
+			return ErrTokenLimit
+		}
+		var duplicate int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM api_tokens WHERE owner_id=? AND name=?`, token.OwnerID, token.Name).Scan(&duplicate); err != nil {
+			return err
+		}
+		if duplicate != 0 {
+			return ErrTokenNameConflict
+		}
+		if _, err := tx.Exec(`INSERT INTO api_tokens (id, owner_id, kind, scope, name, token_hash, token_prefix, token_last4, token_enc, created_at, expires_at) VALUES (?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?, ?)`, token.ID, token.OwnerID, token.Scope, token.Name, token.Hash, token.Prefix, token.Last4, token.Encrypted, token.CreatedAt, nullableInt(token.ExpiresAt)); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return db.LogAudit(applyAuditMetadata(AuditEvent{Level: "info", Category: "auth", Action: "token.created", ActorType: "owner", ActorID: token.OwnerID, TargetType: "owner_token", TargetID: token.Prefix, Details: `{"source":"linked"}`, Success: true}, audit))
+}
+
+// ReplaceTokenValue rotates a token in place while preserving owner resources.
+func (db *DB) ReplaceTokenValue(ownerID, tokenID string, replacement APIToken, now time.Time) error {
+	return db.ReplaceTokenValueWithAudit(ownerID, tokenID, replacement, now, AuditMetadata{ActorType: "owner", ActorID: ownerID})
+}
+
+// ReplaceTokenValueWithAudit records the request identity that rotated a token.
+func (db *DB) ReplaceTokenValueWithAudit(ownerID, tokenID string, replacement APIToken, now time.Time, audit AuditMetadata) error {
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		result, err := tx.Exec(`UPDATE api_tokens SET token_hash=?, token_prefix=?, token_last4=?, token_enc=?, rotated_at=? WHERE id=? AND owner_id=? AND revoked_at IS NULL`, replacement.Hash, replacement.Prefix, replacement.Last4, replacement.Encrypted, now.Unix(), tokenID, ownerID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return db.LogAudit(applyAuditMetadata(AuditEvent{Level: "info", Category: "auth", Action: "token.rotated", ActorType: "owner", ActorID: ownerID, TargetType: "owner_token", TargetID: replacement.Prefix, Details: `{"source":"owner"}`, Success: true}, audit))
+}
+
+// UpdateLinkedToken changes a linked token's name or expiration.
+func (db *DB) UpdateLinkedToken(ownerID, tokenID, name string, expiresAt sql.NullInt64) error {
+	return db.UpdateLinkedTokenWithAudit(ownerID, tokenID, name, expiresAt, AuditMetadata{ActorType: "owner", ActorID: ownerID})
+}
+
+// UpdateLinkedTokenWithAudit records the request identity that updated a linked token.
+func (db *DB) UpdateLinkedTokenWithAudit(ownerID, tokenID, name string, expiresAt sql.NullInt64, audit AuditMetadata) error {
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		if name != "" {
+			var count int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM api_tokens WHERE owner_id=? AND name=? AND id<>?`, ownerID, name, tokenID).Scan(&count); err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrTokenNameConflict
+			}
+		}
+		result, err := tx.Exec(`UPDATE api_tokens SET name=CASE WHEN ? = '' THEN name ELSE ? END, expires_at=? WHERE id=? AND owner_id=? AND kind='linked' AND revoked_at IS NULL`, name, name, nullableInt(expiresAt), tokenID, ownerID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return db.LogAudit(applyAuditMetadata(AuditEvent{Level: "info", Category: "auth", Action: "token.updated", ActorType: "owner", ActorID: ownerID, TargetType: "owner_token", TargetID: tokenID, Details: `{}`, Success: true}, audit))
+}
+
+// RevokeLinkedToken permanently revokes one linked token.
+func (db *DB) RevokeLinkedToken(ownerID, tokenID string, now time.Time) error {
+	return db.RevokeLinkedTokenWithAudit(ownerID, tokenID, now, AuditMetadata{ActorType: "owner", ActorID: ownerID})
+}
+
+// RevokeLinkedTokenWithAudit records the request identity that revoked a linked token.
+func (db *DB) RevokeLinkedTokenWithAudit(ownerID, tokenID string, now time.Time, audit AuditMetadata) error {
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		result, err := tx.Exec(`UPDATE api_tokens SET revoked_at=?, revoked_reason='owner_action' WHERE id=? AND owner_id=? AND kind='linked' AND revoked_at IS NULL`, now.Unix(), tokenID, ownerID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	source := audit.Source
+	if source == "" {
+		source = "owner"
+	}
+	details, _ := json.Marshal(map[string]string{"source": source})
+	return db.LogAudit(applyAuditMetadata(AuditEvent{Level: "info", Category: "auth", Action: "token.revoked", ActorType: "owner", ActorID: ownerID, TargetType: "owner_token", TargetID: tokenID, Details: string(details), Success: true}, audit))
+}
+
+// DeleteTokenOwner revokes an owner's primary identity and cascades its tokens.
+func (db *DB) DeleteTokenOwner(ownerID string) error {
+	return db.DeleteTokenOwnerWithAudit(ownerID, AuditMetadata{ActorType: "owner", ActorID: ownerID})
+}
+
+// DeleteTokenOwnerWithAudit records the request identity that revoked an owner.
+func (db *DB) DeleteTokenOwnerWithAudit(ownerID string, audit AuditMetadata) error {
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM owners WHERE id=?`, ownerID)
+		return err
+	}); err != nil {
+		return err
+	}
+	return db.LogAudit(applyAuditMetadata(AuditEvent{Level: "info", Category: "auth", Action: "token.revoked", ActorType: "owner", ActorID: ownerID, TargetType: "owner", TargetID: ownerID, Details: `{"source":"owner"}`, Success: true}, audit))
+}
+
+var (
+	ErrTokenLimit        = fmt.Errorf("linked token limit reached")
+	ErrTokenNameConflict = fmt.Errorf("token name already exists")
+)
+
+func nullableInt(value sql.NullInt64) interface{} {
+	if value.Valid {
+		return value.Int64
+	}
+	return nil
+}
+
+// CompactCatalog packs imported rows into a stable, contiguous SQLite layout.
+func (db *DB) CompactCatalog() error {
+	if epochText, ok := os.LookupEnv("SOURCE_DATE_EPOCH"); ok {
+		epoch, err := strconv.ParseInt(epochText, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid SOURCE_DATE_EPOCH: %w", err)
+		}
+		if _, err := db.exec("UPDATE config_meta SET updated_at = ? WHERE id = 1", epoch); err != nil {
+			return fmt.Errorf("normalizing catalog metadata timestamp: %w", err)
+		}
+	}
+	if _, err := db.maintenanceExec("VACUUM"); err != nil {
+		return fmt.Errorf("compacting catalog database: %w", err)
+	}
+	return nil
+}
+
+// VerifyCatalog checks that SQLite and its external-content search index are
+// structurally sound and that the catalog contains searchable page content.
+func (db *DB) VerifyCatalog() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if !db.remote {
+		var integrity string
+		if err := db.readConn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil {
+			return fmt.Errorf("checking SQLite integrity: %w", err)
+		}
+		if integrity != "ok" {
+			return fmt.Errorf("SQLite integrity check: %s", integrity)
+		}
+	}
+	var pages int64
+	if err := db.QueryRow("SELECT COUNT(*) FROM manpages").Scan(&pages); err != nil {
+		return fmt.Errorf("counting catalog pages: %w", err)
+	}
+	if pages == 0 {
+		return fmt.Errorf("catalog has no pages")
+	}
+	var searchable int
+	if err := db.QueryRow("SELECT 1 FROM manpages WHERE search_text <> '' LIMIT 1").Scan(&searchable); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("catalog has no searchable pages (pages=%d)", pages)
+		}
+		return fmt.Errorf("checking searchable catalog pages: %w", err)
+	}
+	if !db.remote {
+		if _, err := db.maintenanceExec("INSERT INTO manpages_fts(manpages_fts) VALUES('integrity-check')"); err != nil {
+			return fmt.Errorf("checking full-text index: %w", err)
+		}
+	}
+	return nil
 }
 
 // initSchema creates the database tables if they don't exist.
@@ -66,7 +1375,17 @@ func (db *DB) initSchema() error {
 		language TEXT DEFAULT 'en',
 		source_format TEXT DEFAULT 'groff',
 		source_raw TEXT,
+		source_id TEXT DEFAULT '',
+		source_notice_id TEXT DEFAULT '',
+		source_publisher TEXT DEFAULT '',
 		source_url TEXT DEFAULT '',
+		source_version TEXT DEFAULT '',
+		source_revision TEXT DEFAULT '',
+		source_license TEXT DEFAULT '',
+		source_license_url TEXT DEFAULT '',
+		source_license_basis TEXT DEFAULT '',
+		source_retrieved_at TEXT DEFAULT '',
+		source_modifications TEXT DEFAULT '',
 		content_html TEXT,
 		content_text TEXT,
 		content_markdown TEXT,
@@ -128,11 +1447,25 @@ func (db *DB) initSchema() error {
 	CREATE TABLE IF NOT EXISTS rate_limits (
 		key         TEXT PRIMARY KEY,
 		count       INTEGER NOT NULL DEFAULT 1,
+		prev_count  INTEGER NOT NULL DEFAULT 0,
 		window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 		updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
+
+	CREATE TABLE IF NOT EXISTS ip_blocks (
+		ip TEXT PRIMARY KEY,
+		cidr TEXT NOT NULL DEFAULT '',
+		block_type TEXT NOT NULL CHECK (block_type IN ('temporary', 'permanent')),
+		reason TEXT NOT NULL DEFAULT '',
+		blocked_at INTEGER NOT NULL,
+		expires_at INTEGER,
+		offense_count INTEGER NOT NULL DEFAULT 1,
+		auto_blocked INTEGER NOT NULL DEFAULT 0
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_ip_blocks_expires ON ip_blocks(expires_at);
 
 	-- Audit log per AI.md PART 11
 	CREATE TABLE IF NOT EXISTS audit_log (
@@ -184,6 +1517,53 @@ func (db *DB) initSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id);
 	CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at);
 
+	-- Last successful release-channel check consumed by --status without network access.
+	CREATE TABLE IF NOT EXISTS update_check_state (
+		id              TEXT PRIMARY KEY,
+		channel         TEXT NOT NULL,
+		current_version TEXT NOT NULL,
+		latest_version  TEXT NOT NULL,
+		available       INTEGER NOT NULL,
+		checked_at      INTEGER NOT NULL
+	);
+
+	CREATE TABLE IF NOT EXISTS maintenance_probe (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		generation INTEGER NOT NULL
+	);
+	INSERT OR IGNORE INTO maintenance_probe (id, generation) VALUES (1, 0);
+
+	-- Owner identities and recoverable API tokens per AI.md PART 8.
+	CREATE TABLE IF NOT EXISTS owners (
+		id TEXT PRIMARY KEY,
+		created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		last_seen_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+	);
+
+	CREATE TABLE IF NOT EXISTS api_tokens (
+		id TEXT PRIMARY KEY,
+		owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+		kind TEXT NOT NULL CHECK (kind IN ('primary', 'linked')),
+		scope TEXT NOT NULL DEFAULT 'read-write' CHECK (scope IN ('global', 'read-write', 'read')),
+		name TEXT,
+		token_hash TEXT NOT NULL UNIQUE,
+		token_prefix TEXT NOT NULL,
+		token_last4 TEXT NOT NULL,
+		token_enc TEXT NOT NULL,
+		created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		rotated_at INTEGER,
+		expires_at INTEGER,
+		last_used_at INTEGER,
+		revoked_at INTEGER,
+		revoked_reason TEXT
+	);
+
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_primary ON api_tokens(owner_id) WHERE kind = 'primary' AND revoked_at IS NULL;
+	CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);
+	CREATE INDEX IF NOT EXISTS idx_api_tokens_prefix ON api_tokens(token_prefix);
+	CREATE INDEX IF NOT EXISTS idx_api_tokens_owner ON api_tokens(owner_id);
+	CREATE INDEX IF NOT EXISTS idx_api_tokens_active ON api_tokens(revoked_at) WHERE revoked_at IS NULL;
+
 	-- Backups per AI.md PART 22
 	CREATE TABLE IF NOT EXISTS backups (
 		id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -199,15 +1579,483 @@ func (db *DB) initSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_backups_created ON backups(created_at);
 	`
 
-	_, err := db.conn.Exec(schema)
-	return err
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(schema); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	migrations := []schemaMigration{
+		{statement: "ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read-write' CHECK (scope IN ('read', 'read-write', 'global'))", run: ensureTokenScopeColumn},
+		{statement: "ALTER TABLE manpages ADD COLUMN source provenance columns", run: ensureManPageProvenanceColumns},
+		{statement: "ALTER TABLE rate_limits ADD COLUMN prev_count INTEGER NOT NULL DEFAULT 0", run: ensureRateLimitPreviousCountColumn},
+		{statement: "CREATE TABLE webhook_outbox", run: ensureWebhookOutboxTable},
+	}
+	db.applySchemaMigrations(migrations)
+	return nil
+}
+
+func (db *DB) applySchemaMigrations(migrations []schemaMigration) {
+	for _, migration := range migrations {
+		if err := db.runSchemaMigration(migration); err != nil {
+			log.Printf("ERROR: schema migration failed (%s): %v; database is in degraded maintenance mode", migration.statement, err)
+			db.schemaMu.Lock()
+			db.schemaMigrations = append(db.schemaMigrations, migration)
+			db.schemaDegraded = true
+			if db.schemaFailedAt.IsZero() {
+				db.schemaFailedAt = time.Now().UTC()
+			}
+			db.schemaMu.Unlock()
+		}
+	}
+}
+
+func ensureRateLimitPreviousCountColumn(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(rate_limits)`)
+	if err != nil {
+		return err
+	}
+	hasPreviousCount := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "prev_count" {
+			hasPreviousCount = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasPreviousCount {
+		if _, err := tx.Exec(`ALTER TABLE rate_limits ADD COLUMN prev_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("adding rate_limits.prev_count: %w", err)
+		}
+	}
+	return nil
+}
+
+func (db *DB) runSchemaMigration(migration schemaMigration) error {
+	return db.Write(context.Background(), migration.run)
+}
+
+// SchemaDegraded reports whether one or more schema upgrades need retrying.
+func (db *DB) SchemaDegraded() bool {
+	db.schemaMu.RLock()
+	defer db.schemaMu.RUnlock()
+	return db.schemaDegraded
+}
+
+// MarkSchemaDegraded keeps the database in maintenance after an application
+// schema upgrade fails outside the store's built-in migration sequence.
+func (db *DB) MarkSchemaDegraded() {
+	if db == nil {
+		return
+	}
+	db.schemaMu.Lock()
+	if db.schemaFailedAt.IsZero() {
+		db.schemaFailedAt = time.Now().UTC()
+	}
+	db.schemaDegraded = true
+	db.maintenanceReason = "database_schema_migration"
+	db.schemaMu.Unlock()
+}
+
+// MaintenanceReason reports the active database maintenance cause.
+func (db *DB) MaintenanceReason() string {
+	if db == nil {
+		return "database_schema_migration"
+	}
+	db.schemaMu.RLock()
+	reason := db.maintenanceReason
+	degraded := db.schemaDegraded
+	db.schemaMu.RUnlock()
+	if reason != "" {
+		return reason
+	}
+	if db.RemoteOffline() {
+		return "database_connection"
+	}
+	if degraded {
+		return "database_schema_migration"
+	}
+	return ""
+}
+
+func (db *DB) markDatabaseWriteFailure() {
+	if db == nil || db.remote {
+		return
+	}
+	db.schemaMu.Lock()
+	if !db.schemaDegraded && db.schemaFailedAt.IsZero() {
+		db.schemaFailedAt = time.Now().UTC()
+	}
+	db.schemaInitRetry = true
+	db.schemaDegraded = true
+	db.maintenanceReason = "database_write"
+	db.schemaMu.Unlock()
+	if db.flushStop != nil {
+		db.startSelfHealingLoop()
+	}
+}
+
+func (db *DB) SetRemoteRecoveryObserver(observer func() error) {
+	if db == nil {
+		return
+	}
+	db.remoteRecoveryMu.Lock()
+	db.remoteRecoveryObserver = observer
+	db.remoteRecoveryMu.Unlock()
+	if db.cache != nil {
+		select {
+		case db.cache.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (db *DB) finishRemoteRecovery() error {
+	if db == nil || !db.remoteRecoveryPending.Load() {
+		return nil
+	}
+	db.remoteRecoveryMu.RLock()
+	observer := db.remoteRecoveryObserver
+	db.remoteRecoveryMu.RUnlock()
+	if observer == nil {
+		return fmt.Errorf("remote database recovery initialization is pending")
+	}
+	if !db.remoteRecoveryRunning.CompareAndSwap(false, true) && !db.remoteRecoveryRunning.Load() {
+		return fmt.Errorf("remote database recovery initialization is already running")
+	}
+	defer db.remoteRecoveryRunning.Store(false)
+	if err := observer(); err != nil {
+		return err
+	}
+	if db.cache != nil {
+		if _, err := db.cache.writeConn.Exec(`UPDATE mirror_state SET degraded=0,syncing=0 WHERE id=1`); err != nil {
+			return fmt.Errorf("finish remote mirror recovery state: %w", err)
+		}
+		db.cache.replayed.Store(0)
+		db.cache.conflicts.Store(0)
+	}
+	db.remoteRecoveryMu.Lock()
+	db.remoteOfflineSince = time.Time{}
+	db.remoteRecoveryMu.Unlock()
+	db.remoteRecoveryPending.Store(false)
+	return nil
+}
+
+// SchemaDegradedSince returns when an unresolved schema upgrade was first seen.
+func (db *DB) SchemaDegradedSince() time.Time {
+	db.schemaMu.RLock()
+	defer db.schemaMu.RUnlock()
+	return db.schemaFailedAt
+}
+
+func (db *DB) retrySchemaMigrations() {
+	for {
+		db.selfHealingMu.Lock()
+		if db.selfHealingExhausted || !db.SchemaDegraded() {
+			db.selfHealingNextAttempt = time.Time{}
+			db.selfHealingMu.Unlock()
+			return
+		}
+		interval := db.selfHealingInterval
+		db.selfHealingNextAttempt = time.Now().Add(interval)
+		db.selfHealingMu.Unlock()
+		timer := time.NewTimer(interval)
+		select {
+		case <-db.flushStop:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		db.RetrySchemaMigrations()
+	}
+}
+
+// RetrySchemaMigrations retries failed startup upgrades immediately.
+func (db *DB) RetrySchemaMigrations() {
+	db.selfHealingMu.Lock()
+	if db.selfHealingExhausted {
+		db.selfHealingNextAttempt = time.Time{}
+		db.selfHealingMu.Unlock()
+		return
+	}
+	db.selfHealingAttempts++
+	db.selfHealingLastAttempt = time.Now().UTC()
+	db.selfHealingNextAttempt = time.Time{}
+	db.selfHealingMu.Unlock()
+
+	db.schemaMu.RLock()
+	initRetry := db.schemaInitRetry
+	db.schemaMu.RUnlock()
+	var initErr error
+	if initRetry {
+		initErr = db.initSchema()
+		if initErr == nil {
+			_, initErr = db.DeleteExpiredIPBlocks(context.Background(), time.Now())
+		}
+		if initErr == nil && db.MaintenanceReason() == "database_write" {
+			initErr = db.probeDatabaseWrite(context.Background())
+		}
+		if initErr == nil {
+			db.schemaMu.Lock()
+			db.schemaInitRetry = false
+			db.schemaMu.Unlock()
+		}
+	}
+	db.schemaMu.RLock()
+	pending := append([]schemaMigration(nil), db.schemaMigrations...)
+	db.schemaMu.RUnlock()
+	remaining := make([]schemaMigration, 0, len(pending))
+	if initErr == nil {
+		for _, migration := range pending {
+			if err := db.runSchemaMigration(migration); err != nil {
+				remaining = append(remaining, migration)
+			}
+		}
+	} else {
+		remaining = pending
+	}
+	db.schemaMu.Lock()
+	db.schemaMigrations = remaining
+	db.schemaDegraded = initErr != nil || db.schemaInitRetry || len(remaining) != 0
+	if !db.schemaDegraded {
+		db.schemaFailedAt = time.Time{}
+		db.maintenanceReason = ""
+	}
+	db.schemaMu.Unlock()
+	db.selfHealingMu.Lock()
+	var observer func(int, string)
+	if db.schemaDegraded && db.selfHealingMaxAttempts > 0 && db.selfHealingAttempts >= db.selfHealingMaxAttempts {
+		db.selfHealingExhausted = true
+		db.selfHealingNextAttempt = time.Time{}
+		if !db.selfHealingExhaustedNotified && db.selfHealingObserver != nil {
+			db.selfHealingExhaustedNotified = true
+			observer = db.selfHealingObserver
+		}
+	} else if !db.schemaDegraded {
+		db.selfHealingAttempts = 0
+		db.selfHealingLastAttempt = time.Time{}
+		db.selfHealingNextAttempt = time.Time{}
+		db.selfHealingExhausted = false
+		db.selfHealingExhaustedNotified = false
+	}
+	attempts := db.selfHealingAttempts
+	db.selfHealingMu.Unlock()
+	if observer != nil {
+		observer(attempts, db.MaintenanceReason())
+	}
+}
+
+// SelfHealingState reports the active schema recovery retry state.
+func (db *DB) SelfHealingState() (attempts int, lastAttempt, nextAttempt time.Time, exhausted bool) {
+	db.selfHealingMu.RLock()
+	defer db.selfHealingMu.RUnlock()
+	return db.selfHealingAttempts, db.selfHealingLastAttempt, db.selfHealingNextAttempt, db.selfHealingExhausted
+}
+
+// SetSelfHealingObserver receives the one-time event emitted when retries exhaust.
+func (db *DB) SetSelfHealingObserver(observer func(attempts int, reason string)) {
+	if db == nil {
+		return
+	}
+	db.selfHealingMu.Lock()
+	db.selfHealingObserver = observer
+	var attempts int
+	shouldNotify := db.selfHealingExhausted && !db.selfHealingExhaustedNotified && observer != nil
+	if shouldNotify {
+		db.selfHealingExhaustedNotified = true
+		attempts = db.selfHealingAttempts
+	}
+	db.selfHealingMu.Unlock()
+	if shouldNotify {
+		observer(attempts, db.MaintenanceReason())
+	}
+}
+
+// UpdateSelfHealingPolicy applies hot-reloaded retry settings without clearing
+// an exhausted state or resetting the current attempt history.
+func (db *DB) UpdateSelfHealingPolicy(retryInterval string, maxAttempts int) error {
+	if db == nil {
+		return nil
+	}
+	interval, err := time.ParseDuration(retryInterval)
+	if err != nil || interval <= 0 || maxAttempts < 0 {
+		return fmt.Errorf("invalid self-healing retry policy")
+	}
+	db.selfHealingMu.Lock()
+	db.selfHealingInterval = interval
+	db.selfHealingMaxAttempts = maxAttempts
+	db.selfHealingMu.Unlock()
+	return nil
+}
+
+func ensureManPageProvenanceColumns(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(manpages)`)
+	if err != nil {
+		return err
+	}
+	missing := map[string]bool{
+		"source_id": true, "source_notice_id": true, "source_publisher": true,
+		"source_version": true, "source_revision": true, "source_license": true,
+		"source_license_url": true, "source_license_basis": true,
+		"source_retrieved_at": true, "source_modifications": true,
+	}
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if _, ok := missing[name]; ok {
+			missing[name] = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, column := range []string{"source_id", "source_notice_id", "source_publisher", "source_version", "source_revision", "source_license", "source_license_url", "source_license_basis", "source_retrieved_at", "source_modifications"} {
+		if missing[column] {
+			if _, err := tx.Exec(`ALTER TABLE manpages ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("adding manpages.%s: %w", column, err)
+			}
+		}
+	}
+	return nil
+}
+
+func ensureTokenScopeColumn(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(api_tokens)`)
+	if err != nil {
+		return err
+	}
+	hasScope := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "scope" {
+			hasScope = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasScope {
+		if _, err := tx.Exec(`ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read-write' CHECK (scope IN ('read', 'read-write', 'global'))`); err != nil {
+			return fmt.Errorf("adding api_tokens.scope: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE api_tokens SET scope=CASE kind WHEN 'primary' THEN 'global' ELSE 'read-write' END WHERE kind='primary' OR scope IS NULL OR scope=''`); err != nil {
+		return fmt.Errorf("migrating api_tokens.scope: %w", err)
+	}
+	return nil
+}
+
+// AllowRateLimit updates an in-memory two-window sliding counter.
+func (db *DB) AllowRateLimit(key string, limit int, window time.Duration, now time.Time) (bool, int, time.Time, error) {
+	windowSeconds := int64(window / time.Second)
+	if key == "" || limit < 1 || windowSeconds < 1 {
+		return false, 0, time.Time{}, fmt.Errorf("invalid rate limit parameters")
+	}
+	nowUnix := now.Unix()
+	windowStart := nowUnix - nowUnix%windowSeconds
+	db.hotMu.Lock()
+	counter, err := db.rateCounterLocked(key, windowStart)
+	if err != nil {
+		db.hotMu.Unlock()
+		return false, 0, time.Time{}, err
+	}
+	counter = advanceRateCounter(counter, windowStart, windowSeconds)
+	counter.count++
+	counter.updatedAt = nowUnix
+	counter.version++
+	counter.dirty = true
+	db.rateCounters[key] = counter
+	effectiveCount := effectiveRateCount(counter, nowUnix, windowSeconds)
+	allowed := effectiveCount <= float64(limit)
+	remaining := int(math.Floor(float64(limit) - effectiveCount))
+	if remaining < 0 {
+		remaining = 0
+	}
+	db.hotMu.Unlock()
+	return allowed, remaining, time.Unix(counter.windowStart+windowSeconds, 0), nil
+}
+
+// RateLimitExceeded checks a persisted sliding counter without consuming a
+// request.
+func (db *DB) RateLimitExceeded(key string, limit int, window time.Duration, now time.Time) (bool, time.Time, error) {
+	windowSeconds := int64(window / time.Second)
+	if key == "" || limit < 1 || windowSeconds < 1 {
+		return false, time.Time{}, fmt.Errorf("invalid rate limit parameters")
+	}
+	nowUnix := now.Unix()
+	currentStart := nowUnix - nowUnix%windowSeconds
+	db.hotMu.Lock()
+	counter, err := db.rateCounterLocked(key, currentStart)
+	db.hotMu.Unlock()
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	counter = advanceRateCounter(counter, currentStart, windowSeconds)
+	effectiveCount := effectiveRateCount(counter, nowUnix, windowSeconds)
+	return effectiveCount >= float64(limit), time.Unix(counter.windowStart+windowSeconds, 0), nil
+}
+
+// CleanupRateLimits removes counters older than the retention cutoff.
+func (db *DB) CleanupRateLimits(before time.Time) error {
+	if err := db.FlushHotCounters(context.Background()); err != nil {
+		return err
+	}
+	db.hotMu.Lock()
+	defer db.hotMu.Unlock()
+	err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM rate_limits WHERE window_start <= ?`, before.Unix())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for key, counter := range db.rateCounters {
+		if counter.windowStart <= before.Unix() {
+			delete(db.rateCounters, key)
+		}
+	}
+	return nil
 }
 
 // GetManPage retrieves a man page by platform, section, and name.
 func (db *DB) GetManPage(platform, section, name string) (*model.ManPage, error) {
 	query := `
 		SELECT id, name, section, title, platform, distro, version, language,
-		       source_format, source_raw, source_url,
+		       source_format, source_raw, source_id, source_notice_id, source_publisher, source_url, source_version,
+		       source_revision, source_license, source_license_url, source_license_basis, source_retrieved_at, source_modifications,
 		       content_html, content_text, content_markdown,
 		       synopsis, description, see_also, search_text,
 		       updated_at, created_at
@@ -216,8 +2064,58 @@ func (db *DB) GetManPage(platform, section, name string) (*model.ManPage, error)
 		LIMIT 1
 	`
 
-	row := db.conn.QueryRow(query, name, section, platform)
+	row := db.QueryRow(query, name, section, platform)
 	return db.scanManPage(row)
+}
+
+// GetSourceNotices returns notices referenced by imported catalog records.
+func (db *DB) GetSourceNotices() (notices []model.SourceNotice, resultErr error) {
+	rows, err := db.Query(`SELECT source_notice_id, source_id, source_publisher,
+		MIN(source_version), MIN(source_revision), MIN(source_url), source_license,
+		MIN(source_license_url), MIN(source_license_basis), MIN(source_retrieved_at),
+		MIN(source_modifications)
+		FROM manpages WHERE source_notice_id <> '' AND source_license <> ''
+		GROUP BY source_notice_id, source_id, source_publisher, source_license
+		ORDER BY source_notice_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && resultErr == nil {
+			resultErr = closeErr
+		}
+	}()
+	notices = make([]model.SourceNotice, 0)
+	for rows.Next() {
+		var notice model.SourceNotice
+		if err := rows.Scan(&notice.ID, &notice.SourceID, &notice.Publisher, &notice.Version,
+			&notice.Revision, &notice.URL, &notice.License, &notice.LicenseURL,
+			&notice.LicenseBasis, &notice.RetrievedAt, &notice.Modifications); err != nil {
+			return nil, err
+		}
+		notices = append(notices, notice)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return notices, nil
+}
+
+// GetManPageLanguage retrieves a translated man page by language and its
+// platform, section, and name. It never falls back to another language.
+func (db *DB) GetManPageLanguage(language, platform, section, name string) (*model.ManPage, error) {
+	query := `
+		SELECT id, name, section, title, platform, distro, version, language,
+		       source_format, source_raw, source_id, source_notice_id, source_publisher, source_url, source_version,
+		       source_revision, source_license, source_license_url, source_license_basis, source_retrieved_at, source_modifications,
+		       content_html, content_text, content_markdown,
+		       synopsis, description, see_also, search_text,
+		       updated_at, created_at
+		FROM manpages
+		WHERE language = ? AND name = ? AND section = ? AND platform = ?
+		LIMIT 1
+	`
+	return db.scanManPage(db.QueryRow(query, language, name, section, platform))
 }
 
 // GetManPageByName retrieves the best matching man page by name with optional section/platform.
@@ -232,7 +2130,8 @@ func (db *DB) GetManPageByName(name, section, platform string) (*model.ManPage, 
 	if section != "" {
 		query = `
 			SELECT id, name, section, title, platform, distro, version, language,
-			       source_format, source_raw, source_url,
+			       source_format, source_raw, source_id, source_notice_id, source_publisher, source_url, source_version,
+			       source_revision, source_license, source_license_url, source_license_basis, source_retrieved_at, source_modifications,
 			       content_html, content_text, content_markdown,
 			       synopsis, description, see_also, search_text,
 			       updated_at, created_at
@@ -247,7 +2146,8 @@ func (db *DB) GetManPageByName(name, section, platform string) (*model.ManPage, 
 		// Priority: linux section 1, then any linux, then any platform
 		query = `
 			SELECT id, name, section, title, platform, distro, version, language,
-			       source_format, source_raw, source_url,
+			       source_format, source_raw, source_id, source_notice_id, source_publisher, source_url, source_version,
+			       source_revision, source_license, source_license_url, source_license_basis, source_retrieved_at, source_modifications,
 			       content_html, content_text, content_markdown,
 			       synopsis, description, see_also, search_text,
 			       updated_at, created_at
@@ -265,22 +2165,25 @@ func (db *DB) GetManPageByName(name, section, platform string) (*model.ManPage, 
 		args = []interface{}{name}
 	}
 
-	row := db.conn.QueryRow(query, args...)
+	row := db.QueryRow(query, args...)
 	return db.scanManPage(row)
 }
 
-func (db *DB) scanManPage(row *sql.Row) (*model.ManPage, error) {
+func (db *DB) scanManPage(row interface{ Scan(...any) error }) (*model.ManPage, error) {
 	var page model.ManPage
 	var seeAlsoStr string
 	var sourceRaw, contentHTML, contentText, contentMD sql.NullString
+	var updatedAt, createdAt databaseTimestamp
 
 	err := row.Scan(
 		&page.ID, &page.Name, &page.Section, &page.Title,
 		&page.Platform, &page.Distro, &page.Version, &page.Language,
-		&page.SourceFormat, &sourceRaw, &page.SourceURL,
+		&page.SourceFormat, &sourceRaw, &page.SourceID, &page.SourceNoticeID, &page.SourcePublisher,
+		&page.SourceURL, &page.SourceVersion, &page.SourceRevision, &page.SourceLicense, &page.SourceLicenseURL,
+		&page.SourceLicenseBasis, &page.SourceRetrievedAt, &page.SourceModifications,
 		&contentHTML, &contentText, &contentMD,
 		&page.Synopsis, &page.Description, &seeAlsoStr, &page.SearchText,
-		&page.UpdatedAt, &page.CreatedAt,
+		&updatedAt, &createdAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -288,20 +2191,40 @@ func (db *DB) scanManPage(row *sql.Row) (*model.ManPage, error) {
 	if err != nil {
 		return nil, err
 	}
+	page.UpdatedAt = updatedAt.Time
+	page.CreatedAt = createdAt.Time
 
 	// Handle nullable fields
 	if sourceRaw.Valid {
-		page.SourceRaw = sourceRaw.String
-		page.ContentRaw = sourceRaw.String
+		page.SourceRaw, err = expandStoredText(sourceRaw.String)
+		if err != nil {
+			return nil, fmt.Errorf("decompressing source: %w", err)
+		}
+		page.ContentRaw = page.SourceRaw
 	}
 	if contentHTML.Valid {
-		page.ContentHTML = contentHTML.String
+		page.ContentHTML, err = expandStoredText(contentHTML.String)
+		if err != nil {
+			return nil, fmt.Errorf("decompressing HTML: %w", err)
+		}
 	}
 	if contentText.Valid {
-		page.ContentText = contentText.String
+		page.ContentText, err = expandStoredText(contentText.String)
+		if err != nil {
+			return nil, fmt.Errorf("decompressing text: %w", err)
+		}
 	}
 	if contentMD.Valid {
-		page.ContentMarkdown = contentMD.String
+		page.ContentMarkdown, err = expandStoredText(contentMD.String)
+		if err != nil {
+			return nil, fmt.Errorf("decompressing Markdown: %w", err)
+		}
+	}
+	if page.ContentText == "" {
+		page.ContentText = page.SearchText
+	}
+	if page.ContentMarkdown == "" {
+		page.ContentMarkdown = page.ContentText
 	}
 
 	// Parse see_also as comma-separated into SeeAlsoEntry slice
@@ -340,11 +2263,11 @@ func (db *DB) GetOtherPlatforms(name, section, excludePlatform string) ([]string
 		ORDER BY platform
 	`
 
-	rows, err := db.conn.Query(query, name, section, excludePlatform)
+	rows, err := db.Query(query, name, section, excludePlatform)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var platforms []string
 	for rows.Next() {
@@ -389,13 +2312,13 @@ func (db *DB) Search(query, section, platform string, page, limit int) ([]model.
 	`, whereClause)
 
 	var total int
-	if err := db.conn.QueryRow(countQuery, args...).Scan(&total); err != nil {
+	if err := db.QueryRow(countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
 	// Get results
 	searchQuery := fmt.Sprintf(`
-		SELECT m.name, m.section, m.title, m.platform, m.distro,
+		SELECT m.name, m.section, m.title, m.platform, m.distro, m.language,
 		       snippet(manpages_fts, 4, '<mark>', '</mark>', '...', 32) as snippet,
 		       bm25(manpages_fts) as score
 		FROM manpages m
@@ -406,18 +2329,20 @@ func (db *DB) Search(query, section, platform string, page, limit int) ([]model.
 	`, whereClause)
 
 	args = append(args, limit, offset)
-	rows, err := db.conn.Query(searchQuery, args...)
+	rows, err := db.Query(searchQuery, args...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []model.SearchResult
 	for rows.Next() {
 		var r model.SearchResult
-		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform, &r.Distro, &r.Snippet, &r.Score); err != nil {
+		var language string
+		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform, &r.Distro, &language, &r.Snippet, &r.Score); err != nil {
 			return nil, 0, err
 		}
+		r.ContentID = model.ManPageContentID(r.Name, r.Section, r.Platform, language)
 		r.URL = fmt.Sprintf("/man/%s/%s/%s", r.Platform, r.Section, r.Name)
 		results = append(results, r)
 	}
@@ -428,7 +2353,7 @@ func (db *DB) Search(query, section, platform string, page, limit int) ([]model.
 // Autocomplete returns quick name matches for autocomplete.
 func (db *DB) Autocomplete(query string, limit int) ([]model.ManPageSummary, error) {
 	sqlQuery := `
-		SELECT DISTINCT name, section, title, platform
+		SELECT DISTINCT name, section, title, platform, language
 		FROM manpages
 		WHERE name LIKE ? || '%'
 		ORDER BY
@@ -441,18 +2366,20 @@ func (db *DB) Autocomplete(query string, limit int) ([]model.ManPageSummary, err
 		LIMIT ?
 	`
 
-	rows, err := db.conn.Query(sqlQuery, query, query, query, limit)
+	rows, err := db.Query(sqlQuery, query, query, query, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []model.ManPageSummary
 	for rows.Next() {
 		var r model.ManPageSummary
-		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform); err != nil {
+		var language string
+		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform, &language); err != nil {
 			return nil, err
 		}
+		r.ContentID = model.ManPageContentID(r.Name, r.Section, r.Platform, language)
 		r.URL = fmt.Sprintf("/man/%s/%s/%s", r.Platform, r.Section, r.Name)
 		results = append(results, r)
 	}
@@ -469,11 +2396,11 @@ func (db *DB) GetSections() ([]model.Section, error) {
 		ORDER BY section
 	`
 
-	rows, err := db.conn.Query(query)
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	sectionMap := make(map[string]int)
 	for rows.Next() {
@@ -506,11 +2433,11 @@ func (db *DB) GetPlatforms() ([]model.Platform, error) {
 		ORDER BY count DESC
 	`
 
-	rows, err := db.conn.Query(query)
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	platformMap := make(map[string]int)
 	for rows.Next() {
@@ -542,27 +2469,27 @@ func (db *DB) GetStats() (model.Stats, error) {
 	}
 
 	// Total pages
-	if err := db.conn.QueryRow("SELECT COUNT(*) FROM manpages").Scan(&stats.TotalPages); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM manpages").Scan(&stats.TotalPages); err != nil {
 		return stats, err
 	}
 
 	// Sections count
-	if err := db.conn.QueryRow("SELECT COUNT(DISTINCT section) FROM manpages").Scan(&stats.TotalSections); err != nil {
+	if err := db.QueryRow("SELECT COUNT(DISTINCT section) FROM manpages").Scan(&stats.TotalSections); err != nil {
 		return stats, err
 	}
 
 	// Platforms count
-	if err := db.conn.QueryRow("SELECT COUNT(DISTINCT platform) FROM manpages").Scan(&stats.TotalPlatforms); err != nil {
+	if err := db.QueryRow("SELECT COUNT(DISTINCT platform) FROM manpages").Scan(&stats.TotalPlatforms); err != nil {
 		return stats, err
 	}
 
 	// Languages count
-	if err := db.conn.QueryRow("SELECT COUNT(DISTINCT language) FROM manpages").Scan(&stats.TotalLanguages); err != nil {
+	if err := db.QueryRow("SELECT COUNT(DISTINCT language) FROM manpages").Scan(&stats.TotalLanguages); err != nil {
 		return stats, err
 	}
 
 	// By section
-	rows, err := db.conn.Query("SELECT section, COUNT(*) FROM manpages GROUP BY section")
+	rows, err := db.Query("SELECT section, COUNT(*) FROM manpages GROUP BY section")
 	if err != nil {
 		return stats, err
 	}
@@ -570,15 +2497,19 @@ func (db *DB) GetStats() (model.Stats, error) {
 		var section string
 		var count int
 		if err := rows.Scan(&section, &count); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return stats, err
 		}
 		stats.BySection[section] = count
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return stats, err
+	}
+	_ = rows.Close()
 
 	// By platform
-	rows, err = db.conn.Query("SELECT platform, COUNT(*) FROM manpages GROUP BY platform")
+	rows, err = db.Query("SELECT platform, COUNT(*) FROM manpages GROUP BY platform")
 	if err != nil {
 		return stats, err
 	}
@@ -586,19 +2517,19 @@ func (db *DB) GetStats() (model.Stats, error) {
 		var platform string
 		var count int
 		if err := rows.Scan(&platform, &count); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return stats, err
 		}
 		stats.ByPlatform[platform] = count
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	// Last updated. MAX() loses the column's DATETIME type affinity, so the
 	// driver returns a raw string here instead of converting it the way a
 	// plain column scan would; parse it manually rather than scanning into
 	// sql.NullTime.
 	var lastUpdated sql.NullString
-	if err := db.conn.QueryRow("SELECT MAX(updated_at) FROM manpages").Scan(&lastUpdated); err != nil {
+	if err := db.QueryRow("SELECT MAX(updated_at) FROM manpages").Scan(&lastUpdated); err != nil {
 		return stats, err
 	}
 	if lastUpdated.Valid {
@@ -617,10 +2548,35 @@ func (db *DB) GetStats() (model.Stats, error) {
 	return stats, nil
 }
 
+// GetLanguages returns the language codes and row counts present in the
+// database so callers do not advertise translations that are unavailable.
+func (db *DB) GetLanguages() ([]model.LanguageCoverage, error) {
+	rows, err := db.Query(`
+		SELECT language, COUNT(*)
+		FROM manpages
+		GROUP BY language
+		ORDER BY language
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var languages []model.LanguageCoverage
+	for rows.Next() {
+		var language model.LanguageCoverage
+		if err := rows.Scan(&language.Code, &language.PageCount); err != nil {
+			return nil, err
+		}
+		languages = append(languages, language)
+	}
+	return languages, rows.Err()
+}
+
 // GetPopular returns the most viewed man pages.
 func (db *DB) GetPopular(limit int) ([]model.ManPageSummary, error) {
 	query := `
-		SELECT m.name, m.section, m.title, m.platform, COUNT(pv.id) as views
+		SELECT m.name, m.section, m.title, m.platform, COUNT(pv.id) as views, m.language
 		FROM manpages m
 		LEFT JOIN page_views pv ON m.id = pv.manpage_id
 		GROUP BY m.id
@@ -628,19 +2584,21 @@ func (db *DB) GetPopular(limit int) ([]model.ManPageSummary, error) {
 		LIMIT ?
 	`
 
-	rows, err := db.conn.Query(query, limit)
+	rows, err := db.Query(query, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []model.ManPageSummary
 	for rows.Next() {
 		var p model.ManPageSummary
 		var views int
-		if err := rows.Scan(&p.Name, &p.Section, &p.Title, &p.Platform, &views); err != nil {
+		var language string
+		if err := rows.Scan(&p.Name, &p.Section, &p.Title, &p.Platform, &views, &language); err != nil {
 			return nil, err
 		}
+		p.ContentID = model.ManPageContentID(p.Name, p.Section, p.Platform, language)
 		p.URL = fmt.Sprintf("/man/%s/%s/%s", p.Platform, p.Section, p.Name)
 		results = append(results, p)
 	}
@@ -650,31 +2608,35 @@ func (db *DB) GetPopular(limit int) ([]model.ManPageSummary, error) {
 
 // RecordView records a page view for popularity tracking.
 func (db *DB) RecordView(pageID int64) error {
-	_, err := db.conn.Exec("INSERT INTO page_views (manpage_id) VALUES (?)", pageID)
-	return err
+	db.hotMu.Lock()
+	db.pendingViews = append(db.pendingViews, hotPageView{pageID: pageID, at: time.Now().UTC()})
+	db.hotMu.Unlock()
+	return nil
 }
 
 // Whatis returns one-line descriptions matching the name.
 func (db *DB) Whatis(name string) ([]model.ManPageSummary, error) {
 	query := `
-		SELECT name, section, title, platform
+		SELECT name, section, title, platform, language
 		FROM manpages
 		WHERE name = ?
 		ORDER BY platform, section
 	`
 
-	rows, err := db.conn.Query(query, name)
+	rows, err := db.Query(query, name)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []model.ManPageSummary
 	for rows.Next() {
 		var r model.ManPageSummary
-		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform); err != nil {
+		var language string
+		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform, &language); err != nil {
 			return nil, err
 		}
+		r.ContentID = model.ManPageContentID(r.Name, r.Section, r.Platform, language)
 		r.URL = fmt.Sprintf("/man/%s/%s/%s", r.Platform, r.Section, r.Name)
 		results = append(results, r)
 	}
@@ -685,7 +2647,7 @@ func (db *DB) Whatis(name string) ([]model.ManPageSummary, error) {
 // Apropos searches man page descriptions.
 func (db *DB) Apropos(query string) ([]model.ManPageSummary, error) {
 	sqlQuery := `
-		SELECT name, section, title, platform
+		SELECT name, section, title, platform, language
 		FROM manpages
 		WHERE title LIKE '%' || ? || '%'
 		   OR description LIKE '%' || ? || '%'
@@ -698,18 +2660,20 @@ func (db *DB) Apropos(query string) ([]model.ManPageSummary, error) {
 		LIMIT 100
 	`
 
-	rows, err := db.conn.Query(sqlQuery, query, query, query, query)
+	rows, err := db.Query(sqlQuery, query, query, query, query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []model.ManPageSummary
 	for rows.Next() {
 		var r model.ManPageSummary
-		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform); err != nil {
+		var language string
+		if err := rows.Scan(&r.Name, &r.Section, &r.Title, &r.Platform, &language); err != nil {
 			return nil, err
 		}
+		r.ContentID = model.ManPageContentID(r.Name, r.Section, r.Platform, language)
 		r.URL = fmt.Sprintf("/man/%s/%s/%s", r.Platform, r.Section, r.Name)
 		results = append(results, r)
 	}
@@ -741,13 +2705,13 @@ func (db *DB) Browse(section, platform string, page, limit int) ([]model.ManPage
 	// Count total
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM manpages %s", whereClause)
 	var total int
-	if err := db.conn.QueryRow(countQuery, args...).Scan(&total); err != nil {
+	if err := db.QueryRow(countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
 	// Get pages
 	selectQuery := fmt.Sprintf(`
-		SELECT name, section, title, platform
+		SELECT name, section, title, platform, language
 		FROM manpages
 		%s
 		ORDER BY name, section
@@ -755,18 +2719,21 @@ func (db *DB) Browse(section, platform string, page, limit int) ([]model.ManPage
 	`, whereClause)
 
 	args = append(args, limit, offset)
-	rows, err := db.conn.Query(selectQuery, args...)
+	rows, err := db.Query(selectQuery, args...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var pages []model.ManPageSummary
 	for rows.Next() {
 		var p model.ManPageSummary
-		if err := rows.Scan(&p.Name, &p.Section, &p.Title, &p.Platform); err != nil {
+		var language string
+		if err := rows.Scan(&p.Name, &p.Section, &p.Title, &p.Platform, &language); err != nil {
 			return nil, 0, err
 		}
+		p.Language = language
+		p.ContentID = model.ManPageContentID(p.Name, p.Section, p.Platform, language)
 		p.URL = fmt.Sprintf("/man/%s/%s/%s", p.Platform, p.Section, p.Name)
 		pages = append(pages, p)
 	}
@@ -777,7 +2744,7 @@ func (db *DB) Browse(section, platform string, page, limit int) ([]model.ManPage
 // Compare gets all versions of a man page across platforms.
 func (db *DB) Compare(name, section string) (*model.CompareResult, error) {
 	query := `
-		SELECT platform, section, title, synopsis, content_html
+		SELECT platform, section, title, synopsis, content_html, language
 		FROM manpages
 		WHERE name = ?
 	`
@@ -789,11 +2756,11 @@ func (db *DB) Compare(name, section string) (*model.CompareResult, error) {
 	}
 	query += " ORDER BY platform"
 
-	rows, err := db.conn.Query(query, args...)
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	result := &model.CompareResult{
 		Name:    name,
@@ -803,11 +2770,17 @@ func (db *DB) Compare(name, section string) (*model.CompareResult, error) {
 	for rows.Next() {
 		var cp model.ComparePlatform
 		var contentHTML sql.NullString
-		if err := rows.Scan(&cp.Platform, &result.Section, &cp.Title, &cp.Synopsis, &contentHTML); err != nil {
+		var language string
+		if err := rows.Scan(&cp.Platform, &result.Section, &cp.Title, &cp.Synopsis, &contentHTML, &language); err != nil {
 			return nil, err
 		}
+		cp.ContentID = model.ManPageContentID(name, result.Section, cp.Platform, language)
 		if contentHTML.Valid {
-			cp.ContentHTML = contentHTML.String
+			content, err := expandStoredText(contentHTML.String)
+			if err != nil {
+				return nil, fmt.Errorf("decompressing comparison HTML: %w", err)
+			}
+			cp.ContentHTML = content
 		}
 		cp.Available = true
 		result.Platforms = append(result.Platforms, cp)
@@ -838,6 +2811,7 @@ func (db *DB) GetTLDR(name, section string) (*model.TLDR, error) {
 	tldr := &model.TLDR{
 		Name:        page.Name,
 		Section:     page.Section,
+		ContentID:   page.GeoIPContentID(),
 		OneLiner:    page.Title,
 		Source:      "auto",
 		GeneratedAt: time.Now(),
@@ -858,19 +2832,19 @@ func extractKeyOptions(synopsis, content string) []model.TLDROption {
 
 	// Common option patterns to look for
 	commonOpts := map[string]string{
-		"-h":      "show help",
-		"--help":  "show help",
-		"-v":      "verbose output",
-		"-V":      "show version",
-		"-a":      "all",
-		"-l":      "long format",
-		"-r":      "recursive",
-		"-R":      "recursive",
-		"-f":      "force",
-		"-i":      "interactive",
-		"-n":      "dry run / numeric",
-		"-q":      "quiet",
-		"-d":      "directory / debug",
+		"-h":     "show help",
+		"--help": "show help",
+		"-v":     "verbose output",
+		"-V":     "show version",
+		"-a":     "all",
+		"-l":     "long format",
+		"-r":     "recursive",
+		"-R":     "recursive",
+		"-f":     "force",
+		"-i":     "interactive",
+		"-n":     "dry run / numeric",
+		"-q":     "quiet",
+		"-d":     "directory / debug",
 	}
 
 	// Check which common options appear in synopsis or content
@@ -891,7 +2865,8 @@ func generateExamples(name, section, synopsis string) []model.TLDRExample {
 	var examples []model.TLDRExample
 
 	// Section 1 = user commands
-	if section == "1" {
+	switch section {
+	case "1":
 		switch name {
 		case "ls":
 			examples = []model.TLDRExample{
@@ -939,7 +2914,7 @@ func generateExamples(name, section, synopsis string) []model.TLDRExample {
 				{Command: name + " --help", Description: "Show help message"},
 			}
 		}
-	} else if section == "8" {
+	case "8":
 		// Admin commands
 		examples = []model.TLDRExample{
 			{Command: "sudo " + name + " --help", Description: "Show help (requires root)"},
@@ -952,7 +2927,7 @@ func generateExamples(name, section, synopsis string) []model.TLDRExample {
 // GetRecentPages returns recently updated pages for feeds.
 func (db *DB) GetRecentPages(platform, section string, limit int) ([]model.FeedEntry, error) {
 	query := `
-		SELECT name, section, title, platform, description, updated_at
+		SELECT name, section, title, platform, description, updated_at, created_at, language
 		FROM manpages
 		WHERE 1=1
 	`
@@ -967,26 +2942,34 @@ func (db *DB) GetRecentPages(platform, section string, limit int) ([]model.FeedE
 		args = append(args, section)
 	}
 
-	query += " ORDER BY updated_at DESC LIMIT ?"
+	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
 	args = append(args, limit)
 
-	rows, err := db.conn.Query(query, args...)
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var entries []model.FeedEntry
 	for rows.Next() {
 		var e model.FeedEntry
 		var desc sql.NullString
-		if err := rows.Scan(&e.Name, &e.Section, &e.Title, &e.Platform, &desc, &e.UpdatedAt); err != nil {
+		var language string
+		if err := rows.Scan(&e.Name, &e.Section, &e.Title, &e.Platform, &desc, &e.UpdatedAt, &e.CreatedAt, &language); err != nil {
 			return nil, err
+		}
+		if e.CreatedAt.IsZero() || e.CreatedAt.Unix() <= 0 {
+			continue
+		}
+		if e.UpdatedAt.IsZero() || e.UpdatedAt.Before(e.CreatedAt) {
+			e.UpdatedAt = e.CreatedAt
 		}
 		if desc.Valid {
 			e.Summary = desc.String
 		}
 		e.URL = fmt.Sprintf("/man/%s/%s/%s", e.Platform, e.Section, e.Name)
+		e.ContentID = model.ManPageContentID(e.Name, e.Section, e.Platform, language)
 		entries = append(entries, e)
 	}
 
@@ -996,23 +2979,25 @@ func (db *DB) GetRecentPages(platform, section string, limit int) ([]model.FeedE
 // GetAllPageURLs returns all page URLs for sitemap.
 func (db *DB) GetAllPageURLs() ([]model.ManPageSummary, error) {
 	query := `
-		SELECT name, section, title, platform
+		SELECT name, section, title, platform, updated_at, language
 		FROM manpages
 		ORDER BY name, section, platform
 	`
 
-	rows, err := db.conn.Query(query)
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var pages []model.ManPageSummary
 	for rows.Next() {
 		var p model.ManPageSummary
-		if err := rows.Scan(&p.Name, &p.Section, &p.Title, &p.Platform); err != nil {
+		var language string
+		if err := rows.Scan(&p.Name, &p.Section, &p.Title, &p.Platform, &p.LastModified, &language); err != nil {
 			return nil, err
 		}
+		p.ContentID = model.ManPageContentID(p.Name, p.Section, p.Platform, language)
 		p.URL = fmt.Sprintf("/man/%s/%s/%s", p.Platform, p.Section, p.Name)
 		pages = append(pages, p)
 	}
@@ -1032,22 +3017,53 @@ func (db *DB) InsertManPage(page *model.ManPage) error {
 		}
 	}
 	seeAlso := strings.Join(seeAlsoParts, ", ")
+	sourceRaw, err := compactStoredText(page.SourceRaw)
+	if err != nil {
+		return fmt.Errorf("compressing source: %w", err)
+	}
+	contentHTML, err := compactStoredText(page.ContentHTML)
+	if err != nil {
+		return fmt.Errorf("compressing HTML: %w", err)
+	}
+	contentText, err := compactStoredText(page.ContentText)
+	if err != nil {
+		return fmt.Errorf("compressing text: %w", err)
+	}
+	contentMarkdown, err := compactStoredText(page.ContentMarkdown)
+	if err != nil {
+		return fmt.Errorf("compressing Markdown: %w", err)
+	}
+	updatedAt, createdAt, err := manPageTimestamps(page)
+	if err != nil {
+		return err
+	}
 
 	query := `
 		INSERT INTO manpages (
 			name, section, title, platform, distro, version, language,
-			source_format, source_raw, source_url,
+			source_format, source_raw, source_id, source_notice_id, source_publisher, source_url, source_version,
+			source_revision, source_license, source_license_url, source_license_basis, source_retrieved_at, source_modifications,
 			content_html, content_text, content_markdown,
 			synopsis, description, see_also, search_text,
-			updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+			updated_at, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name, section, platform, language) DO UPDATE SET
 			title = excluded.title,
 			distro = excluded.distro,
 			version = excluded.version,
 			source_format = excluded.source_format,
 			source_raw = excluded.source_raw,
+			source_id = excluded.source_id,
+			source_notice_id = excluded.source_notice_id,
+			source_publisher = excluded.source_publisher,
 			source_url = excluded.source_url,
+			source_version = excluded.source_version,
+			source_revision = excluded.source_revision,
+			source_license = excluded.source_license,
+			source_license_url = excluded.source_license_url,
+			source_license_basis = excluded.source_license_basis,
+			source_retrieved_at = excluded.source_retrieved_at,
+			source_modifications = excluded.source_modifications,
 			content_html = excluded.content_html,
 			content_text = excluded.content_text,
 			content_markdown = excluded.content_markdown,
@@ -1055,41 +3071,119 @@ func (db *DB) InsertManPage(page *model.ManPage) error {
 			description = excluded.description,
 			see_also = excluded.see_also,
 			search_text = excluded.search_text,
-			updated_at = CURRENT_TIMESTAMP
+			updated_at = excluded.updated_at
 	`
 
-	result, err := db.conn.Exec(query,
-		page.Name, page.Section, page.Title, page.Platform,
-		page.Distro, page.Version, page.Language,
-		page.SourceFormat, page.SourceRaw, page.SourceURL,
-		page.ContentHTML, page.ContentText, page.ContentMarkdown,
-		page.Synopsis, page.Description, seeAlso, page.SearchText,
-	)
-	if err != nil {
-		return err
-	}
-
-	id, _ := result.LastInsertId()
-	if id == 0 {
-		// On update, we need to get the existing ID
-		err = db.conn.QueryRow(
-			"SELECT id FROM manpages WHERE name = ? AND section = ? AND platform = ? AND language = ?",
-			page.Name, page.Section, page.Platform, page.Language,
-		).Scan(&id)
+	var id int64
+	err = db.Write(context.Background(), func(tx *sql.Tx) error {
+		var previousID int64
+		var previousName, previousTitle, previousSynopsis, previousDescription, previousSearchText string
+		lookupErr := tx.QueryRow(`
+			SELECT id, name, title, synopsis, description, search_text
+			FROM manpages
+			WHERE name = ? AND section = ? AND platform = ? AND language = ?
+		`, page.Name, page.Section, page.Platform, page.Language).Scan(
+			&previousID, &previousName, &previousTitle, &previousSynopsis, &previousDescription, &previousSearchText,
+		)
+		if lookupErr != nil && lookupErr != sql.ErrNoRows {
+			return lookupErr
+		}
+		result, err := tx.Exec(query,
+			page.Name, page.Section, page.Title, page.Platform,
+			page.Distro, page.Version, page.Language,
+			page.SourceFormat, sourceRaw, page.SourceID, page.SourceNoticeID, page.SourcePublisher,
+			page.SourceURL, page.SourceVersion, page.SourceRevision, page.SourceLicense, page.SourceLicenseURL,
+			page.SourceLicenseBasis, page.SourceRetrievedAt, page.SourceModifications,
+			contentHTML, contentText, contentMarkdown,
+			page.Synopsis, page.Description, seeAlso, page.SearchText, updatedAt, createdAt,
+		)
 		if err != nil {
 			return err
 		}
+		id, err = result.LastInsertId()
+		if err != nil || id == 0 {
+			if scanErr := tx.QueryRow("SELECT id FROM manpages WHERE name = ? AND section = ? AND platform = ? AND language = ?", page.Name, page.Section, page.Platform, page.Language).Scan(&id); scanErr != nil {
+				return scanErr
+			}
+		}
+		if previousID != 0 {
+			if _, err := tx.Exec(`
+				INSERT INTO manpages_fts(manpages_fts, rowid, name, title, synopsis, description, search_text)
+				VALUES ('delete', ?, ?, ?, ?, ?, ?)
+			`, previousID, previousName, previousTitle, previousSynopsis, previousDescription, previousSearchText); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(`
+			INSERT INTO manpages_fts(rowid, name, title, synopsis, description, search_text)
+			VALUES (?, ?, ?, ?, ?, ?)
+		`, id, page.Name, page.Title, page.Synopsis, page.Description, page.SearchText)
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	page.ID = id
+	return nil
+}
 
-	// Update FTS index - delete first then insert (FTS5 doesn't support UPSERT)
-	_, _ = db.conn.Exec("DELETE FROM manpages_fts WHERE rowid = ?", page.ID)
-	_, err = db.conn.Exec(`
-		INSERT INTO manpages_fts(rowid, name, title, synopsis, description, search_text)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, page.ID, page.Name, page.Title, page.Synopsis, page.Description, page.SearchText)
+func manPageTimestamps(page *model.ManPage) (string, string, error) {
+	updatedAt := page.UpdatedAt
+	createdAt := page.CreatedAt
+	if epochText, ok := os.LookupEnv("SOURCE_DATE_EPOCH"); ok {
+		epoch, err := strconv.ParseInt(epochText, 10, 64)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid SOURCE_DATE_EPOCH: %w", err)
+		}
+		fixed := time.Unix(epoch, 0).UTC()
+		if updatedAt.IsZero() {
+			updatedAt = fixed
+		}
+		if createdAt.IsZero() {
+			createdAt = updatedAt
+		}
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	if createdAt.IsZero() {
+		createdAt = updatedAt
+	}
+	page.UpdatedAt, page.CreatedAt = updatedAt, createdAt
+	const sqliteDateTime = "2006-01-02 15:04:05"
+	return updatedAt.UTC().Format(sqliteDateTime), createdAt.UTC().Format(sqliteDateTime), nil
+}
 
-	return err
+func compactStoredText(value string) (any, error) {
+	if len(value) < 1024 {
+		return value, nil
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write([]byte(value)); err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return compressed.Bytes(), nil
+}
+
+func expandStoredText(value string) (string, error) {
+	if !strings.HasPrefix(value, "\x1f\x8b") {
+		return value, nil
+	}
+	reader, err := gzip.NewReader(strings.NewReader(value))
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = reader.Close() }()
+	plain, err := io.ReadAll(reader)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
 }
 
 // AuditEvent represents an audit log entry per AI.md PART 11.
@@ -1097,7 +3191,8 @@ type AuditEvent struct {
 	Level      string // info, warning, error, security
 	Category   string // auth, config, admin, api, system
 	Action     string // login, logout, config_change, etc.
-	ActorType  string // admin, api_key, system, anonymous
+	Source     string
+	ActorType  string // owner, operator, anonymous, system
 	ActorID    string
 	ActorIP    string
 	TargetType string // user, config, api_key, etc.
@@ -1106,19 +3201,179 @@ type AuditEvent struct {
 	Success    bool
 }
 
+// AuditMetadata identifies the request that caused a store-level audit event.
+type AuditMetadata struct {
+	Source    string
+	ActorType string
+	ActorID   string
+	ActorIP   string
+}
+
+func applyAuditMetadata(event AuditEvent, metadata AuditMetadata) AuditEvent {
+	if metadata.Source != "" {
+		event.Source = metadata.Source
+	}
+	if metadata.ActorType != "" {
+		event.ActorType = metadata.ActorType
+		event.ActorID = metadata.ActorID
+	}
+	if metadata.ActorIP != "" {
+		event.ActorIP = metadata.ActorIP
+	}
+	return event
+}
+
+// SetAuditLog installs the append-only JSONL authority for future audit
+// events. A detected startup chain break is itself recorded in the file.
+func (db *DB) SetAuditLog(path string) error {
+	return db.SetAuditLogWithMode(path, 0o600)
+}
+
+// SetAuditLogWithMode installs the append-only JSONL authority with its
+// already-prepared startup permission mode.
+func (db *DB) SetAuditLogWithMode(path string, mode os.FileMode) error {
+	writer, err := OpenAuditLogWithMode(path, mode)
+	if err != nil {
+		return err
+	}
+	db.auditLogMu.Lock()
+	db.auditLog = writer
+	db.auditLogMu.Unlock()
+	if err := writer.RecordChainIssue(path); err != nil {
+		return fmt.Errorf("record audit chain failure: %w", err)
+	}
+	return nil
+}
+
+// HasAuditLog reports whether the authoritative JSONL writer is configured.
+func (db *DB) HasAuditLog() bool {
+	if db == nil {
+		return false
+	}
+	db.auditLogMu.RLock()
+	defer db.auditLogMu.RUnlock()
+	return db.auditLog != nil
+}
+
+// SetAuditEventPolicy applies the configured audit category switches. Missing
+// category values remain enabled, matching AI.md's true defaults.
+func (db *DB) SetAuditEventPolicy(events map[string]bool, tokenUsage, enabled bool) {
+	if db == nil {
+		return
+	}
+	policy := make(map[string]bool, len(events))
+	for category, enabled := range events {
+		policy[category] = enabled
+	}
+	db.auditLogMu.Lock()
+	db.auditEventPolicy = policy
+	db.auditTokenUsage = tokenUsage
+	db.auditDisabled = !enabled
+	db.auditLogMu.Unlock()
+}
+
+// SetAuditDelivery installs a nonblocking delivery callback for authoritative entries.
+func (db *DB) SetAuditDelivery(deliver func(AuditEntry)) {
+	if db == nil {
+		return
+	}
+	db.auditLogMu.Lock()
+	db.auditDeliver = deliver
+	db.auditLogMu.Unlock()
+}
+
+// RotateAuditLog performs a synchronized rotation of the authoritative file.
+func (db *DB) RotateAuditLog(now time.Time, keep string, compress bool) error {
+	db.auditLogMu.RLock()
+	writer := db.auditLog
+	db.auditLogMu.RUnlock()
+	if writer == nil {
+		return nil
+	}
+	return writer.Rotate(now, keep, compress)
+}
+
 // LogAudit records an audit event per AI.md PART 11.
 func (db *DB) LogAudit(event AuditEvent) error {
+	db.auditLogMu.RLock()
+	writer := db.auditLog
+	deliver := db.auditDeliver
+	policy := db.auditEventPolicy
+	tokenUsage := db.auditTokenUsage
+	auditDisabled := db.auditDisabled
+	enabled, hasPolicy := policy[auditEventCategory(event)]
+	db.auditLogMu.RUnlock()
+	if auditDisabled || hasPolicy && !enabled || isTokenUsageAuditEvent(event) && !tokenUsage {
+		return nil
+	}
+	details, err := auditDetails(event.Details)
+	if err != nil {
+		return err
+	}
+	details = sanitizeAuditDetails(details, event.Action)
+	encodedDetails, err := json.Marshal(details)
+	if err != nil {
+		return fmt.Errorf("encode sanitized audit details: %w", err)
+	}
+	event.Details = string(encodedDetails)
+	if writer != nil {
+		entry, err := writer.Append(event)
+		if err != nil {
+			return err
+		}
+		if deliver != nil {
+			deliver(entry)
+		}
+		mirrorDetails := auditMirrorDetails(details, entry.ID)
+		if err := db.insertAuditMirror(event, mirrorDetails); err != nil {
+			log.Printf("WARN: audit.mirror_failed audit_id=%s event=%s: %v", entry.ID, event.Action, err)
+			failure := AuditEvent{
+				Level:      "error",
+				Category:   "system",
+				Action:     "audit.mirror_failed",
+				ActorType:  "system",
+				TargetType: "audit_log",
+				TargetID:   entry.ID,
+				Details:    fmt.Sprintf(`{"event":%q}`, event.Action),
+				Success:    false,
+			}
+			if _, appendErr := writer.Append(failure); appendErr != nil {
+				log.Printf("ERROR: could not append audit.mirror_failed audit_id=%s: %v", entry.ID, appendErr)
+			}
+		}
+		return nil
+	}
+	return db.insertAuditMirror(event, event.Details)
+}
+
+func auditEventCategory(event AuditEvent) string {
+	switch {
+	case event.Category == "config" || strings.HasPrefix(event.Action, "config."):
+		return "configuration"
+	case event.Category == "security" || strings.HasPrefix(event.Action, "security."):
+		return "security"
+	case event.Category == "backup" || strings.HasPrefix(event.Action, "backup."):
+		return "backup"
+	default:
+		return "server"
+	}
+}
+
+func isTokenUsageAuditEvent(event AuditEvent) bool {
+	return event.Action == "token.used" || event.Action == "token_usage"
+}
+
+func (db *DB) insertAuditMirror(event AuditEvent, details string) error {
 	successVal := 1
 	if !event.Success {
 		successVal = 0
 	}
 
-	_, err := db.conn.Exec(`
+	_, err := db.exec(`
 		INSERT INTO audit_log (level, category, action, actor_type, actor_id, actor_ip, target_type, target_id, details, success)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, event.Level, event.Category, event.Action, event.ActorType, event.ActorID,
-		event.ActorIP, event.TargetType, event.TargetID, event.Details, successVal)
-
+		event.ActorIP, event.TargetType, event.TargetID, details, successVal)
 	return err
 }
 
@@ -1131,7 +3386,7 @@ func (db *DB) GetAuditLogs(limit, offset int) ([]map[string]interface{}, error) 
 		limit = 1000
 	}
 
-	rows, err := db.conn.Query(`
+	rows, err := db.Query(`
 		SELECT id, timestamp, level, category, action, actor_type, actor_id, actor_ip,
 		       target_type, target_id, details, success
 		FROM audit_log
@@ -1141,7 +3396,7 @@ func (db *DB) GetAuditLogs(limit, offset int) ([]map[string]interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var logs []map[string]interface{}
 	for rows.Next() {

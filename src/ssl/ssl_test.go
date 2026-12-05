@@ -1,9 +1,13 @@
 package ssl
 
 import (
+	"context"
+	"errors"
 	"net"
+	"net/http"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestGetHostFromRequest_ForwardedHost(t *testing.T) {
@@ -42,21 +46,33 @@ func TestGetFQDN_DomainEnvSingle(t *testing.T) {
 	}
 }
 
-func TestGetFQDN_NoDomainStillResolves(t *testing.T) {
-	os.Unsetenv("DOMAIN")
+func TestGetFQDN_NoDomainNeverReturnsLocalhost(t *testing.T) {
+	_ = os.Unsetenv("DOMAIN")
 	got := GetFQDN("casman")
-	if got == "" {
-		t.Error("GetFQDN returned empty string")
+	if got == "localhost" {
+		t.Error("GetFQDN must leave an unresolved host empty, not return localhost")
+	}
+}
+
+func TestResolveFQDN_UnresolvedStaysEmpty(t *testing.T) {
+	if got := resolveFQDN("", "localhost", "127.0.0.1", "", ""); got != "" {
+		t.Fatalf("resolveFQDN() = %q, want empty", got)
+	}
+}
+
+func TestResolveFQDN_RejectsLoopbackDomain(t *testing.T) {
+	if got := resolveFQDN("localhost", "", "", "", ""); got != "" {
+		t.Fatalf("resolveFQDN(localhost) = %q, want empty", got)
 	}
 }
 
 func TestIsLoopback(t *testing.T) {
 	cases := map[string]bool{
-		"localhost": true,
-		"127.0.0.1": true,
-		"::1":       true,
+		"localhost":   true,
+		"127.0.0.1":   true,
+		"::1":         true,
 		"example.com": false,
-		"8.8.8.8":   false,
+		"8.8.8.8":     false,
 	}
 	for host, want := range cases {
 		if got := isLoopback(host); got != want {
@@ -86,7 +102,7 @@ func TestIsPublicIP(t *testing.T) {
 }
 
 func TestGetAllDomains_Empty(t *testing.T) {
-	os.Unsetenv("DOMAIN")
+	_ = os.Unsetenv("DOMAIN")
 	if got := GetAllDomains(); got != nil {
 		t.Errorf("got %v, want nil", got)
 	}
@@ -116,6 +132,108 @@ func TestDefaultTLSConfig(t *testing.T) {
 	}
 	if len(cfg.CurvePreferences) == 0 {
 		t.Error("expected non-empty CurvePreferences")
+	}
+}
+
+func TestServeBothTimeoutReloadKeepsListenersAvailable(t *testing.T) {
+	listen := func() net.Listener {
+		t.Helper()
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		return listener
+	}
+	httpListener, httpsListener := listen(), listen()
+	httpAddr, httpsAddr := httpListener.Addr().String(), httpsListener.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	updates := make(chan HTTPTimeouts, 1)
+	done := make(chan error, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	go func() {
+		done <- ServeBothOnListenersWithTimeoutUpdates(ctx, httpAddr, httpsAddr, httpListener, httpsListener, handler, &Provisioner{}, HTTPTimeouts{
+			Read: time.Second, Write: time.Second, Idle: time.Second,
+		}, updates, ready)
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("ServeBothWithTimeoutUpdates: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("listeners did not become ready")
+	}
+	updates <- HTTPTimeouts{Read: 2 * time.Second, Write: 3 * time.Second, Idle: 4 * time.Second}
+	client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("stop redirect") }}
+	var response *http.Response
+	var err error
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		response, err = client.Get("http://" + httpAddr + "/reload-check")
+		if err != nil && response != nil && response.StatusCode == http.StatusMovedPermanently {
+			break
+		}
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("HTTP redirect after timeout update = response %v, error %v", response, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	connection, err := net.DialTimeout("tcp", httpsAddr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("HTTPS listener unavailable after timeout update: %v", err)
+	}
+	_ = connection.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeBothWithTimeoutUpdates shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("listeners did not shut down")
+	}
+}
+
+func TestServeTLSOnListenerStartsAndShutsDown(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeTLSOnListenerWithTimeoutUpdates(ctx, listener.Addr().String(), listener, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), &Provisioner{}, HTTPTimeouts{
+			Read: time.Second, Write: time.Second, Idle: time.Second,
+		}, nil, ready)
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("single HTTPS listener: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("single HTTPS listener did not become ready")
+	}
+	connection, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("single HTTPS listener unavailable: %v", err)
+	}
+	_ = connection.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("single HTTPS listener shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("single HTTPS listener did not shut down")
 	}
 }
 

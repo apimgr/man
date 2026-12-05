@@ -7,29 +7,104 @@
 package handler
 
 import (
+	htmltemplate "html/template"
 	"net/http"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/casapps/casman/src/common/i18n"
 	"github.com/casapps/casman/src/server/model"
+	"github.com/casapps/casman/src/server/template"
 )
 
 // APIManPageLang handles /api/v1/man/{lang}/{os}/{section}/{name}.
-// The language segment is captured for forward compatibility — translated
-// content is not yet stored in the database, so we currently fall through to
-// the OS/section/name lookup and return the English source. The lang code is
-// echoed back via the X-Content-Language response header so clients can tell
-// whether translation is active.
 func (h *Handlers) APIManPageLang(w http.ResponseWriter, r *http.Request) {
 	lang := chi.URLParam(r, "lang")
 	osParam := chi.URLParam(r, "os")
 	section := chi.URLParam(r, "section")
 	name := chi.URLParam(r, "name")
-	if lang != "" {
-		w.Header().Set("X-Content-Language", lang)
+	if h.Database() == nil {
+		h.apiError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE")
+		return
 	}
-	h.serveAPIManPage(w, r, osParam, section, name)
+	page, err := h.Database().GetManPageLanguage(lang, osParam, section, name)
+	if err != nil || page == nil {
+		if h.handleRemoteDatabaseError(w, r, err) {
+			return
+		}
+		h.apiError(w, r, http.StatusNotFound, "NOT_FOUND")
+		return
+	}
+	if geoIPContentDenied(r, page.GeoIPContentID()) {
+		h.apiError(w, r, http.StatusNotFound, "NOT_FOUND")
+		return
+	}
+	w.Header().Set("X-Content-Language", page.Language)
+	h.jsonResponse(w, page, http.StatusOK)
+}
+
+// ManPageLang renders an exact stored translation for the requested locale.
+func (h *Handlers) ManPageLang(w http.ResponseWriter, r *http.Request) {
+	lang := chi.URLParam(r, "lang")
+	platform := chi.URLParam(r, "os")
+	section := chi.URLParam(r, "section")
+	name := chi.URLParam(r, "name")
+	if h.Database() == nil {
+		h.renderError(w, r, http.StatusServiceUnavailable, i18n.Translate(h.LanguageForRequest(r), "errors.service_unavailable"))
+		return
+	}
+	page, err := h.Database().GetManPageLanguage(lang, platform, section, name)
+	if err != nil || page == nil {
+		if h.handleRemoteDatabaseError(w, r, err) {
+			return
+		}
+		h.renderError(w, r, http.StatusNotFound, i18n.Translate(h.LanguageForRequest(r), "errors.not_found"))
+		return
+	}
+	if geoIPContentDenied(r, page.GeoIPContentID()) {
+		h.renderError(w, r, http.StatusNotFound, i18n.Translate(h.LanguageForRequest(r), "errors.not_found"))
+		return
+	}
+	w.Header().Set("X-Content-Language", page.Language)
+	otherPlatforms, _ := h.Database().GetOtherPlatforms(name, section, platform)
+	visiblePlatforms := otherPlatforms[:0]
+	for _, otherPlatform := range otherPlatforms {
+		otherPage, lookupErr := h.Database().GetManPage(otherPlatform, section, name)
+		if lookupErr == nil && otherPage != nil && !geoIPContentDenied(r, otherPage.GeoIPContentID()) {
+			visiblePlatforms = append(visiblePlatforms, otherPlatform)
+		}
+	}
+	otherPlatforms = visiblePlatforms
+	tldr, _ := h.Database().GetTLDR(page.Name, page.Section)
+	if tldr != nil && geoIPContentDenied(r, tldr.ContentID) {
+		tldr = nil
+	}
+	h.renderTemplate(w, r, "manpage.html", template.ManPageData{
+		Lang:                lang,
+		Title:               page.Name + "(" + page.Section + ") - casman",
+		Name:                page.Name,
+		Section:             page.Section,
+		Platform:            page.Platform,
+		Version:             page.Version,
+		SourceID:            page.SourceID,
+		SourceNoticeID:      page.SourceNoticeID,
+		SourcePublisher:     page.SourcePublisher,
+		SourceURL:           page.SourceURL,
+		SourceVersion:       page.SourceVersion,
+		SourceRevision:      page.SourceRevision,
+		SourceLicense:       page.SourceLicense,
+		SourceLicenseURL:    page.SourceLicenseURL,
+		SourceLicenseBasis:  page.SourceLicenseBasis,
+		SourceRetrievedAt:   page.SourceRetrievedAt,
+		SourceModifications: page.SourceModifications,
+		PageTitle:           page.Title,
+		Synopsis:            page.Synopsis,
+		ContentHTML:         htmltemplate.HTML(page.ContentHTML),
+		OtherPlatforms:      otherPlatforms,
+		SeeAlso:             page.SeeAlso,
+		TLDR:                tldr,
+	}, http.StatusOK)
 }
 
 // APICompareSection handles /api/v1/compare/{section}/{name}, mirroring the
@@ -37,13 +112,17 @@ func (h *Handlers) APIManPageLang(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) APICompareSection(w http.ResponseWriter, r *http.Request) {
 	section := chi.URLParam(r, "section")
 	name := chi.URLParam(r, "name")
-	if h.db == nil {
-		h.jsonResponse(w, map[string]string{"error": "database not available"}, http.StatusServiceUnavailable)
+	if h.Database() == nil {
+		h.apiError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE")
 		return
 	}
-	result, err := h.db.Compare(name, section)
-	if err != nil {
-		h.jsonResponse(w, map[string]string{"error": "not found"}, http.StatusNotFound)
+	result, err := h.Database().Compare(name, section)
+	result = filterCompareResult(r, result)
+	if err != nil || result == nil {
+		if h.handleRemoteDatabaseError(w, r, err) {
+			return
+		}
+		h.apiError(w, r, http.StatusNotFound, "NOT_FOUND")
 		return
 	}
 	h.jsonResponse(w, result, http.StatusOK)
@@ -63,25 +142,24 @@ func (h *Handlers) FeedCombined(w http.ResponseWriter, r *http.Request) {
 // listing the canonical platform browse URLs. Provides per-platform entries
 // independent of the section sitemap so search engines can crawl them.
 func (h *Handlers) SitemapPlatforms(w http.ResponseWriter, r *http.Request) {
-	baseURL := h.cfg.Server.FQDN
-	if baseURL == "" {
-		baseURL = "http://" + r.Host
-	}
+	baseURL := h.siteBaseURL(r)
 
 	var sb strings.Builder
 	sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 `)
 	for _, p := range model.Platforms {
+		page := "/browse/os/" + p.ID
+		if !h.robotsAllows(page) {
+			continue
+		}
 		sb.WriteString("  <url>\n")
-		sb.WriteString("    <loc>" + baseURL + "/browse/os/" + p.ID + "</loc>\n")
+		sb.WriteString("    <loc>" + escapeXML(baseURL+page) + "</loc>\n")
 		sb.WriteString("    <changefreq>weekly</changefreq>\n")
 		sb.WriteString("    <priority>0.7</priority>\n")
 		sb.WriteString("  </url>\n")
 	}
 	sb.WriteString("</urlset>\n")
 
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(sb.String()))
+	h.writeCacheable(w, r, "application/xml; charset=utf-8", []byte(sb.String()))
 }

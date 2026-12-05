@@ -1,10 +1,9 @@
-// Package geoip provides GeoIP lookup functionality using MMDB databases.
-// See AI.md PART 20 for details.
-// Databases are downloaded on first run and updated weekly via scheduler.
+// Package geoip provides fail-open GeoIP lookups using ip-location-db MMDBs.
 package geoip
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,41 +11,56 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/oschwald/maxminddb-golang"
 )
 
-// Database URLs from sapics/ip-location-db via jsdelivr CDN
 const (
-	ASNURL     = "https://cdn.jsdelivr.net/npm/@ip-location-db/asn-mmdb/asn.mmdb"
-	CountryURL = "https://cdn.jsdelivr.net/npm/@ip-location-db/geo-whois-asn-country-mmdb/geo-whois-asn-country.mmdb"
-	CityURL    = "https://cdn.jsdelivr.net/npm/@ip-location-db/dbip-city-mmdb/dbip-city-ipv4.mmdb"
-	WHOISURL   = "https://cdn.jsdelivr.net/npm/@ip-location-db/geo-whois-asn-country-mmdb/geo-whois-asn-country.mmdb"
+	ASNURL      = "https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn.mmdb"
+	CountryURL  = "https://github.com/sapics/ip-location-db/releases/download/latest/user-country.mmdb"
+	CityIPv4URL = "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb"
+	CityIPv6URL = "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb"
+	maxDatabase = 1 << 30
+	staleAfter  = 21 * 24 * time.Hour
 )
 
-// Config holds GeoIP configuration.
-type Config struct {
-	Enabled       bool
-	Dir           string
-	DenyCountries []string
-	ASN           bool
-	Country       bool
-	City          bool
-	WHOIS         bool
+type databaseSpec struct {
+	name         string
+	id           string
+	filename     string
+	url          string
+	databaseType string
+	probeIP      net.IP
 }
 
-// DefaultConfig returns default GeoIP configuration.
+type permanentSourceError struct {
+	statusCode int
+}
+
+func (e permanentSourceError) Error() string {
+	return fmt.Sprintf("HTTP %d", e.statusCode)
+}
+
+var databases = []databaseSpec{
+	{name: "ASN", id: "asn", filename: "origin-asn.mmdb", url: ASNURL, databaseType: "ASN (compat=GeoLite2-ASN)", probeIP: net.ParseIP("8.8.8.8")},
+	{name: "Country", id: "country", filename: "user-country.mmdb", url: CountryURL, databaseType: "Country (compat=GeoLite2-Country)", probeIP: net.ParseIP("8.8.8.8")},
+	{name: "City IPv4", id: "city_ipv4", filename: "dbip-city-ipv4.mmdb", url: CityIPv4URL, databaseType: "DBIP-Location (compat=City)", probeIP: net.ParseIP("8.8.8.8")},
+	{name: "City IPv6", id: "city_ipv6", filename: "dbip-city-ipv6.mmdb", url: CityIPv6URL, databaseType: "DBIP-Location (compat=City)", probeIP: net.ParseIP("2001:4860:4860::8888")},
+}
+
+// Config holds the fixed GeoIP data directory and request-country policy.
+type Config struct {
+	Dir            string
+	DenyCountries  []string
+	AllowCountries []string
+}
+
+// DefaultConfig returns the always-active GeoIP defaults with no country blocking.
 func DefaultConfig() Config {
-	return Config{
-		Enabled: false,
-		Dir:     "",
-		ASN:     true,
-		Country: true,
-		City:    false,
-		WHOIS:   false,
-	}
+	return Config{}
 }
 
 // ASNResult holds ASN lookup results.
@@ -55,30 +69,23 @@ type ASNResult struct {
 	Organization string `maxminddb:"autonomous_system_organization"`
 }
 
-// CountryResult holds country lookup results.
+// CountryResult holds the upstream country record layout.
 type CountryResult struct {
-	CountryCode string `maxminddb:"country_code"`
-}
-
-// CityResult holds city lookup results.
-type CityResult struct {
-	City struct {
-		Names map[string]string `maxminddb:"names"`
-	} `maxminddb:"city"`
 	Country struct {
 		ISOCode string `maxminddb:"iso_code"`
 	} `maxminddb:"country"`
-	Location struct {
-		Latitude  float64 `maxminddb:"latitude"`
-		Longitude float64 `maxminddb:"longitude"`
-		TimeZone  string  `maxminddb:"time_zone"`
-	} `maxminddb:"location"`
-	Postal struct {
-		Code string `maxminddb:"code"`
-	} `maxminddb:"postal"`
-	Subdivisions []struct {
-		Names map[string]string `maxminddb:"names"`
-	} `maxminddb:"subdivisions"`
+}
+
+// CityResult holds the flat DB-IP record layout.
+type CityResult struct {
+	City        string  `maxminddb:"city"`
+	CountryCode string  `maxminddb:"country_code"`
+	State1      string  `maxminddb:"state1"`
+	State2      string  `maxminddb:"state2"`
+	Postcode    string  `maxminddb:"postcode"`
+	Latitude    float64 `maxminddb:"latitude"`
+	Longitude   float64 `maxminddb:"longitude"`
+	Timezone    string  `maxminddb:"timezone"`
 }
 
 // LookupResult holds combined lookup results.
@@ -96,278 +103,310 @@ type LookupResult struct {
 	Blocked     bool    `json:"blocked,omitempty"`
 }
 
-// GeoIP handles GeoIP lookups.
+// GeoIP manages the local GeoIP databases and lookup readers.
 type GeoIP struct {
-	config        Config
-	mu            sync.RWMutex
-	asnDB         *maxminddb.Reader
-	countryDB     *maxminddb.Reader
-	cityDB        *maxminddb.Reader
-	whoisDB       *maxminddb.Reader
-	denyCountries map[string]bool
-	lastUpdate    time.Time
-	available     bool
+	config         Config
+	mu             sync.RWMutex
+	asnDB          *maxminddb.Reader
+	countryDB      *maxminddb.Reader
+	cityIPv4DB     *maxminddb.Reader
+	cityIPv6DB     *maxminddb.Reader
+	denyCountries  map[string]bool
+	allowCountries map[string]bool
+	lastUpdated    map[string]time.Time
+	sourceErrors   map[string]string
+	goneWarnings   map[string]string
+	available      bool
 }
 
-// New creates a new GeoIP instance.
+// New creates a GeoIP instance.
 func New(cfg Config) *GeoIP {
-	g := &GeoIP{
-		config:        cfg,
-		denyCountries: make(map[string]bool),
-	}
-
-	// Build deny list
-	for _, c := range cfg.DenyCountries {
-		g.denyCountries[c] = true
-	}
-
+	g := &GeoIP{config: cfg, denyCountries: make(map[string]bool), allowCountries: make(map[string]bool), lastUpdated: make(map[string]time.Time), sourceErrors: make(map[string]string), goneWarnings: make(map[string]string)}
+	g.SetCountryPolicy(cfg.DenyCountries, cfg.AllowCountries)
 	return g
 }
 
-// Init initializes GeoIP by loading or downloading databases.
+// Init loads existing data and tries to fetch missing databases. Download and
+// storage failures leave GeoIP unavailable but never prevent application startup.
 func (g *GeoIP) Init(ctx context.Context) error {
-	if !g.config.Enabled {
-		log.Println("GeoIP: disabled")
+	if g.config.Dir == "" {
+		log.Printf("GeoIP: data directory is not configured; lookups are unavailable")
 		return nil
 	}
+	if err := os.MkdirAll(g.config.Dir, 0o755); err != nil {
+		log.Printf("GeoIP: cannot create data directory: %v", err)
+		return nil
+	}
+	g.readLastUpdates()
+	g.loadDatabases()
+	if !g.hasRequiredDatabases() || g.hasStaleDatabase() {
+		if err := g.Update(ctx); err != nil {
+			log.Printf("GeoIP: initial update degraded: %v", err)
+		}
+	}
+	g.loadDatabases()
+	g.readLastUpdates()
+	return nil
+}
 
-	// Ensure directory exists
+func (g *GeoIP) specs() []databaseSpec {
+	return databases
+}
+
+func (g *GeoIP) hasRequiredDatabases() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.asnDB != nil && g.countryDB != nil && g.cityIPv4DB != nil && g.cityIPv6DB != nil
+}
+
+func (g *GeoIP) hasStaleDatabase() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, spec := range databases {
+		stamp := g.lastUpdated[spec.id]
+		if stamp.IsZero() || time.Since(stamp) > staleAfter {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GeoIP) loadDatabases() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	closeReader := func(reader **maxminddb.Reader) {
+		if *reader != nil {
+			if err := (*reader).Close(); err != nil {
+				log.Printf("GeoIP: closing database reader: %v", err)
+			}
+			*reader = nil
+		}
+	}
+	closeReader(&g.asnDB)
+	closeReader(&g.countryDB)
+	closeReader(&g.cityIPv4DB)
+	closeReader(&g.cityIPv6DB)
+	for _, spec := range g.specs() {
+		reader, err := openValidated(filepath.Join(g.config.Dir, spec.filename), spec)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				log.Printf("GeoIP: %s database unavailable: %v", spec.name, err)
+			}
+			continue
+		}
+		switch spec.name {
+		case "ASN":
+			g.asnDB = reader
+		case "Country":
+			g.countryDB = reader
+		case "City IPv4":
+			g.cityIPv4DB = reader
+		case "City IPv6":
+			g.cityIPv6DB = reader
+		}
+	}
+	g.available = g.asnDB != nil || g.countryDB != nil || g.cityIPv4DB != nil || g.cityIPv6DB != nil
+}
+
+// Update downloads and validates each configured database independently.
+// A failed source keeps the current valid database and marks the update degraded.
+func (g *GeoIP) Update(ctx context.Context) error {
 	if g.config.Dir == "" {
 		return fmt.Errorf("GeoIP directory not configured")
 	}
-
-	if err := os.MkdirAll(g.config.Dir, 0755); err != nil {
+	if err := os.MkdirAll(g.config.Dir, 0o755); err != nil {
 		return fmt.Errorf("creating GeoIP directory: %w", err)
 	}
-
-	// Check if databases exist, download if needed
-	needsDownload := false
-	if g.config.ASN && !fileExists(filepath.Join(g.config.Dir, "asn.mmdb")) {
-		needsDownload = true
-	}
-	if g.config.Country && !fileExists(filepath.Join(g.config.Dir, "country.mmdb")) {
-		needsDownload = true
-	}
-	if g.config.City && !fileExists(filepath.Join(g.config.Dir, "city.mmdb")) {
-		needsDownload = true
-	}
-
-	if needsDownload {
-		log.Println("GeoIP: downloading databases...")
-		if err := g.Update(ctx); err != nil {
-			return fmt.Errorf("downloading databases: %w", err)
+	var updateErrors []error
+	for _, spec := range g.specs() {
+		if err := downloadDatabase(ctx, spec, filepath.Join(g.config.Dir, spec.filename)); err != nil {
+			g.recordSourceResult(spec, err)
+			var permanent permanentSourceError
+			if !errors.As(err, &permanent) {
+				updateErrors = append(updateErrors, fmt.Errorf("%s: %w", spec.name, err))
+			}
+			continue
 		}
+		g.recordSourceResult(spec, nil)
+		stamp := time.Now().UTC()
+		if err := writeUpdateMarker(g.config.Dir, spec, stamp); err != nil {
+			updateErrors = append(updateErrors, fmt.Errorf("%s update marker: %w", spec.name, err))
+			continue
+		}
+		g.mu.Lock()
+		g.lastUpdated[spec.id] = stamp
+		g.mu.Unlock()
 	}
+	g.loadDatabases()
+	return errors.Join(updateErrors...)
+}
 
-	// Load databases
-	if err := g.loadDatabases(); err != nil {
-		return fmt.Errorf("loading databases: %w", err)
+func writeUpdateMarker(dir string, spec databaseSpec, stamp time.Time) error {
+	tmp, err := os.CreateTemp(dir, ".geoip-marker-*.tmp")
+	if err != nil {
+		return err
 	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := io.WriteString(tmp, stamp.UTC().Format(time.RFC3339)+"\n"); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, markerPath(dir, spec))
+}
 
-	g.mu.Lock()
-	g.available = true
-	g.mu.Unlock()
+func markerPath(dir string, spec databaseSpec) string {
+	return filepath.Join(dir, spec.id+".last_updated")
+}
 
-	log.Println("GeoIP: initialized successfully")
+func downloadDatabase(ctx context.Context, spec databaseSpec, destination string) error {
+	return downloadDatabaseFrom(ctx, &http.Client{Timeout: 5 * time.Minute}, spec, destination)
+}
+
+func downloadDatabaseFrom(ctx context.Context, client *http.Client, spec databaseSpec, destination string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, spec.url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			log.Printf("GeoIP: closing download response: %v", err)
+		}
+	}()
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return permanentSourceError{statusCode: resp.StatusCode}
+		}
+		return fmt.Errorf("HTTP %s", resp.Status)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(destination), ".geoip-*.mmdb")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	written, copyErr := io.Copy(tmp, io.LimitReader(resp.Body, maxDatabase+1))
+	closeErr := tmp.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if written == 0 || written > maxDatabase {
+		return fmt.Errorf("download size %d is outside the allowed range", written)
+	}
+	reader, err := openValidated(tmpPath, spec)
+	if err != nil {
+		return fmt.Errorf("validating download: %w", err)
+	}
+	if err := reader.Close(); err != nil {
+		return fmt.Errorf("closing validated database: %w", err)
+	}
+	if err := os.Rename(tmpPath, destination); err != nil {
+		return err
+	}
 	return nil
 }
 
-// loadDatabases loads MMDB files into memory.
-func (g *GeoIP) loadDatabases() error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	// Close existing readers
-	if g.asnDB != nil {
-		g.asnDB.Close()
-		g.asnDB = nil
+func openValidated(path string, spec databaseSpec) (*maxminddb.Reader, error) {
+	reader, err := maxminddb.Open(path)
+	if err != nil {
+		return nil, err
 	}
-	if g.countryDB != nil {
-		g.countryDB.Close()
-		g.countryDB = nil
+	metadata := reader.Metadata
+	buildTime := time.Unix(int64(metadata.BuildEpoch), 0)
+	if metadata.DatabaseType != spec.databaseType || metadata.NodeCount == 0 || metadata.NodeCount > 1_000_000_000 ||
+		(metadata.RecordSize != 24 && metadata.RecordSize != 28 && metadata.RecordSize != 32) ||
+		metadata.BuildEpoch == 0 || buildTime.After(time.Now().Add(24*time.Hour)) || buildTime.Before(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		_ = reader.Close()
+		return nil, fmt.Errorf("unexpected or invalid MMDB metadata")
 	}
-	if g.cityDB != nil {
-		g.cityDB.Close()
-		g.cityDB = nil
+	var record map[string]interface{}
+	if err := reader.Lookup(spec.probeIP, &record); err != nil {
+		_ = reader.Close()
+		return nil, fmt.Errorf("known-address lookup failed: %w", err)
 	}
-	if g.whoisDB != nil {
-		g.whoisDB.Close()
-		g.whoisDB = nil
-	}
-
-	var err error
-
-	if g.config.ASN {
-		path := filepath.Join(g.config.Dir, "asn.mmdb")
-		if fileExists(path) {
-			g.asnDB, err = maxminddb.Open(path)
-			if err != nil {
-				log.Printf("GeoIP: failed to load ASN database: %v", err)
-			} else {
-				log.Printf("GeoIP: loaded ASN database")
-			}
-		}
-	}
-
-	if g.config.Country {
-		path := filepath.Join(g.config.Dir, "country.mmdb")
-		if fileExists(path) {
-			g.countryDB, err = maxminddb.Open(path)
-			if err != nil {
-				log.Printf("GeoIP: failed to load country database: %v", err)
-			} else {
-				log.Printf("GeoIP: loaded country database")
-			}
-		}
-	}
-
-	if g.config.City {
-		path := filepath.Join(g.config.Dir, "city.mmdb")
-		if fileExists(path) {
-			g.cityDB, err = maxminddb.Open(path)
-			if err != nil {
-				log.Printf("GeoIP: failed to load city database: %v", err)
-			} else {
-				log.Printf("GeoIP: loaded city database")
-			}
-		}
-	}
-
-	return nil
+	return reader, nil
 }
 
-// Update downloads the latest GeoIP databases.
-func (g *GeoIP) Update(ctx context.Context) error {
-	g.mu.Lock()
-	dir := g.config.Dir
-	g.mu.Unlock()
-
-	if dir == "" {
-		return fmt.Errorf("GeoIP directory not configured")
-	}
-
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("creating GeoIP directory: %w", err)
-	}
-
-	var downloadErrors []error
-
-	// Download ASN database
-	if g.config.ASN {
-		if err := downloadFile(ctx, ASNURL, filepath.Join(dir, "asn.mmdb")); err != nil {
-			downloadErrors = append(downloadErrors, fmt.Errorf("ASN: %w", err))
-		} else {
-			log.Println("GeoIP: downloaded ASN database")
-		}
-	}
-
-	// Download Country database
-	if g.config.Country {
-		if err := downloadFile(ctx, CountryURL, filepath.Join(dir, "country.mmdb")); err != nil {
-			downloadErrors = append(downloadErrors, fmt.Errorf("country: %w", err))
-		} else {
-			log.Println("GeoIP: downloaded Country database")
-		}
-	}
-
-	// Download City database
-	if g.config.City {
-		if err := downloadFile(ctx, CityURL, filepath.Join(dir, "city.mmdb")); err != nil {
-			downloadErrors = append(downloadErrors, fmt.Errorf("city: %w", err))
-		} else {
-			log.Println("GeoIP: downloaded City database")
-		}
-	}
-
-	// Reload databases
-	if err := g.loadDatabases(); err != nil {
-		return fmt.Errorf("reloading databases: %w", err)
-	}
-
-	g.mu.Lock()
-	g.lastUpdate = time.Now()
-	g.available = true
-	g.mu.Unlock()
-
-	if len(downloadErrors) > 0 {
-		return fmt.Errorf("some databases failed to download: %v", downloadErrors)
-	}
-
-	return nil
-}
-
-// Lookup performs a GeoIP lookup for the given IP address.
+// Lookup returns available geographic and ASN data for an IP address.
 func (g *GeoIP) Lookup(ipStr string) (*LookupResult, error) {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	if !g.available {
-		return nil, fmt.Errorf("GeoIP not available")
-	}
-
 	ip := net.ParseIP(ipStr)
 	if ip == nil {
 		return nil, fmt.Errorf("invalid IP address: %s", ipStr)
 	}
-
 	result := &LookupResult{IP: ipStr}
-
-	// ASN lookup
-	if g.asnDB != nil {
+	if isInternalIP(ip) {
+		return result, nil
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if !g.available {
+		return nil, fmt.Errorf("GeoIP not available")
+	}
+	countryPolicyAvailable := false
+	if g.asnDB != nil && ip.To4() != nil {
 		var asn ASNResult
 		if err := g.asnDB.Lookup(ip, &asn); err == nil {
-			result.ASN = asn.Number
-			result.ASNOrg = asn.Organization
+			result.ASN, result.ASNOrg = asn.Number, asn.Organization
 		}
 	}
-
-	// Country lookup
 	if g.countryDB != nil {
 		var country CountryResult
 		if err := g.countryDB.Lookup(ip, &country); err == nil {
-			result.CountryCode = country.CountryCode
-			// Check if country is blocked
-			if g.denyCountries[country.CountryCode] {
-				result.Blocked = true
-			}
+			countryPolicyAvailable = true
+			result.CountryCode = country.Country.ISOCode
 		}
 	}
-
-	// City lookup
-	if g.cityDB != nil {
+	cityDB := g.cityIPv4DB
+	if ip.To4() == nil {
+		cityDB = g.cityIPv6DB
+	}
+	if cityDB != nil {
 		var city CityResult
-		if err := g.cityDB.Lookup(ip, &city); err == nil {
-			if name, ok := city.City.Names["en"]; ok {
-				result.City = name
-			}
-			if len(city.Subdivisions) > 0 {
-				if name, ok := city.Subdivisions[0].Names["en"]; ok {
-					result.Region = name
-				}
-			}
+		if err := cityDB.Lookup(ip, &city); err == nil {
+			result.City, result.Region, result.PostalCode = city.City, city.State1, city.Postcode
 			if result.CountryCode == "" {
-				result.CountryCode = city.Country.ISOCode
+				result.CountryCode = city.CountryCode
 			}
-			result.PostalCode = city.Postal.Code
-			result.Latitude = city.Location.Latitude
-			result.Longitude = city.Location.Longitude
-			result.TimeZone = city.Location.TimeZone
+			result.Latitude, result.Longitude, result.TimeZone = city.Latitude, city.Longitude, city.Timezone
 		}
 	}
-
+	result.Blocked = countryPolicyAvailable && countryBlocked(result.CountryCode, g.denyCountries, g.allowCountries)
 	return result, nil
 }
 
-// IsBlocked checks if an IP's country is in the deny list.
-func (g *GeoIP) IsBlocked(ipStr string) bool {
-	result, err := g.Lookup(ipStr)
-	if err != nil {
-		return false
-	}
-	return result.Blocked
+func isInternalIP(ip net.IP) bool {
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
-// GetCountry returns the country code for an IP address.
+// IsBlocked reports whether an available country lookup matches the deny list.
+func (g *GeoIP) IsBlocked(ipStr string) bool {
+	result, err := g.Lookup(ipStr)
+	return err == nil && result.Blocked
+}
+
+// GetCountry returns the country code, or an empty string when unavailable.
 func (g *GeoIP) GetCountry(ipStr string) string {
 	result, err := g.Lookup(ipStr)
 	if err != nil {
@@ -376,101 +415,160 @@ func (g *GeoIP) GetCountry(ipStr string) string {
 	return result.CountryCode
 }
 
-// IsAvailable returns whether GeoIP is enabled and operational.
+// CountryLookup reports the country result and whether the country database
+// successfully answered the request. An empty code can be a successful unknown.
+func (g *GeoIP) CountryLookup(ipStr string) (string, bool) {
+	ip := net.ParseIP(ipStr)
+	if ip == nil || isInternalIP(ip) {
+		return "", false
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.countryDB == nil {
+		return "", false
+	}
+	var result CountryResult
+	if err := g.countryDB.Lookup(ip, &result); err != nil {
+		return "", false
+	}
+	return strings.ToUpper(strings.TrimSpace(result.Country.ISOCode)), true
+}
+
+// CountryDatabaseAvailable reports whether the country database is loaded.
+func (g *GeoIP) CountryDatabaseAvailable() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.countryDB != nil
+}
+
+// IsAvailable reports whether at least one configured database is loaded.
 func (g *GeoIP) IsAvailable() bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.available
 }
 
-// LastUpdate returns when the databases were last updated.
-func (g *GeoIP) LastUpdate() time.Time {
+// HealthStatus reports each GeoIP database as ok or degraded.
+func (g *GeoIP) HealthStatus() map[string]string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return g.lastUpdate
+	status := map[string]string{
+		"geoip_asn":       databaseStatus(g.asnDB != nil, g.lastUpdated["asn"]),
+		"geoip_country":   databaseStatus(g.countryDB != nil, g.lastUpdated["country"]),
+		"geoip_city_ipv4": databaseStatus(g.cityIPv4DB != nil, g.lastUpdated["city_ipv4"]),
+		"geoip_city_ipv6": databaseStatus(g.cityIPv6DB != nil, g.lastUpdated["city_ipv6"]),
+	}
+	for id := range g.sourceErrors {
+		if _, exists := status["geoip_"+id]; exists {
+			status["geoip_"+id] = "error"
+		}
+	}
+	return status
 }
 
-// SetDenyCountries updates the list of blocked countries.
-func (g *GeoIP) SetDenyCountries(countries []string) {
+func (g *GeoIP) recordSourceResult(spec databaseSpec, err error) {
+	var permanent permanentSourceError
+	if err == nil {
+		g.mu.Lock()
+		delete(g.sourceErrors, spec.id)
+		g.mu.Unlock()
+		return
+	}
+	if !errors.As(err, &permanent) {
+		return
+	}
+	day := time.Now().UTC().Format("2006-01-02")
 	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	g.denyCountries = make(map[string]bool)
-	for _, c := range countries {
-		g.denyCountries[c] = true
+	g.sourceErrors[spec.id] = err.Error()
+	shouldLog := g.goneWarnings[spec.id] != day
+	if shouldLog {
+		g.goneWarnings[spec.id] = day
+	}
+	g.mu.Unlock()
+	if shouldLog {
+		log.Printf("WARN: Data source %s is gone: HTTP %d for %s", spec.id, permanent.statusCode, spec.url)
 	}
 }
 
-// Close closes all database readers.
+func databaseStatus(loaded bool, lastUpdated time.Time) string {
+	if !loaded || lastUpdated.IsZero() || time.Since(lastUpdated) > staleAfter {
+		return "degraded"
+	}
+	return "ok"
+}
+
+// SetDenyCountries replaces the country deny list.
+func (g *GeoIP) SetDenyCountries(countries []string) {
+	g.SetCountryPolicy(countries, g.config.AllowCountries)
+}
+
+// SetCountryPolicy replaces both country lists. A non-empty allow list takes
+// precedence over the deny list, and unknown country codes always fail open.
+func (g *GeoIP) SetCountryPolicy(deny, allow []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.denyCountries = countrySet(deny)
+	g.allowCountries = countrySet(allow)
+	g.config.DenyCountries = append([]string(nil), deny...)
+	g.config.AllowCountries = append([]string(nil), allow...)
+}
+
+func countrySet(countries []string) map[string]bool {
+	set := make(map[string]bool, len(countries))
+	for _, country := range countries {
+		code := strings.ToUpper(strings.TrimSpace(country))
+		if validCountryCode(code) {
+			set[code] = true
+		}
+	}
+	return set
+}
+
+func countryBlocked(code string, deny, allow map[string]bool) bool {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if !validCountryCode(code) {
+		return false
+	}
+	if len(allow) > 0 {
+		return !allow[code]
+	}
+	return deny[code]
+}
+
+func validCountryCode(code string) bool {
+	return len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z'
+}
+
+// Close closes all active database readers.
 func (g *GeoIP) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-
-	if g.asnDB != nil {
-		g.asnDB.Close()
+	var closeErrors []error
+	for _, reader := range []*maxminddb.Reader{g.asnDB, g.countryDB, g.cityIPv4DB, g.cityIPv6DB} {
+		if reader != nil {
+			closeErrors = append(closeErrors, reader.Close())
+		}
 	}
-	if g.countryDB != nil {
-		g.countryDB.Close()
-	}
-	if g.cityDB != nil {
-		g.cityDB.Close()
-	}
-	if g.whoisDB != nil {
-		g.whoisDB.Close()
-	}
-
+	g.asnDB, g.countryDB, g.cityIPv4DB, g.cityIPv6DB = nil, nil, nil, nil
 	g.available = false
-	return nil
+	return errors.Join(closeErrors...)
 }
 
-// downloadFile downloads a file from URL to the given path.
-func downloadFile(ctx context.Context, url, path string) error {
-	// Create request with context
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
+func (g *GeoIP) readLastUpdates() {
+	updates := make(map[string]time.Time, len(databases))
+	for _, spec := range databases {
+		contents, err := os.ReadFile(markerPath(g.config.Dir, spec))
+		if err != nil {
+			continue
+		}
+		stamp, err := time.Parse(time.RFC3339, strings.TrimSpace(string(contents)))
+		if err != nil {
+			log.Printf("GeoIP: invalid %s update marker: %v", spec.id, err)
+			continue
+		}
+		updates[spec.id] = stamp
 	}
-
-	// Create HTTP client with timeout
-	client := &http.Client{
-		Timeout: 5 * time.Minute,
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
-	}
-
-	// Download to temp file first
-	tmpPath := path + ".tmp"
-	out, err := os.Create(tmpPath)
-	if err != nil {
-		return err
-	}
-
-	_, err = io.Copy(out, resp.Body)
-	out.Close()
-	if err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-
-	// Rename to final path
-	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-
-	return nil
-}
-
-// fileExists checks if a file exists.
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+	g.mu.Lock()
+	g.lastUpdated = updates
+	g.mu.Unlock()
 }

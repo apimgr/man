@@ -56,8 +56,9 @@ AI.md; edits to an existing file preserve its own header.
 The loader reads YAML files directly in `server.d/` and reads symlinked files
 through their links; `server.d/` may itself be a symlink. Hidden
 files, backup files, other extensions, and subdirectories are ignored. The
-watcher observes `server.yml`, `server.d/`, `secrets.yml`, and `assets/`; changes
-are re-merged, and malformed files retain their last good content.
+watcher observes `server.yml`, `server.d/`, and `secrets.yml`; changes are
+re-merged, and malformed files retain their last good content. Branding assets
+are stored under `{data_dir}/assets/` and watched for changes.
 
 ### Audit log access
 
@@ -798,7 +799,7 @@ The Privacy API returns structured deployment privacy facts; the HTML Privacy
 page includes the configured extension.
 
 `server.branding.logo`, `server.branding.favicon`, and
-`server.seo.og_image` accept a filename in `{config_dir}/assets/`, an HTTPS
+`server.seo.og_image` accept a filename in `{data_dir}/assets/`, an HTTPS
 URL, or a bounded image data URI. Local files are limited to 2 MiB and must
 use an allowed image extension. Remote images are fetched server-side with
 public-address and redirect validation, a 10 MiB limit, and a 30-second

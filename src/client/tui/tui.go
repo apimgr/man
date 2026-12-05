@@ -1,9 +1,10 @@
 // Package tui provides terminal user interface components using bubbletea.
-// Per PART 33: Client TUI must be professional and fully functional.
+// PART 32 requires the client TUI to be professional and fully functional.
 package tui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/list"
@@ -11,58 +12,110 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/casapps/casman/src/client/api"
+	"github.com/casapps/casman/src/client/logging"
+	"github.com/casapps/casman/src/common/i18n"
+	"github.com/casapps/casman/src/common/theme"
 )
 
 // Styles for the TUI
 var (
 	titleStyle = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("205")).
-			Background(lipgloss.Color("235")).
+			Foreground(lipgloss.Color(theme.TerminalPaletteDark.Primary)).
 			Padding(0, 1)
 
 	infoStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("241"))
+			Foreground(lipgloss.Color(theme.TerminalPaletteDark.Muted))
 
 	selectedStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("205")).
+			Foreground(lipgloss.Color(theme.TerminalPaletteDark.Primary)).
 			Bold(true)
 
 	helpStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("241"))
+			Foreground(lipgloss.Color(theme.TerminalPaletteDark.Muted))
 
 	errorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("196"))
+			Foreground(lipgloss.Color(theme.TerminalPaletteDark.Error))
 
 	borderStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("240"))
+			BorderForeground(lipgloss.Color(theme.TerminalPaletteDark.Border))
 )
+
+// Preferences controls TUI rendering and input behavior.
+type Preferences struct {
+	BinaryName string
+	Version    string
+	Theme      string
+	Mouse      bool
+	Unicode    bool
+	Color      bool
+	Verbose    bool
+	LogFile    string
+	LogLevel   string
+	LogRotate  string
+	LogKeep    string
+}
+
+func applyPreferences(preferences Preferences) {
+	name := theme.ThemeName(preferences.Theme)
+	if name == theme.ThemeAuto {
+		if lipgloss.HasDarkBackground() {
+			name = theme.ThemeDark
+		} else {
+			name = theme.ThemeLight
+		}
+	}
+	palette := theme.GetTerminalPalette(name)
+	if preferences.Color {
+		lipgloss.SetColorProfile(termenv.ANSI256)
+	} else {
+		lipgloss.SetColorProfile(termenv.Ascii)
+	}
+	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(palette.Primary)).Padding(0, 1)
+	infoStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Muted))
+	selectedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Primary)).Bold(true)
+	helpStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Muted))
+	errorStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Error))
+	border := lipgloss.RoundedBorder()
+	if !preferences.Unicode {
+		border = lipgloss.Border{Top: "-", Bottom: "-", Left: "|", Right: "|", TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+"}
+	}
+	borderStyle = lipgloss.NewStyle().Border(border).BorderForeground(lipgloss.Color(palette.Border))
+}
 
 // View states
 type viewState int
 
 const (
-	viewSearch viewState = iota
+	viewHome viewState = iota
+	viewSearch
 	viewResults
 	viewManPage
+	viewInfo
 )
 
 // model is the main TUI model
 type model struct {
-	client    *api.Client
-	width     int
-	height    int
-	state     viewState
-	err       error
-	quitting  bool
-	serverURL string
+	client     *api.Client
+	width      int
+	height     int
+	state      viewState
+	err        error
+	quitting   bool
+	serverURL  string
+	language   string
+	binaryName string
+	version    string
 
 	// Search components
 	searchInput textinput.Model
 	searching   bool
+	queryAction string
+	homeList    list.Model
 
 	// Results components
 	resultsList list.Model
@@ -71,6 +124,8 @@ type model struct {
 	// Man page viewer
 	viewport viewport.Model
 	manPage  *api.ManPage
+	infoText string
+	logger   *logging.Logger
 }
 
 // resultItem implements list.Item for search results
@@ -80,6 +135,16 @@ type resultItem struct {
 	title    string
 	platform string
 }
+
+type commandItem struct {
+	action      string
+	name        string
+	description string
+}
+
+func (i commandItem) Title() string       { return i.name }
+func (i commandItem) Description() string { return i.description }
+func (i commandItem) FilterValue() string { return i.name }
 
 func (i resultItem) Title() string       { return fmt.Sprintf("%s(%s)", i.name, i.section) }
 func (i resultItem) Description() string { return i.title }
@@ -96,13 +161,45 @@ type manPageMsg struct {
 	err  error
 }
 
+type infoMsg struct {
+	content string
+	err     error
+}
+
 // Run starts the TUI application.
 func Run(serverURL, token string) error {
-	client := api.New(serverURL, token)
+	return RunWithClient(api.New(serverURL, token))
+}
+
+// RunWithClient starts the TUI using the caller's configured API client.
+func RunWithClient(client *api.Client) error {
+	return RunWithPreferences(client, Preferences{Theme: "dark", Mouse: true, Unicode: true, Color: theme.ColorEnabled("auto")})
+}
+
+// RunWithPreferences starts the TUI with its configured presentation options.
+func RunWithPreferences(client *api.Client, preferences Preferences) error {
+	if client == nil {
+		return fmt.Errorf("API client is required")
+	}
+	if preferences.Theme == "" {
+		preferences.Theme = "dark"
+	}
+	if preferences.Verbose && preferences.LogLevel == "warn" {
+		preferences.LogLevel = "debug"
+	}
+	var logger *logging.Logger
+	if preferences.LogFile != "" {
+		var err error
+		logger, err = logging.New(preferences.LogFile, preferences.LogLevel, preferences.LogRotate, preferences.LogKeep)
+		if err != nil {
+			return fmt.Errorf("configure CLI logger: %w", err)
+		}
+	}
+	applyPreferences(preferences)
 
 	// Create search input
 	ti := textinput.New()
-	ti.Placeholder = "Search man pages..."
+	ti.Placeholder = tuiText(client.Language, "search_placeholder")
 	ti.Focus()
 	ti.CharLimit = 256
 	ti.Width = 50
@@ -111,25 +208,60 @@ func Run(serverURL, token string) error {
 	delegate := list.NewDefaultDelegate()
 	delegate.Styles.SelectedTitle = selectedStyle
 	l := list.New([]list.Item{}, delegate, 0, 0)
-	l.Title = "Search Results"
+	l.Title = tuiText(client.Language, "results_title_default")
 	l.SetShowStatusBar(false)
 	l.SetShowHelp(false)
+	home := list.New(commandMenuItems(client.Language), list.NewDefaultDelegate(), 0, 0)
+	home.Title = tuiText(client.Language, "home_title")
+	home.SetShowStatusBar(false)
+	home.SetShowHelp(false)
 
 	// Create viewport
 	vp := viewport.New(80, 20)
 
 	m := model{
 		client:      client,
-		serverURL:   serverURL,
-		state:       viewSearch,
+		serverURL:   client.ServerURL,
+		language:    client.Language,
+		binaryName:  preferences.BinaryName,
+		version:     preferences.Version,
+		state:       viewHome,
 		searchInput: ti,
+		homeList:    home,
 		resultsList: l,
 		viewport:    vp,
+		logger:      logger,
 	}
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	options := []tea.ProgramOption{tea.WithAltScreen()}
+	if preferences.Mouse {
+		options = append(options, tea.WithMouseCellMotion())
+	}
+	p := tea.NewProgram(m, options...)
 	_, err := p.Run()
+	if logger != nil {
+		if closeErr := logger.Close(); err == nil {
+			err = closeErr
+		}
+	}
 	return err
+}
+
+func commandMenuItems(language string) []list.Item {
+	return []list.Item{
+		commandItem{action: "man page", name: tuiText(language, "command_name.man"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.man")},
+		commandItem{action: "search", name: tuiText(language, "command_name.search"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.search")},
+		commandItem{action: "whatis", name: tuiText(language, "command_name.whatis"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.whatis")},
+		commandItem{action: "apropos", name: tuiText(language, "command_name.apropos"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.apropos")},
+		commandItem{action: "statistics", name: tuiText(language, "command_name.statistics"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.stats")},
+		commandItem{action: "sections", name: tuiText(language, "command_name.sections"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.sections")},
+		commandItem{action: "platforms", name: tuiText(language, "command_name.platforms"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.platforms")},
+		commandItem{action: "health", name: tuiText(language, "command_name.health"), description: i18n.Translate(language, "cli.interactive_tui_descriptions.command.health")},
+	}
+}
+
+func tuiText(language, key string) string {
+	return i18n.Translate(language, "cli.interactive_tui."+key)
 }
 
 func (m model) Init() tea.Cmd {
@@ -144,32 +276,46 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		// Global key handlers
 		switch msg.String() {
-		case "ctrl+c", "q":
-			if m.state == viewSearch {
+		case "ctrl+c":
+			m.quitting = true
+			return m, tea.Quit
+		case "q":
+			if m.state == viewHome {
 				m.quitting = true
 				return m, tea.Quit
 			}
-			// Go back to search
-			m.state = viewSearch
+			m.state = viewHome
 			m.err = nil
 			return m, nil
 
 		case "esc":
-			switch m.state {
-			case viewResults:
-				m.state = viewSearch
-				m.searchInput.Focus()
-			case viewManPage:
-				m.state = viewResults
-			}
+			m.state = viewHome
+			m.err = nil
 			return m, nil
 
 		case "enter":
 			switch m.state {
+			case viewHome:
+				selected, ok := m.homeList.SelectedItem().(commandItem)
+				if !ok {
+					return m, nil
+				}
+				m.err = nil
+				m.queryAction = selected.action
+				switch m.queryAction {
+				case "man page", "search", "whatis", "apropos":
+					m.searchInput.SetValue("")
+					m.searchInput.Placeholder = tuiText(m.language, "search_prompt")
+					m.searchInput.Focus()
+					m.state = viewSearch
+					return m, textinput.Blink
+				case "statistics", "sections", "platforms", "health":
+					return m, m.loadInfo(m.queryAction)
+				}
 			case viewSearch:
 				if m.searchInput.Value() != "" {
 					m.searching = true
-					return m, m.doSearch(m.searchInput.Value())
+					return m, m.doQuery(m.searchInput.Value())
 				}
 			case viewResults:
 				if len(m.results) > 0 {
@@ -187,15 +333,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resultsList.SetSize(msg.Width-4, msg.Height-8)
 		m.viewport.Width = msg.Width - 4
 		m.viewport.Height = msg.Height - 6
+		m.homeList.SetSize(msg.Width-4, msg.Height-8)
 
 	case searchResultMsg:
 		m.searching = false
 		if msg.err != nil {
+			if m.logger != nil {
+				m.logger.Error("TUI request failed", "error", msg.err.Error())
+			}
 			m.err = msg.err
 			return m, nil
 		}
 		m.results = msg.results
 		m.state = viewResults
+		operation := m.queryAction
+		if operation == "man page" {
+			operation = "man"
+		}
+		m.resultsList.Title = i18n.TranslateFormat(m.language, "cli.interactive_tui.results_title", map[string]string{"operation": resultOperationName(m.language, operation)})
 
 		// Convert to list items
 		items := make([]list.Item, len(msg.results))
@@ -212,6 +367,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case manPageMsg:
 		if msg.err != nil {
+			if m.logger != nil {
+				m.logger.Error("TUI request failed", "error", msg.err.Error())
+			}
 			m.err = msg.err
 			return m, nil
 		}
@@ -223,10 +381,27 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport.SetContent(content)
 		m.viewport.GotoTop()
 		return m, nil
+
+	case infoMsg:
+		if msg.err != nil {
+			if m.logger != nil {
+				m.logger.Error("TUI request failed", "error", msg.err.Error())
+			}
+			m.err = msg.err
+			return m, nil
+		}
+		m.infoText = msg.content
+		m.viewport.SetContent(msg.content)
+		m.viewport.GotoTop()
+		m.state = viewInfo
+		return m, nil
 	}
 
 	// Update current view component
 	switch m.state {
+	case viewHome:
+		m.homeList, cmd = m.homeList.Update(msg)
+		cmds = append(cmds, cmd)
 	case viewSearch:
 		m.searchInput, cmd = m.searchInput.Update(msg)
 		cmds = append(cmds, cmd)
@@ -234,6 +409,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resultsList, cmd = m.resultsList.Update(msg)
 		cmds = append(cmds, cmd)
 	case viewManPage:
+		m.viewport, cmd = m.viewport.Update(msg)
+		cmds = append(cmds, cmd)
+	case viewInfo:
 		m.viewport, cmd = m.viewport.Update(msg)
 		cmds = append(cmds, cmd)
 	}
@@ -249,46 +427,70 @@ func (m model) View() string {
 	var s strings.Builder
 
 	// Header
-	header := titleStyle.Render(" CASMAN - Universal Man Pages ")
+	binaryName, version := m.binaryName, m.version
+	if binaryName == "" {
+		binaryName = "casman-cli"
+	}
+	if version == "" {
+		version = "dev"
+	}
+	header := titleStyle.Render("🚀 " + binaryName + " · 📦 " + version)
 	s.WriteString(header)
 	s.WriteString("\n")
-	s.WriteString(infoStyle.Render(fmt.Sprintf(" Server: %s", m.serverURL)))
+	s.WriteString(infoStyle.Render("📡 Server: " + m.serverURL))
 	s.WriteString("\n\n")
-
-	// Error display
-	if m.err != nil {
-		s.WriteString(errorStyle.Render(fmt.Sprintf("Error: %v", m.err)))
-		s.WriteString("\n\n")
-	}
 
 	// Main content
 	switch m.state {
+	case viewHome:
+		s.WriteString(m.homeList.View())
 	case viewSearch:
 		s.WriteString(m.viewSearch())
 	case viewResults:
 		s.WriteString(m.viewResults())
 	case viewManPage:
 		s.WriteString(m.viewManPage())
+	case viewInfo:
+		s.WriteString(m.viewport.View())
 	}
 
 	// Help
 	s.WriteString("\n")
 	s.WriteString(m.viewHelp())
+	if m.err != nil {
+		s.WriteString("\n")
+		s.WriteString(errorStyle.Render(i18n.TranslateFormat(m.language, "cli.interactive_tui.error_label", map[string]string{"error": m.err.Error()})))
+	}
 
 	return s.String()
+}
+
+func resultOperationName(language, operation string) string {
+	switch operation {
+	case "man":
+		return tuiText(language, "command_name.man")
+	case "search":
+		return tuiText(language, "command_name.search")
+	case "whatis":
+		return tuiText(language, "command_name.whatis")
+	case "apropos":
+		return tuiText(language, "command_name.apropos")
+	default:
+		return i18n.Translate(language, "common.translation_unavailable")
+	}
 }
 
 func (m model) viewSearch() string {
 	var s strings.Builder
 
-	s.WriteString("Search for man pages:\n\n")
+	s.WriteString(tuiText(m.language, "search_heading") + "\n\n")
 	s.WriteString(borderStyle.Render(m.searchInput.View()))
 	s.WriteString("\n\n")
 
 	if m.searching {
-		s.WriteString(infoStyle.Render("Searching..."))
+		s.WriteString(infoStyle.Render(tuiText(m.language, "searching")))
 	} else {
-		s.WriteString(infoStyle.Render("Enter a command name or keyword to search"))
+		s.WriteString(infoStyle.Render(tuiText(m.language, "search_hint")))
 	}
 
 	return s.String()
@@ -296,7 +498,7 @@ func (m model) viewSearch() string {
 
 func (m model) viewResults() string {
 	if len(m.results) == 0 {
-		return infoStyle.Render("No results found. Press Esc to search again.")
+		return infoStyle.Render(tuiText(m.language, "no_results"))
 	}
 
 	return m.resultsList.View()
@@ -304,7 +506,7 @@ func (m model) viewResults() string {
 
 func (m model) viewManPage() string {
 	if m.manPage == nil {
-		return infoStyle.Render("Loading...")
+		return infoStyle.Render(tuiText(m.language, "loading"))
 	}
 
 	return m.viewport.View()
@@ -314,11 +516,15 @@ func (m model) viewHelp() string {
 	var help string
 	switch m.state {
 	case viewSearch:
-		help = "enter: search | q/ctrl+c: quit"
+		help = tuiText(m.language, "help.search")
+	case viewHome:
+		help = tuiText(m.language, "help.home")
 	case viewResults:
-		help = "↑/↓: navigate | enter: view | esc: back | q: quit"
+		help = tuiText(m.language, "help.results")
 	case viewManPage:
-		help = "↑/↓/pgup/pgdn: scroll | esc: back | q: quit"
+		help = tuiText(m.language, "help.man_page")
+	case viewInfo:
+		help = tuiText(m.language, "help.info")
 	}
 	return helpStyle.Render(help)
 }
@@ -334,7 +540,7 @@ func (m model) formatManPage(page *api.ManPage) string {
 
 	// Platform info
 	if page.Platform != "" {
-		s.WriteString(infoStyle.Render(fmt.Sprintf("Platform: %s", page.Platform)))
+		s.WriteString(infoStyle.Render(i18n.TranslateFormat(m.language, "cli.interactive_tui.platform_label", map[string]string{"platform": page.Platform})))
 		s.WriteString("\n\n")
 	}
 
@@ -352,12 +558,12 @@ func (m model) formatManPage(page *api.ManPage) string {
 
 	// See also
 	if len(page.SeeAlso) > 0 {
-		s.WriteString("\n\nSEE ALSO\n")
+		s.WriteString("\n\n" + tuiText(m.language, "see_also") + "\n")
 		for _, sa := range page.SeeAlso {
 			if sa.Section != "" {
-				s.WriteString(fmt.Sprintf("    %s(%s)\n", sa.Name, sa.Section))
+				fmt.Fprintf(&s, "    %s(%s)\n", sa.Name, sa.Section)
 			} else {
-				s.WriteString(fmt.Sprintf("    %s\n", sa.Name))
+				fmt.Fprintf(&s, "    %s\n", sa.Name)
 			}
 		}
 	}
@@ -365,14 +571,141 @@ func (m model) formatManPage(page *api.ManPage) string {
 	return s.String()
 }
 
-// doSearch performs a search query
-func (m model) doSearch(query string) tea.Cmd {
+// doQuery performs the selected query operation.
+func (m model) doQuery(query string) tea.Cmd {
 	return func() tea.Msg {
-		resp, err := m.client.Search(query, "", "", 1)
-		if err != nil {
-			return searchResultMsg{err: err}
+		if m.logger != nil {
+			m.logger.Debug("TUI request", "operation", m.queryAction, "server", m.serverURL)
 		}
-		return searchResultMsg{results: resp.Results}
+		switch m.queryAction {
+		case "man page":
+			name, section := parseManQuery(query)
+			var page *api.ManPage
+			var err error
+			if section != "" {
+				page, err = m.client.GetManPageSection(section, name)
+			} else {
+				page, err = m.client.GetManPage(name)
+			}
+			return manPageMsg{page: page, err: err}
+		case "whatis":
+			results, err := m.client.Whatis(query)
+			return searchResultMsg{results: results, err: err}
+		case "apropos":
+			results, err := m.client.Apropos(query)
+			return searchResultMsg{results: results, err: err}
+		default:
+			resp, err := m.client.Search(query, "", "", 1)
+			if err != nil {
+				return searchResultMsg{err: err}
+			}
+			return searchResultMsg{results: resp.Results}
+		}
+	}
+}
+
+// doSearch preserves the search command helper used by existing callers.
+func (m model) doSearch(query string) tea.Cmd {
+	m.queryAction = "search"
+	return m.doQuery(query)
+}
+
+func parseManQuery(query string) (string, string) {
+	query = strings.TrimSpace(query)
+	if open := strings.LastIndex(query, "("); open > 0 && strings.HasSuffix(query, ")") {
+		return strings.TrimSpace(query[:open]), strings.TrimSpace(query[open+1 : len(query)-1])
+	}
+	fields := strings.Fields(query)
+	if len(fields) == 2 && len(fields[0]) > 0 && fields[0][0] >= '0' && fields[0][0] <= '9' {
+		return fields[1], fields[0]
+	}
+	return query, ""
+}
+
+// loadInfo loads a non-search command and displays its result in the viewport.
+func (m model) loadInfo(action string) tea.Cmd {
+	return func() tea.Msg {
+		if m.logger != nil {
+			m.logger.Debug("TUI request", "operation", action, "server", m.serverURL)
+		}
+		switch action {
+		case "statistics":
+			stats, err := m.client.GetStats()
+			if err != nil {
+				return infoMsg{err: err}
+			}
+			var output strings.Builder
+			fmt.Fprintf(&output, "%s\n\n", tuiText(m.language, "stats.heading"))
+			for _, item := range []struct {
+				key   string
+				count int
+			}{
+				{key: "stats.pages", count: stats.TotalPages},
+				{key: "stats.sections", count: stats.TotalSections},
+				{key: "stats.platforms", count: stats.TotalPlatforms},
+				{key: "stats.languages", count: stats.TotalLanguages},
+			} {
+				fmt.Fprintln(&output, i18n.TranslateFormat(m.language, "cli.interactive_tui."+item.key, map[string]string{"count": i18n.FormatInteger(item.count, m.language)}))
+			}
+			for _, heading := range []struct {
+				name   string
+				values map[string]int
+			}{
+				{name: tuiText(m.language, "stats.by_section"), values: stats.BySection},
+				{name: tuiText(m.language, "stats.by_platform"), values: stats.ByPlatform},
+			} {
+				if len(heading.values) == 0 {
+					continue
+				}
+				keys := make([]string, 0, len(heading.values))
+				for key := range heading.values {
+					keys = append(keys, key)
+				}
+				sort.Strings(keys)
+				fmt.Fprintf(&output, "\n%s\n", heading.name)
+				for _, key := range keys {
+					fmt.Fprintf(&output, "%s  %s\n", key, i18n.FormatInteger(heading.values[key], m.language))
+				}
+			}
+			return infoMsg{content: output.String()}
+		case "sections":
+			sections, err := m.client.GetSections()
+			if err != nil {
+				return infoMsg{err: err}
+			}
+			var output strings.Builder
+			fmt.Fprintf(&output, "%s\n\n", tuiText(m.language, "sections_heading"))
+			for _, section := range sections {
+				fmt.Fprintf(&output, "%s  %s (%s)\n", section.ID, section.Name, i18n.FormatInteger(section.Count, m.language))
+				if section.Description != "" {
+					fmt.Fprintf(&output, "    %s\n", section.Description)
+				}
+			}
+			return infoMsg{content: output.String()}
+		case "platforms":
+			platforms, err := m.client.GetPlatforms()
+			if err != nil {
+				return infoMsg{err: err}
+			}
+			var output strings.Builder
+			fmt.Fprintf(&output, "%s\n\n", tuiText(m.language, "platforms_heading"))
+			for _, platform := range platforms {
+				fmt.Fprintf(&output, "%s  %s (%s)\n", platform.ID, platform.Name, i18n.FormatInteger(platform.Count, m.language))
+			}
+			return infoMsg{content: output.String()}
+		case "health":
+			healthy, err := m.client.HealthCheck()
+			if err != nil {
+				return infoMsg{err: err}
+			}
+			status := tuiText(m.language, "health.degraded")
+			if healthy {
+				status = tuiText(m.language, "health.healthy")
+			}
+			return infoMsg{content: i18n.TranslateFormat(m.language, "cli.interactive_tui.health.status", map[string]string{"status": status})}
+		default:
+			return infoMsg{err: fmt.Errorf("%s", i18n.TranslateFormat(m.language, "cli.interactive_tui.unsupported_action", map[string]string{"action": action}))}
+		}
 	}
 }
 

@@ -2,17 +2,532 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/casapps/casman/src/common/httputil"
+	"github.com/casapps/casman/src/common/i18n"
+	"github.com/casapps/casman/src/config"
+	"github.com/casapps/casman/src/i2p"
+	"github.com/casapps/casman/src/metrics"
+	"github.com/casapps/casman/src/server/blocklist"
+	serverlogging "github.com/casapps/casman/src/server/logging"
+	"github.com/casapps/casman/src/server/requestinfo"
+	servertemplate "github.com/casapps/casman/src/server/template"
+	"github.com/casapps/casman/src/swagger"
+	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 )
+
+type allowlistedContextKey struct{}
+type baseURLPrefixContextKey struct{}
+
+// IsAllowlisted reports whether the request IP matched server.security.allowlist.
+func IsAllowlisted(ctx context.Context) bool {
+	value, _ := ctx.Value(allowlistedContextKey{}).(bool)
+	return value
+}
+
+// IPAccessMiddleware marks allowlisted requests and rejects permanent IP
+// blocks. The allowlist takes precedence when the configured networks overlap.
+func IPAccessMiddleware(configProvider func() *config.Config) func(http.Handler) http.Handler {
+	return IPAccessMiddlewareWithBlockManager(configProvider, nil, nil)
+}
+
+func IPAccessMiddlewareWithBlockManager(configProvider func() *config.Config, blocks *IPBlockManager, securityLogger func(serverlogging.SecurityEvent) error) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var security config.ServerSecurityConfig
+			if configProvider != nil {
+				if cfg := configProvider(); cfg != nil {
+					security = cfg.Server.Security
+				}
+			}
+			ip, ok := clientIPAddr(r)
+			if !ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			allowlisted := ipMatchesConfiguredNetworks(ip, security.Allowlist)
+			if allowlisted {
+				r = r.WithContext(context.WithValue(r.Context(), allowlistedContextKey{}, true))
+			}
+			if !allowlisted && ipMatchesConfiguredNetworks(ip, security.BlockedIPs) {
+				writeRequestError(w, r, http.StatusForbidden, "FORBIDDEN", "Access denied")
+				return
+			}
+			if !allowlisted && blocks != nil {
+				if _, blocked := blocks.IsBlocked(ip.String(), time.Now()); blocked {
+					writeRequestError(w, r, http.StatusForbidden, "FORBIDDEN", "Access denied")
+					return
+				}
+				cfg := securityConfig(configProvider)
+				class, classLimit := requestFloodClassLimit(r, cfg)
+				abuse := cfg.Server.Security.AbuseDetection
+				window, _ := time.ParseDuration(abuse.RequestFlood.Window)
+				blockDuration, _ := time.ParseDuration(abuse.RequestFlood.BlockDuration)
+				autoBlock := abuse.AutoBlockIP == nil || *abuse.AutoBlockIP
+				blocked, triggered, err := blocks.ObserveRequest(ip.String(), class, classLimit, cfg.Server.RateLimit.GlobalBurst, abuse.RequestFlood.Multiplier, window, blockDuration, autoBlock, time.Now())
+				if err != nil {
+					log.Printf("WARN: request flood block could not be persisted: %v", err)
+				}
+				if triggered && securityLogger != nil {
+					details := map[string]string{"request_class": class, "multiplier": fmt.Sprint(abuse.RequestFlood.Multiplier), "window": abuse.RequestFlood.Window}
+					if blocked.ExpiresAt != nil {
+						details["block_duration"] = time.Until(*blocked.ExpiresAt).Round(time.Second).String()
+					}
+					event := serverlogging.SecurityEvent{Name: "abuse.request_flood", RemoteIP: ip.String(), Endpoint: r.URL.Path, Reason: "request_flood", Details: details}
+					if err := securityLogger(event); err != nil {
+						log.Printf("WARN: request flood audit could not be recorded: %v", err)
+					}
+					if blocked.IP != "" {
+						blockDetails := map[string]string{"reason": blocked.Reason, "duration": abuse.RequestFlood.BlockDuration}
+						if err := securityLogger(serverlogging.SecurityEvent{Name: "security.ip_blocked", RemoteIP: ip.String(), Endpoint: r.URL.Path, Reason: "request_flood", Details: blockDetails}); err != nil {
+							log.Printf("WARN: IP block audit could not be recorded: %v", err)
+						}
+					}
+				}
+				if blocked.IP != "" {
+					writeRequestError(w, r, http.StatusForbidden, "FORBIDDEN", "Access denied")
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// BlocklistMiddleware rejects requests matching configured IP or domain lists.
+func BlocklistMiddleware(manager *blocklist.Manager, configProvider func() *config.Config, securityLogger func(serverlogging.SecurityEvent) error) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if manager == nil || IsAllowlisted(r.Context()) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			cfg := securityConfig(configProvider)
+			policy := cfg.Server.Security.Blocklists
+			if !policy.Enabled {
+				next.ServeHTTP(w, r)
+				return
+			}
+			matched := ""
+			if ip, ok := clientIPAddr(r); ok {
+				matched, _ = manager.MatchIP(ip)
+			}
+			if matched == "" {
+				for _, value := range requestDomainTargets(r, cfg.Server.Limits.MaxBodySizeBytes()) {
+					if matched, _ = manager.MatchDomain(value); matched != "" {
+						break
+					}
+				}
+			}
+			if matched == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if policy.LogBlocked && securityLogger != nil {
+				event := serverlogging.SecurityEvent{Name: "security.blocklist_blocked", RemoteIP: clientIP(r), Endpoint: r.URL.Path, Reason: "blocklist", Details: map[string]string{"source": matched}}
+				if err := securityLogger(event); err != nil {
+					log.Printf("WARN: blocklist security event could not be recorded: %v", err)
+				}
+			}
+			if policy.Action == "drop" {
+				if hijacker, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hijacker.Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+				return
+			}
+			message := policy.RejectMessage
+			if message == "" {
+				message = i18n.Translate(i18n.LangFromRequest(r), "errors.forbidden")
+			}
+			writeRequestError(w, r, http.StatusForbidden, "FORBIDDEN", message)
+		})
+	}
+}
+
+func requestDomainTargets(r *http.Request, maxBody int64) []string {
+	var targets []string
+	for key, values := range r.URL.Query() {
+		lower := strings.ToLower(key)
+		if strings.Contains(lower, "email") || strings.Contains(lower, "url") {
+			targets = append(targets, values...)
+		}
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		targets = append(targets, origin)
+	} else if referer := r.Header.Get("Referer"); referer != "" {
+		targets = append(targets, referer)
+	}
+	if r.Body == nil || r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return targets
+	}
+	if maxBody <= 0 {
+		maxBody = 2 << 20
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
+	if err != nil || int64(len(body)) > maxBody {
+		return targets
+	}
+	contentType, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if strings.EqualFold(contentType, "application/json") || strings.HasSuffix(strings.ToLower(contentType), "+json") {
+		var value any
+		if json.Unmarshal(body, &value) == nil {
+			var walk func(any)
+			walk = func(node any) {
+				switch typed := node.(type) {
+				case map[string]any:
+					for key, child := range typed {
+						if text, ok := child.(string); ok && (strings.Contains(strings.ToLower(key), "email") || strings.Contains(strings.ToLower(key), "url")) {
+							targets = append(targets, text)
+						} else {
+							walk(child)
+						}
+					}
+				case []any:
+					for _, child := range typed {
+						walk(child)
+					}
+				}
+			}
+			walk(value)
+		}
+	} else if strings.EqualFold(contentType, "application/x-www-form-urlencoded") {
+		if values, err := url.ParseQuery(string(body)); err == nil {
+			for key, entries := range values {
+				if strings.Contains(strings.ToLower(key), "email") || strings.Contains(strings.ToLower(key), "url") {
+					targets = append(targets, entries...)
+				}
+			}
+		}
+	} else if strings.EqualFold(contentType, "multipart/form-data") && params["boundary"] != "" {
+		reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		for {
+			part, err := reader.NextPart()
+			if err != nil {
+				break
+			}
+			name := strings.ToLower(part.FormName())
+			if strings.Contains(name, "email") || strings.Contains(name, "url") {
+				value, _ := io.ReadAll(io.LimitReader(part, maxBody+1))
+				targets = append(targets, string(value))
+			}
+			_ = part.Close()
+		}
+	}
+	return targets
+}
+
+func securityConfig(configProvider func() *config.Config) *config.Config {
+	if configProvider != nil {
+		if cfg := configProvider(); cfg != nil {
+			return cfg
+		}
+	}
+	return &config.Config{}
+}
+
+func requestFloodClassLimit(r *http.Request, cfg *config.Config) (string, int) {
+	if strings.HasSuffix(r.URL.Path, "/healthz") || r.URL.Path == "/healthz" {
+		return "health", cfg.Server.RateLimit.Health.Requests
+	}
+	if isSafeMethod(r.Method) {
+		return "read", cfg.Server.RateLimit.Read.Requests
+	}
+	return "write", cfg.Server.RateLimit.Write.Requests
+}
+
+func ipMatchesConfiguredNetworks(ip netip.Addr, entries []config.IPNetworkEntry) bool {
+	if ip.Is4In6() {
+		ip = ip.Unmap()
+	}
+	for _, entry := range entries {
+		prefix, err := netip.ParsePrefix(entry.CIDR)
+		if err == nil && prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// MetricsMiddleware records completed HTTP traffic without counting liveness
+// probes or metrics scrapes, which otherwise distort both measurements.
+func MetricsMiddleware(m *metrics.Metrics) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if m == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if requestinfo.TorCircuitID(r.Context()) != "" {
+				m.RecordTorRequest()
+			}
+			if isMetricsExcludedPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			started := time.Now()
+			m.IncActiveRequests()
+			defer m.DecActiveRequests()
+			wrapped := chiMiddleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			next.ServeHTTP(wrapped, r)
+			status := wrapped.Status()
+			if status == 0 {
+				status = http.StatusOK
+			}
+			m.RecordHTTPRequest(r.Method, r.URL.Path, status, time.Since(started), r.ContentLength, int64(wrapped.BytesWritten()))
+		})
+	}
+}
+
+// AccessLogMiddleware records completed HTTP requests after sanitization and
+// suppresses successful health probes in the shared log manager.
+func AccessLogMiddleware(manager *serverlogging.Manager) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if manager == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			started := time.Now()
+			wrapped := chiMiddleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			next.ServeHTTP(wrapped, r)
+			status := wrapped.Status()
+			if status == 0 {
+				status = http.StatusOK
+			}
+			latency := time.Since(started)
+			tlsVersion := ""
+			if r.TLS != nil {
+				tlsVersion = fmt.Sprintf("0x%04x", r.TLS.Version)
+			}
+			event := serverlogging.AccessEvent{
+				Time: time.Now(), RemoteIP: clientIP(r), Method: r.Method,
+				Path: r.URL.Path, Query: redactDebugQuery(r.URL.RawQuery),
+				Protocol: r.Proto, Status: status, Bytes: wrapped.BytesWritten(),
+				Latency: latency, UserAgent: r.UserAgent(), Referer: redactDebugURL(r.Referer()),
+				RequestID: GetRequestID(r), Host: r.Host, TLSVersion: tlsVersion,
+				Country: GetCountry(r),
+			}
+			if err := manager.LogAccess(event); err != nil {
+				log.Printf("WARNING: access log write failed: %v", err)
+			}
+		})
+	}
+}
+
+// MaxBodySizeMiddlewareProvider applies the current configured request-body
+// limit so a hot reload affects new requests without restarting the server.
+func MaxBodySizeMiddlewareProvider(maxBytes func() int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			limit := int64(10 * 1024 * 1024)
+			if maxBytes != nil {
+				if configured := maxBytes(); configured > 0 {
+					limit = configured
+				}
+			}
+			if r.ContentLength > limit {
+				writeRequestError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Request body too large")
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// DatabaseMaintenanceMiddleware keeps the read surface available while a
+// database migration is pending and rejects state-changing requests.
+func DatabaseMaintenanceMiddleware(degraded func() bool) func(http.Handler) http.Handler {
+	return DatabaseMaintenanceMiddlewareWithTransition(degraded, nil)
+}
+
+func DatabaseMaintenanceMiddlewareWithTransition(degraded func() bool, transition func(entered bool, since, ended time.Time)) func(http.Handler) http.Handler {
+	return DatabaseMaintenanceMiddlewareWithReason(degraded, nil, transition)
+}
+
+func DatabaseMaintenanceMiddlewareWithReason(degraded func() bool, reasonProvider func() string, transition func(entered bool, since, ended time.Time)) func(http.Handler) http.Handler {
+	return DatabaseMaintenanceMiddlewareWithReadPolicy(degraded, reasonProvider, nil, transition)
+}
+
+func DatabaseMaintenanceMiddlewareWithReadPolicy(degraded func() bool, reasonProvider func() string, allowRead func(*http.Request) bool, transition func(entered bool, since, ended time.Time)) func(http.Handler) http.Handler {
+	return DatabaseMaintenanceMiddlewareWithReadPolicyAndHealing(degraded, reasonProvider, allowRead, nil, transition)
+}
+
+func DatabaseMaintenanceMiddlewareWithReadPolicyAndHealing(degraded func() bool, reasonProvider func() string, allowRead func(*http.Request) bool, selfHealing func(reason string) bool, transition func(entered bool, since, ended time.Time)) func(http.Handler) http.Handler {
+	return databaseMaintenanceMiddleware(degraded, reasonProvider, allowRead, nil, selfHealing, transition)
+}
+
+func DatabaseMaintenanceMiddlewareWithRequestPolicyAndHealing(degraded func() bool, reasonProvider func() string, allowRequest func(*http.Request) bool, selfHealing func(reason string) bool, transition func(entered bool, since, ended time.Time)) func(http.Handler) http.Handler {
+	return databaseMaintenanceMiddleware(degraded, reasonProvider, func(*http.Request) bool { return false }, allowRequest, selfHealing, transition)
+}
+
+func databaseMaintenanceMiddleware(degraded func() bool, reasonProvider func() string, allowRead, allowRequest func(*http.Request) bool, selfHealing func(reason string) bool, transition func(entered bool, since, ended time.Time)) func(http.Handler) http.Handler {
+	var stateMu sync.Mutex
+	initialized := false
+	wasDegraded := false
+	var since time.Time
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			isDegraded := degraded != nil && degraded()
+			reason := "database_schema_migration"
+			if reasonProvider != nil {
+				if configuredReason := strings.TrimSpace(reasonProvider()); configuredReason != "" {
+					reason = configuredReason
+				}
+			}
+			var entered bool
+			var transitionSince time.Time
+			var transitionEnded time.Time
+			stateMu.Lock()
+			if !initialized {
+				initialized = true
+				wasDegraded = isDegraded
+				if isDegraded {
+					since = time.Now().UTC()
+					entered = true
+					transitionSince = since
+				}
+			} else if isDegraded != wasDegraded {
+				wasDegraded = isDegraded
+				if isDegraded {
+					since = time.Now().UTC()
+					entered = true
+					transitionSince = since
+				} else {
+					transitionSince = since
+					transitionEnded = time.Now().UTC()
+					since = time.Time{}
+				}
+			}
+			stateMu.Unlock()
+			if entered && transition != nil {
+				transition(true, transitionSince, time.Time{})
+			} else if !transitionSince.IsZero() && !transitionEnded.IsZero() && transition != nil {
+				transition(false, transitionSince, transitionEnded)
+			}
+			readRequest := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
+			healthRequest := isMaintenanceHealthPath(r.URL.Path)
+			readAllowed := allowRead == nil || allowRead(r)
+			requestAllowed := allowRequest != nil && allowRequest(r)
+			if !isDegraded || healthRequest || requestAllowed || readRequest && readAllowed {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			selfHealingEnabled := selfHealing == nil || selfHealing(reason)
+			if reason == "database_sync" {
+				w.Header().Set("Retry-After", "5")
+			} else if selfHealingEnabled {
+				w.Header().Set("Retry-After", "30")
+			} else {
+				w.Header().Del("Retry-After")
+			}
+			w.Header().Set("X-Maintenance-Mode", "true")
+			w.Header().Set("X-Maintenance-Reason", reason)
+			writeMaintenanceErrorWithReason(w, r, reason, selfHealingEnabled)
+		})
+	}
+}
+
+func isMaintenanceHealthPath(path string) bool {
+	return path == "/healthz" || path == "/server/healthz" || path == "/api/healthz" || strings.HasSuffix(path, "/server/healthz")
+}
+
+func writeMaintenanceErrorWithReason(w http.ResponseWriter, r *http.Request, reason string, selfHealingState ...bool) {
+	message := i18n.Translate(i18n.LangFromRequest(r), "errors.service_unavailable")
+	selfHealing := true
+	if len(selfHealingState) > 0 {
+		selfHealing = selfHealingState[0]
+	}
+	details := map[string]any{"reason": reason, "self_healing": selfHealing}
+	path := ""
+	if r != nil && r.URL != nil {
+		path = r.URL.Path
+	}
+	if isMCPRequestPath(path) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": nil,
+			"error": map[string]any{"code": -32000, "message": message, "data": details},
+		})
+		return
+	}
+	if isGraphQLRoutePath(path) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"errors": []map[string]any{{"message": message, "extensions": map[string]any{"code": "MAINTENANCE", "details": details}}},
+		})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok": false, "error": "MAINTENANCE", "message": message, "details": details,
+	})
+}
+
+func isMetricsExcludedPath(path string) bool {
+	if path == "/healthz" || path == "/server/healthz" || path == "/api/healthz" || (strings.HasPrefix(path, "/api/") && strings.HasSuffix(path, "/healthz")) {
+		return true
+	}
+	return isMetricsEndpointPath(path)
+}
+
+// RobotsDirectiveMiddleware fails closed for routes that are not public HTML.
+func RobotsDirectiveMiddleware(forceNoIndex bool) func(http.Handler) http.Handler {
+	return RobotsDirectiveMiddlewareProvider(func() bool { return forceNoIndex })
+}
+
+// RobotsDirectiveMiddlewareProvider reads the current noindex policy per request.
+func RobotsDirectiveMiddlewareProvider(forceNoIndex func() bool) func(http.Handler) http.Handler {
+	return RobotsDirectiveMiddlewareWithConfigProvider(forceNoIndex, nil)
+}
+
+// RobotsDirectiveMiddlewareWithConfigProvider evaluates registered pages against current config.
+func RobotsDirectiveMiddlewareWithConfigProvider(forceNoIndex func() bool, configProvider func() *config.Config) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var cfg *config.Config
+			if configProvider != nil {
+				cfg = configProvider()
+			}
+			if forceNoIndex != nil && forceNoIndex() || !servertemplate.IsPublicIndexablePath(r.URL.Path, cfg) {
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			} else {
+				w.Header().Set("X-Robots-Tag", "index, follow")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
 
 // ResponseFormat indicates the preferred response format.
 type ResponseFormat string
@@ -28,6 +543,8 @@ type contextKey string
 
 const responseFormatKey contextKey = "responseFormat"
 
+const secureRequestHeader = "X-Internal-Request-Secure"
+
 // GetResponseFormat retrieves the preferred response format from context.
 func GetResponseFormat(r *http.Request) ResponseFormat {
 	if format, ok := r.Context().Value(responseFormatKey).(ResponseFormat); ok {
@@ -39,53 +556,225 @@ func GetResponseFormat(r *http.Request) ResponseFormat {
 // ContentNegotiationMiddleware determines response format from Accept header.
 // Per PART 14: HTML for browsers, text for CLI, JSON for API clients.
 func ContentNegotiationMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Set Vary header for content negotiation caching per AI.md PART 14
-		w.Header().Set("Vary", "Accept")
+	return ContentNegotiationMiddlewareWithRegistry(nil)(next)
+}
 
-		format := negotiateFormat(r)
-		ctx := context.WithValue(r.Context(), responseFormatKey, format)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+// ContentNegotiationMiddlewareWithRegistry carries route contracts through to
+// the text serializer so primary fields and binary responses follow the same
+// operation metadata as OpenAPI, discovery, and MCP.
+func ContentNegotiationMiddlewareWithRegistry(registry *swagger.RouteRegistry) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			isMCP := isMCPContentNegotiationPath(r.URL.Path)
+			isMetrics := isMetricsEndpointPath(r.URL.Path)
+			isBrowserReport := isBrowserReportPath(r.URL.Path)
+			if !isMCP {
+				// Set Vary header for content negotiation caching per AI.md PART 14.
+				w.Header().Set("Vary", "Accept, User-Agent")
+			}
+			format := FormatJSON
+			if !isMCP && !isBrowserReport {
+				format = negotiateFormat(r)
+			}
+			isAPI := strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp"
+			textSuffix := isAPI && !isMCP && !isMetrics && strings.HasSuffix(r.URL.Path, ".txt")
+			if textSuffix {
+				requestURL := *r.URL
+				requestURL.Path = strings.TrimSuffix(requestURL.Path, ".txt")
+				requestURL.RawPath = strings.TrimSuffix(requestURL.RawPath, ".txt")
+				r = r.Clone(r.Context())
+				r.URL = &requestURL
+			}
+			var route *swagger.Route
+			if isAPI && !isMCP && !isMetrics {
+				if matched, ok := registry.Lookup(r.Method, r.URL.Path); ok {
+					route = &matched
+				}
+			}
+			if textSuffix && route != nil && route.Binary != "" {
+				buffer := &apiTextResponseWriter{underlying: w, request: r, route: route}
+				writeCanonicalAPIError(buffer, r, http.StatusNotFound, "NOT_FOUND", "Binary routes do not have a text representation")
+				buffer.finish()
+				return
+			}
+			ctx := context.WithValue(r.Context(), responseFormatKey, format)
+			r = r.WithContext(ctx)
+			if !isAPI && !isMCP && !isBrowserReport && format == FormatJSON && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				if r.URL.Path == "/server/preferences/tokens" {
+					writeFrontendJSONNotAcceptable(w, r, r.Method)
+					return
+				}
+				if apiPath, matched, ok := pairedAPIPath(registry, r.Method, r.URL.Path); ok && !isManPageJSONExport(r.URL.Path) && matched.Binary == "" && !matched.Internal {
+					requestURL := *r.URL
+					requestURL.Path = apiPath
+					requestURL.RawPath = ""
+					request := r.Clone(r.Context())
+					request.URL = &requestURL
+					next.ServeHTTP(w, request)
+					return
+				}
+				buffer := &frontendJSONResponseWriter{underlying: w, request: r}
+				next.ServeHTTP(buffer, r)
+				buffer.finish()
+				return
+			}
+			if isAPI && !isMCP && !isMetrics && !isBrowserReport && format == FormatText {
+				buffer := &apiTextResponseWriter{underlying: w, request: r, route: route}
+				next.ServeHTTP(buffer, r)
+				buffer.finish()
+				return
+			}
+			if !isAPI && !isMCP && !isBrowserReport && format == FormatText {
+				buffer := &frontendTextResponseWriter{underlying: w, request: r}
+				next.ServeHTTP(buffer, r)
+				buffer.finish()
+				return
+			}
+			if !isAPI && !isMCP && !isBrowserReport && format == FormatHTML && httputil.IsTextBrowser(r) {
+				buffer := &frontendNoJSResponseWriter{underlying: w, request: r}
+				next.ServeHTTP(buffer, r)
+				buffer.finish()
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func isManPageJSONExport(path string) bool {
+	return strings.HasPrefix(path, "/man/") && strings.HasSuffix(path, ".json")
+}
+
+func pairedAPIPath(registry *swagger.RouteRegistry, method, frontendPath string) (string, swagger.Route, bool) {
+	pairedPath := frontendPath
+	switch frontendPath {
+	case "/":
+		pairedPath = "/homepage"
+	case "/healthz":
+		pairedPath = "/server/healthz"
+	case "/server/docs/swagger":
+		pairedPath = "/server/swagger"
+	case "/server/docs/graphql":
+		pairedPath = "/server/graphql"
+	}
+	for _, route := range registry.Routes() {
+		prefix := versionedAPIPrefix(route.Path)
+		if prefix == "" {
+			continue
+		}
+		candidate := prefix + pairedPath
+		if matched, ok := registry.Lookup(method, candidate); ok {
+			return candidate, matched, true
+		}
+	}
+	return "", swagger.Route{}, false
+}
+
+func versionedAPIPrefix(path string) string {
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(parts) < 2 || parts[0] != "api" || !isAPIVersionSegment(parts[1]) {
+		return ""
+	}
+	return "/" + parts[0] + "/" + parts[1]
+}
+
+func writeFrontendJSONNotAcceptable(w http.ResponseWriter, r *http.Request, method string) {
+	w.Header().Del("Content-Length")
+	w.Header().Del("Content-Encoding")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNotAcceptable)
+	if method != http.MethodHead {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": false, "error": "NOT_ACCEPTABLE",
+			"message": i18n.Translate(i18n.LangFromRequest(r), "errors.not_acceptable"),
+		})
+	}
+}
+
+func isMetricsEndpointPath(path string) bool {
+	for _, prefix := range []string{"/metrics", "/server/metrics", "/api/metrics"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	parts := strings.Split(path, "/")
+	return len(parts) >= 5 && parts[1] == "api" && isAPIVersionSegment(parts[2]) && parts[3] == "server" && parts[4] == "metrics"
+}
+
+func isAPIVersionSegment(value string) bool {
+	if len(value) < 2 || value[0] != 'v' {
+		return false
+	}
+	for _, char := range value[1:] {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // negotiateFormat determines the preferred response format.
 func negotiateFormat(r *http.Request) ResponseFormat {
-	accept := r.Header.Get("Accept")
-	userAgent := r.Header.Get("User-Agent")
-
-	// Check for explicit format query parameter
-	if q := r.URL.Query().Get("format"); q != "" {
-		switch strings.ToLower(q) {
-		case "json":
-			return FormatJSON
-		case "text", "txt", "plain":
-			return FormatText
-		case "html":
-			return FormatHTML
-		}
-	}
-
-	// API paths always return JSON
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	isAPI := strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp"
+	if isMCPContentNegotiationPath(r.URL.Path) {
 		return FormatJSON
 	}
 
+	// An API .txt suffix is an explicit format request and takes precedence.
+	if isAPI && strings.HasSuffix(r.URL.Path, ".txt") {
+		return FormatText
+	}
+
+	// Keep the legacy format query on frontend routes only; API routes use the
+	// documented suffix, Accept, client-detection, and default priority.
+	if !isAPI {
+		if q := r.URL.Query().Get("format"); q != "" {
+			switch strings.ToLower(q) {
+			case "json":
+				return FormatJSON
+			case "text", "txt", "plain":
+				return FormatText
+			case "html":
+				return FormatHTML
+			}
+		}
+	}
+
 	// Check Accept header
-	accept = strings.ToLower(accept)
+	if isAPI {
+		if httputil.RequestAcceptsMediaType(r, "application/json") {
+			return FormatJSON
+		}
+		if httputil.RequestAcceptsMediaType(r, "text/plain") {
+			return FormatText
+		}
+		// Unsupported media types are not explicit choices for API routes.
+		// Client detection or the browser default decides their representation.
+		if httputil.IsNonInteractiveClient(r) || httputil.IsTextBrowser(r) || r.UserAgent() == "" {
+			return FormatText
+		}
+		return FormatJSON
+	}
 
 	// Explicit JSON request
-	if strings.Contains(accept, "application/json") {
+	if httputil.RequestAcceptsMediaType(r, "application/json") {
 		return FormatJSON
 	}
 
 	// Explicit text request
-	if strings.Contains(accept, "text/plain") {
+	if httputil.RequestAcceptsMediaType(r, "text/plain") {
 		return FormatText
+	}
+	if httputil.IsOurCLIClient(r) {
+		return FormatJSON
+	}
+	if httputil.IsTextBrowser(r) {
+		return FormatHTML
 	}
 
 	// CLI tools (curl, wget, httpie) without browser user-agent
-	if isCLIClient(userAgent) && !strings.Contains(accept, "text/html") {
+	if httputil.IsNonInteractiveClient(r) && !httputil.RequestAcceptsMediaType(r, "text/html") {
 		return FormatText
 	}
 
@@ -94,21 +783,6 @@ func negotiateFormat(r *http.Request) ResponseFormat {
 }
 
 // isCLIClient checks if the User-Agent indicates a CLI tool.
-func isCLIClient(ua string) bool {
-	ua = strings.ToLower(ua)
-	cliTools := []string{
-		"curl", "wget", "httpie", "fetch", "aria2",
-		"libwww-perl", "python-requests", "go-http-client",
-		"java/", "node-fetch", "axios",
-	}
-	for _, tool := range cliTools {
-		if strings.Contains(ua, tool) {
-			return true
-		}
-	}
-	return false
-}
-
 // PathSecurityMiddleware normalizes paths and blocks traversal attempts.
 // This middleware MUST be first in the chain - before auth, before routing.
 // See AI.md PART 5 for details.
@@ -126,7 +800,7 @@ func PathSecurityMiddleware(next http.Handler) http.Handler {
 		if strings.Contains(original, "..") ||
 			strings.Contains(rawPath, "..") ||
 			strings.Contains(strings.ToLower(rawPath), "%2e") {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
+			writeRequestError(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid request path")
 			return
 		}
 
@@ -162,6 +836,9 @@ func URLNormalizeMiddleware(next http.Handler) http.Handler {
 		if len(p) > 1 && strings.HasSuffix(p, "/") {
 			// Build canonical URL without trailing slash
 			canonical := strings.TrimSuffix(p, "/")
+			if prefix, ok := r.Context().Value(baseURLPrefixContextKey{}).(string); ok && prefix != "" && prefix != "/" {
+				canonical = prefix + canonical
+			}
 			if r.URL.RawQuery != "" {
 				canonical += "?" + r.URL.RawQuery
 			}
@@ -173,29 +850,283 @@ func URLNormalizeMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// BaseURLPrefixMiddleware routes requests mounted below the configured public
+// URL prefix while keeping internal route registrations origin-relative.
+func BaseURLPrefixMiddleware(prefix func() string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			configured := "/"
+			if prefix != nil {
+				if value, err := config.NormalizeBaseURL(prefix()); err == nil {
+					configured = value
+				}
+			}
+			if configured == "/" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if r.URL.Path != configured && !strings.HasPrefix(r.URL.Path, configured+"/") {
+				http.NotFound(w, r)
+				return
+			}
+			clone := r.Clone(context.WithValue(r.Context(), baseURLPrefixContextKey{}, configured))
+			urlCopy := *r.URL
+			urlCopy.Path = strings.TrimPrefix(r.URL.Path, configured)
+			if urlCopy.Path == "" {
+				urlCopy.Path = "/"
+			}
+			urlCopy.RawPath = ""
+			clone.URL = &urlCopy
+			next.ServeHTTP(w, clone)
+		})
+	}
+}
+
 // SecurityHeadersMiddleware adds security headers to all responses.
 // See AI.md PART 11 for details.
 func SecurityHeadersMiddleware(next http.Handler) http.Handler {
+	return SecurityHeadersMiddlewareWithReportURLBuilder(next, "v1", func(r *http.Request, path string) string {
+		scheme := "http"
+		if r.TLS != nil || isForwardedHTTPS(r) {
+			scheme = "https"
+		}
+		return (&url.URL{Scheme: scheme, Host: r.Host, Path: path}).String()
+	})
+}
+
+// SecurityHeadersMiddlewareWithReportURLBuilder uses the server's trusted
+// origin resolver for Reporting API endpoints.
+func SecurityHeadersMiddlewareWithReportURLBuilder(next http.Handler, apiVersion string, buildURL func(*http.Request, string) string) http.Handler {
+	return SecurityHeadersMiddlewareWithConfigProvider(next, apiVersion, buildURL, nil)
+}
+
+// SecurityHeadersMiddlewareWithConfigProvider applies the current web header
+// policy and resolves public report URLs through the configured origin policy.
+func SecurityHeadersMiddlewareWithConfigProvider(next http.Handler, apiVersion string, buildURL func(*http.Request, string) string, configProvider func() *config.Config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Security headers per AI.md PART 11
+		settings := defaultSecurityHeaderConfig()
+		var current *config.Config
+		if configProvider != nil {
+			current = configProvider()
+			if current != nil && current.Sources != nil {
+				settings = current.Web
+			}
+		}
+		if current != nil && requestinfo.TorCircuitID(r.Context()) == "" && !i2p.IsI2PRequest(r) {
+			contactCaptcha := current.Server.Pages.Contact
+			switch contactCaptcha.Captcha {
+			case "recaptcha":
+				settings.CSP.ScriptSrcExtra, settings.CSP.ScriptSrcOverride = appendCSPHosts(settings.CSP.ScriptSrcExtra, settings.CSP.ScriptSrcOverride, "https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/")
+				settings.CSP.FrameSrcExtra, settings.CSP.FrameSrcOverride = appendCSPHosts(settings.CSP.FrameSrcExtra, settings.CSP.FrameSrcOverride, "https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/")
+				settings.CSP.ConnectSrcExtra, settings.CSP.ConnectSrcOverride = appendCSPHosts(settings.CSP.ConnectSrcExtra, settings.CSP.ConnectSrcOverride, "https://www.google.com/recaptcha/")
+			case "hcaptcha":
+				settings.CSP.ScriptSrcExtra, settings.CSP.ScriptSrcOverride = appendCSPHosts(settings.CSP.ScriptSrcExtra, settings.CSP.ScriptSrcOverride, "https://js.hcaptcha.com https://hcaptcha.com https://*.hcaptcha.com")
+				settings.CSP.FrameSrcExtra, settings.CSP.FrameSrcOverride = appendCSPHosts(settings.CSP.FrameSrcExtra, settings.CSP.FrameSrcOverride, "https://hcaptcha.com https://*.hcaptcha.com")
+				settings.CSP.ConnectSrcExtra, settings.CSP.ConnectSrcOverride = appendCSPHosts(settings.CSP.ConnectSrcExtra, settings.CSP.ConnectSrcOverride, "https://hcaptcha.com https://*.hcaptcha.com")
+			}
+		}
+		// Security headers per AI.md PART 11.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("X-XSS-Protection", "1; mode=block")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("X-Permitted-Cross-Domain-Policies", settings.Headers.CrossDomainPolicies)
+		if settings.Headers.OriginAgentCluster {
+			w.Header().Set("Origin-Agent-Cluster", "?1")
+		}
+		w.Header().Set("Cross-Origin-Opener-Policy", settings.Headers.COOP)
+		w.Header().Set("Cross-Origin-Embedder-Policy", settings.Headers.COEP)
+		w.Header().Set("Cross-Origin-Resource-Policy", settings.Headers.CORP)
+		w.Header().Set("Permissions-Policy", "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=(), autoplay=(self), encrypted-media=(self), fullscreen=(self), payment=(self), picture-in-picture=(self), publickey-credentials-get=(self), storage-access=(self)")
+		if settings.Headers.DNSPrefetchControl == "off" || settings.Headers.DNSPrefetchControl == "on" {
+			w.Header().Set("X-DNS-Prefetch-Control", settings.Headers.DNSPrefetchControl)
+		}
 
-		// Permissions Policy per AI.md
-		w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+		if strings.TrimSpace(apiVersion) == "" {
+			apiVersion = "v1"
+		}
+		defaultPath := "/api/" + apiVersion + "/server/reports/default"
+		nelPath := "/api/" + apiVersion + "/server/reports/nel"
+		if buildURL == nil {
+			buildURL = func(r *http.Request, path string) string {
+				scheme := "http"
+				if r.TLS != nil || isForwardedHTTPS(r) {
+					scheme = "https"
+				}
+				return (&url.URL{Scheme: scheme, Host: r.Host, Path: path}).String()
+			}
+		}
+		defaultURL := buildURL(r, defaultPath)
+		nelURL := buildURL(r, nelPath)
+		cspURL := buildURL(r, "/api/"+apiVersion+"/server/reports/csp")
+		endpoints := []string{"default=" + strconv.Quote(defaultURL)}
+		reportTo := []json.RawMessage{}
+		defaultGroup, _ := json.Marshal(map[string]any{"group": "default", "max_age": 10886400, "endpoints": []map[string]string{{"url": defaultURL}}})
+		reportTo = append(reportTo, defaultGroup)
+		if settings.Headers.NEL.Enabled && settings.Headers.NEL.MaxAgeSeconds > 0 {
+			endpoints = append(endpoints, "nel="+strconv.Quote(nelURL))
+			nelGroup, _ := json.Marshal(map[string]any{"group": "nel", "max_age": 10886400, "endpoints": []map[string]string{{"url": nelURL}}})
+			reportTo = append(reportTo, nelGroup)
+			nel := map[string]any{"report_to": "nel", "max_age": settings.Headers.NEL.MaxAgeSeconds, "failure_fraction": settings.Headers.NEL.SampleRate}
+			if settings.Headers.NEL.IncludeSubdomains {
+				nel["include_subdomains"] = true
+			}
+			nelJSON, _ := json.Marshal(nel)
+			w.Header().Set("NEL", string(nelJSON))
+		}
+		w.Header().Set("Reporting-Endpoints", strings.Join(endpoints, ", "))
+		w.Header().Set("Report-To", strings.Join(rawMessagesToStrings(reportTo), ", "))
 
-		// Content Security Policy (relaxed for development)
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' unpkg.com; style-src 'self' 'unsafe-inline' unpkg.com; img-src 'self' data:; font-src 'self' data:; connect-src 'self'")
+		secure := !i2p.IsI2PRequest(r) && r.TLS != nil || (!i2p.IsI2PRequest(r) && requestinfo.TorCircuitID(r.Context()) == "" && isForwardedHTTPS(r))
+		if settings.CSP.Enabled {
+			policy := buildContentSecurityPolicy(settings.CSP, r, buildURL, secure, cspURL)
+			if policy != "" {
+				name := "Content-Security-Policy"
+				mode := settings.CSP.Mode
+				if current != nil && current.Server.Mode == "development" && current.Sources["web.csp.mode"] == "" {
+					mode = "report-only"
+				}
+				if mode == "report-only" {
+					name = "Content-Security-Policy-Report-Only"
+				}
+				w.Header().Set(name, policy)
+			}
+		}
 
-		// HSTS header when using HTTPS per AI.md PART 11
-		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		// Forwarded protocol headers are honored only from trusted original peers.
+		secure = secure && requestinfo.TorCircuitID(r.Context()) == ""
+		if secure {
+			r.Header.Set(secureRequestHeader, "true")
+			if settings.HSTS.Enabled && settings.HSTS.MaxAgeSeconds > 0 {
+				value := "max-age=" + strconv.FormatInt(settings.HSTS.MaxAgeSeconds, 10)
+				if settings.HSTS.IncludeSubdomains {
+					value += "; includeSubDomains"
+				}
+				if settings.HSTS.Preload {
+					value += "; preload"
+				}
+				w.Header().Set("Strict-Transport-Security", value)
+			}
+		} else {
+			r.Header.Set(secureRequestHeader, "false")
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func appendCSPHosts(extra, override, hosts string) (string, string) {
+	updatedOverride := strings.TrimSpace(override)
+	if updatedOverride != "" {
+		updatedOverride = strings.TrimSpace(updatedOverride + " " + hosts)
+	}
+	return strings.TrimSpace(extra + " " + hosts), updatedOverride
+}
+
+func defaultSecurityHeaderConfig() config.WebConfig {
+	return config.WebConfig{
+		HSTS: config.WebHSTSConfig{Enabled: true, MaxAgeSeconds: 63072000, IncludeSubdomains: true, Preload: true},
+		CSP:  config.WebCSPConfig{Enabled: true, Mode: "enforce", ReportsEnabled: true, ReportsSampleRate: 1},
+		Headers: config.WebHeadersConfig{
+			COOP: "unsafe-none", COEP: "unsafe-none", CORP: "cross-origin", OriginAgentCluster: true,
+			CrossDomainPolicies: "none", HonorSecGPC: true, SecFetchValidation: true, ServerTimingInDebugOnly: true,
+			ClearSiteData: config.ClearSiteDataConfig{OnTokenRevocation: true, OnConsentWithdrawal: true},
+			NEL:           config.WebNELConfig{Enabled: true, MaxAgeSeconds: 2592000, IncludeSubdomains: true, SampleRate: 1},
+		},
+	}
+}
+
+func rawMessagesToStrings(values []json.RawMessage) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		result = append(result, string(value))
+	}
+	return result
+}
+
+func buildContentSecurityPolicy(cfg config.WebCSPConfig, r *http.Request, buildURL func(*http.Request, string) string, secure bool, cspURL string) string {
+	torRequest := requestinfo.TorCircuitID(r.Context()) != ""
+	i2pRequest := i2p.IsI2PRequest(r)
+	connectOrigins := []string{}
+	if buildURL != nil {
+		if origin, err := url.Parse(buildURL(r, "/")); err == nil && origin.IsAbs() && origin.Host != "" {
+			connectOrigins = append(connectOrigins, origin.Scheme+"://"+origin.Host)
+		}
+	}
+	definitions := []struct {
+		name, base, extra, override string
+	}{
+		{"default-src", "'self'", cfg.DefaultSrcExtra, cfg.DefaultSrcOverride},
+		{"script-src", "'self'", cfg.ScriptSrcExtra, cfg.ScriptSrcOverride},
+		{"style-src", "'self' 'unsafe-inline'", cfg.StyleSrcExtra, cfg.StyleSrcOverride},
+		{"img-src", "'self' data: blob:", cfg.ImgSrcExtra, cfg.ImgSrcOverride},
+		{"font-src", "'self' data:", cfg.FontSrcExtra, cfg.FontSrcOverride},
+		{"connect-src", "'self' " + strings.Join(connectOrigins, " "), cfg.ConnectSrcExtra, cfg.ConnectSrcOverride},
+		{"media-src", "'self' blob:", cfg.MediaSrcExtra, cfg.MediaSrcOverride},
+		{"worker-src", "'self' blob:", cfg.WorkerSrcExtra, cfg.WorkerSrcOverride},
+		{"manifest-src", "'self'", cfg.ManifestSrcExtra, cfg.ManifestSrcOverride},
+		{"frame-src", "'self'", cfg.FrameSrcExtra, cfg.FrameSrcOverride},
+		{"frame-ancestors", "'self'", cfg.FrameAncestorsExtra, cfg.FrameAncestorsOverride},
+		{"base-uri", "'self'", cfg.BaseURISrcExtra, cfg.BaseURIOverride},
+		{"form-action", "'self'", cfg.FormActionExtra, cfg.FormActionOverride},
+		{"object-src", "'none'", cfg.ObjectSrcExtra, cfg.ObjectSrcOverride},
+	}
+	if !torRequest && !i2pRequest {
+		definitions[3].base += " https:"
+		definitions[4].base += " https:"
+	}
+	policy := make([]string, 0, len(definitions)+4)
+	for _, definition := range definitions {
+		base := safeCSPValue(definition.base)
+		extra := safeCSPValue(definition.extra)
+		override := safeCSPValue(definition.override)
+		value := base
+		if override != "" {
+			value = override
+		} else if extra != "" {
+			value += " " + extra
+		}
+		policy = append(policy, definition.name+" "+strings.Join(strings.Fields(value), " "))
+	}
+	if cfg.ReportsEnabled {
+		policy = append(policy, "report-to default", "report-uri "+cspURL)
+	}
+	if secure && !torRequest && !i2pRequest {
+		policy = append(policy, "upgrade-insecure-requests")
+	}
+	return strings.Join(policy, "; ")
+}
+
+func safeCSPValue(value string) string {
+	if strings.ContainsAny(value, ";\r\n\x00") {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+func isForwardedHTTPS(r *http.Request) bool {
+	peer := requestinfo.OriginalPeer(r.Context())
+	if peer == "" {
+		peer = r.RemoteAddr
+	}
+	trusted := requestinfo.IsTrustedProxy(r.Context())
+	if !requestinfo.HasTrustedProxyDecision(r.Context()) {
+		peerAddress, valid := normalizeProxyIP(peer)
+		trusted = valid && isDefaultTrustedAddress(peerAddress)
+	}
+	if !trusted {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]), "https") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Ssl")), "on") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Front-End-Https")), "on") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Url-Scheme")), "https")
 }
 
 // RequestIDMiddleware handles X-Request-ID headers per AI.md PART 11.
@@ -242,21 +1173,68 @@ func GetRequestID(r *http.Request) string {
 // CORSMiddleware handles CORS for API requests.
 // See AI.md PART 14 for details.
 func CORSMiddleware(next http.Handler) http.Handler {
+	return CORSMiddlewareWithConfig(next, nil)
+}
+
+// CORSMiddlewareWithConfig applies the configured cross-origin allow-list.
+func CORSMiddlewareWithConfig(next http.Handler, cfg *config.CORSConfig) http.Handler {
+	return CORSMiddlewareWithConfigProvider(next, func() *config.CORSConfig { return cfg })
+}
+
+// CORSMiddlewareWithConfigProvider reads the current CORS policy per request.
+func CORSMiddlewareWithConfigProvider(next http.Handler, configProvider func() *config.CORSConfig) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-
-		// Allow all origins for API
-		if origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		origins := []string{"*"}
+		allowCredentials := false
+		maxAge := 86400
+		var cfg *config.CORSConfig
+		if configProvider != nil {
+			cfg = configProvider()
 		}
-
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, Authorization, X-Requested-With")
+		if cfg != nil {
+			if len(cfg.AllowedOrigins) > 0 {
+				origins = cfg.AllowedOrigins
+			}
+			allowCredentials = cfg.AllowCredentials
+			if cfg.MaxAge > 0 {
+				maxAge = cfg.MaxAge
+			}
+		}
+		origin := r.Header.Get("Origin")
+		allowed, wildcard := false, false
+		allowListConfigured := false
+		for _, candidate := range origins {
+			if candidate == "" {
+				continue
+			}
+			allowListConfigured = true
+			if candidate == "*" {
+				allowed, wildcard = true, true
+			}
+			if candidate == origin && origin != "" {
+				allowed = true
+			}
+		}
+		if allowListConfigured && !wildcard {
+			w.Header().Add("Vary", "Origin")
+		}
+		if allowed {
+			if wildcard {
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			} else {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				if allowCredentials {
+					w.Header().Set("Access-Control-Allow-Credentials", "true")
+				}
+			}
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, X-Requested-With, Authorization, X-CSRF-Token, X-XSRF-Token, MCP-Protocol-Version, Mcp-Method, Mcp-Name")
+			w.Header().Set("Access-Control-Max-Age", strconv.Itoa(maxAge))
+		}
 
 		// Handle preflight
 		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 
@@ -270,7 +1248,7 @@ func RecoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if err := recover(); err != nil {
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				writeRequestError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -290,12 +1268,33 @@ func CacheControlMiddleware(next http.Handler) http.Handler {
 
 // RateLimiter implements in-memory rate limiting per AI.md PART 11.
 type RateLimiter struct {
-	mu       sync.RWMutex
-	counters map[string]*rateLimitEntry
-	limits   map[string]rateLimitConfig
+	mu              sync.RWMutex
+	counters        map[string]*rateLimitEntry
+	limits          map[string]rateLimitConfig
+	identityKey     []byte
+	ownerIdentifier func(*http.Request) string
+	credentialID    func(*http.Request) string
+	backend         rateLimitBackend
+	backendWarn     sync.Once
+	metrics         *metrics.Metrics
+	securityLogger  func(serverlogging.SecurityEvent) error
+}
+
+// SetSecurityLogger routes rate-limit events to the configured security log.
+func (rl *RateLimiter) SetSecurityLogger(logger func(serverlogging.SecurityEvent) error) {
+	if rl != nil {
+		rl.securityLogger = logger
+	}
+}
+
+type rateLimitBackend interface {
+	AllowRateLimit(key string, limit int, window time.Duration, now time.Time) (bool, int, time.Time, error)
+	RateLimitExceeded(key string, limit int, window time.Duration, now time.Time) (bool, time.Time, error)
+	CleanupRateLimits(before time.Time) error
 }
 
 type rateLimitEntry struct {
+	limitType   string
 	count       int
 	windowStart time.Time
 }
@@ -313,10 +1312,16 @@ func NewRateLimiter() *RateLimiter {
 			// Per AI.md PART 11 defaults
 			"login":          {limit: 5, window: 15 * time.Minute},
 			"password_reset": {limit: 3, window: time.Hour},
-			"api_auth":       {limit: 100, window: time.Minute},
-			"api_unauth":     {limit: 20, window: time.Minute},
+			"api_auth":       {limit: 120, window: time.Minute},
+			"api_unauth":     {limit: 120, window: time.Minute},
 			"registration":   {limit: 5, window: time.Hour},
 			"upload":         {limit: 10, window: time.Hour},
+			"strict":         {limit: 10, window: 15 * time.Minute},
+			"read":           {limit: 120, window: time.Minute},
+			"write":          {limit: 10, window: time.Minute},
+			"health":         {limit: 120, window: time.Minute},
+			"auth_failures":  {limit: 5, window: 15 * time.Minute},
+			"global_burst":   {limit: 240, window: time.Minute},
 		},
 	}
 
@@ -326,6 +1331,118 @@ func NewRateLimiter() *RateLimiter {
 	return rl
 }
 
+func (rl *RateLimiter) SetLimit(limitType string, limit int, window time.Duration) {
+	if limit < 1 || window <= 0 {
+		return
+	}
+	rl.mu.Lock()
+	rl.limits[limitType] = rateLimitConfig{limit: limit, window: window}
+	rl.mu.Unlock()
+}
+
+func (rl *RateLimiter) SetOwnerIdentifier(resolve func(*http.Request) string) {
+	rl.ownerIdentifier = resolve
+}
+
+func (rl *RateLimiter) SetCredentialIdentifier(resolve func(*http.Request) string) {
+	rl.credentialID = resolve
+}
+
+func (rl *RateLimiter) SetBackend(backend rateLimitBackend) {
+	rl.mu.Lock()
+	rl.backend = backend
+	rl.mu.Unlock()
+}
+
+type remoteOfflineRateLimitState interface {
+	RemoteOffline() bool
+}
+
+func rateLimitBackendAvailable(backend rateLimitBackend) bool {
+	if backend == nil {
+		return false
+	}
+	remote, ok := backend.(remoteOfflineRateLimitState)
+	return !ok || !remote.RemoteOffline()
+}
+
+// SetIdentityKey supplies the installation secret used to pseudonymize
+// identities before storing rate-limit counters.
+func (rl *RateLimiter) SetIdentityKey(key []byte) {
+	rl.mu.Lock()
+	rl.identityKey = append(rl.identityKey[:0], key...)
+	rl.mu.Unlock()
+}
+
+func (rl *RateLimiter) counterKey(limitType, identifier string) string {
+	rl.mu.RLock()
+	key := append([]byte(nil), rl.identityKey...)
+	rl.mu.RUnlock()
+	mac := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(mac, "%s:%s", limitType, identifier)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// SetMetrics connects bounded request outcomes to the metrics registry.
+func (rl *RateLimiter) SetMetrics(collector *metrics.Metrics) {
+	rl.mu.Lock()
+	rl.metrics = collector
+	rl.mu.Unlock()
+}
+
+func (rl *RateLimiter) recordMetric(limitType, identifier string, allowed bool) {
+	rl.mu.RLock()
+	collector := rl.metrics
+	rl.mu.RUnlock()
+	if collector == nil {
+		return
+	}
+	limit := "per_ip"
+	switch {
+	case limitType == "global_burst":
+		limit = "global"
+	case strings.HasPrefix(identifier, "owner:") || strings.HasPrefix(identifier, "token:"):
+		limit = "per_user"
+	}
+	status := "allowed"
+	if !allowed {
+		status = "limited"
+	}
+	collector.RecordRateLimitRequest(limit, status)
+}
+
+// Exceeded reports whether a key has reached its configured limit without
+// consuming another request.
+func (rl *RateLimiter) Exceeded(limitType, identifier string) (bool, time.Time) {
+	key := rl.counterKey(limitType, identifier)
+	rl.mu.RLock()
+	cfg, ok := rl.limits[limitType]
+	backend := rl.backend
+	entry := rl.counters[key]
+	rl.mu.RUnlock()
+	if !ok {
+		return false, time.Time{}
+	}
+	if rateLimitBackendAvailable(backend) {
+		exceeded, resetTime, err := backend.RateLimitExceeded(key, cfg.limit, cfg.window, time.Now())
+		if err == nil {
+			if exceeded {
+				rl.recordMetric(limitType, identifier, false)
+			}
+			return exceeded, resetTime
+		}
+		rl.backendWarn.Do(func() { log.Printf("WARNING: rate limit database unavailable; using in-memory counters: %v", err) })
+	}
+	if entry == nil || time.Since(entry.windowStart) > cfg.window {
+		return false, time.Time{}
+	}
+	exceeded := entry.count >= cfg.limit
+	if exceeded {
+		rl.recordMetric(limitType, identifier, false)
+	}
+	return exceeded, entry.windowStart.Add(cfg.window)
+}
+
 // cleanup periodically removes expired rate limit entries.
 func (rl *RateLimiter) cleanup() {
 	ticker := time.NewTicker(5 * time.Minute)
@@ -333,9 +1450,7 @@ func (rl *RateLimiter) cleanup() {
 		rl.mu.Lock()
 		now := time.Now()
 		for key, entry := range rl.counters {
-			// Find the limit for this key type
-			keyType := rl.getKeyType(key)
-			cfg, ok := rl.limits[keyType]
+			cfg, ok := rl.limits[entry.limitType]
 			if !ok {
 				cfg = rl.limits["api_unauth"]
 			}
@@ -343,26 +1458,60 @@ func (rl *RateLimiter) cleanup() {
 				delete(rl.counters, key)
 			}
 		}
+		backend := rl.backend
+		retention := rateLimitRetentionHorizon(rl.limits)
 		rl.mu.Unlock()
+		if backend != nil {
+			if err := backend.CleanupRateLimits(now.Add(-retention)); err != nil {
+				rl.backendWarn.Do(func() { log.Printf("WARNING: rate limit database cleanup failed: %v", err) })
+			}
+		}
 	}
 }
 
-func (rl *RateLimiter) getKeyType(key string) string {
-	parts := strings.Split(key, ":")
-	if len(parts) > 1 {
-		return parts[0]
+func rateLimitRetentionHorizon(limits map[string]rateLimitConfig) time.Duration {
+	longest := time.Duration(0)
+	for _, limit := range limits {
+		if limit.window > longest {
+			longest = limit.window
+		}
 	}
-	return "api_unauth"
+	horizon := 48 * time.Hour
+	if twiceLongest := 2 * longest; twiceLongest > horizon {
+		horizon = twiceLongest
+	}
+	return horizon
 }
 
 // Allow checks if a request should be allowed.
 // Returns (allowed, remaining, resetTime).
-func (rl *RateLimiter) Allow(limitType, identifier string) (bool, int, time.Time) {
-	key := fmt.Sprintf("%s:%s", limitType, identifier)
+func (rl *RateLimiter) Allow(limitType, identifier string) (allowed bool, remaining int, resetTime time.Time) {
+	key := rl.counterKey(limitType, identifier)
+	defer func() {
+		rl.recordMetric(limitType, identifier, allowed)
+	}()
 
+	rl.mu.RLock()
 	cfg, ok := rl.limits[limitType]
+	backend := rl.backend
+	rl.mu.RUnlock()
 	if !ok {
-		cfg = rl.limits["api_unauth"]
+		rl.mu.RLock()
+		cfg, ok = rl.limits["api_unauth"]
+		rl.mu.RUnlock()
+		if !ok {
+			cfg = rateLimitConfig{limit: 20, window: time.Minute}
+		}
+	}
+	if rateLimitBackendAvailable(backend) {
+		backendAllowed, backendRemaining, backendReset, err := backend.AllowRateLimit(key, cfg.limit, cfg.window, time.Now())
+		if err == nil {
+			rl.mu.Lock()
+			rl.counters[key] = &rateLimitEntry{limitType: limitType, count: cfg.limit - backendRemaining, windowStart: time.Now()}
+			rl.mu.Unlock()
+			return backendAllowed, backendRemaining, backendReset
+		}
+		rl.backendWarn.Do(func() { log.Printf("WARNING: rate limit database unavailable; using in-memory counters: %v", err) })
 	}
 
 	rl.mu.Lock()
@@ -374,6 +1523,7 @@ func (rl *RateLimiter) Allow(limitType, identifier string) (bool, int, time.Time
 	if !exists || now.Sub(entry.windowStart) > cfg.window {
 		// New window
 		rl.counters[key] = &rateLimitEntry{
+			limitType:   limitType,
 			count:       1,
 			windowStart: now,
 		}
@@ -382,11 +1532,12 @@ func (rl *RateLimiter) Allow(limitType, identifier string) (bool, int, time.Time
 
 	if entry.count >= cfg.limit {
 		resetTime := entry.windowStart.Add(cfg.window)
+		entry.count++
 		return false, 0, resetTime
 	}
 
 	entry.count++
-	remaining := cfg.limit - entry.count
+	remaining = cfg.limit - entry.count
 	return true, remaining, entry.windowStart.Add(cfg.window)
 }
 
@@ -395,9 +1546,8 @@ func (rl *RateLimiter) Allow(limitType, identifier string) (bool, int, time.Time
 // read it without re-running the lookup.
 const geoCountryKey contextKey = "geoCountry"
 
-// GetCountry returns the country code resolved by GeoIPMiddleware, or "" if
-// the middleware did not run for this request (geoip disabled, healthz path,
-// private IP, or lookup miss).
+// GetCountry returns the country code resolved by GeoIPMiddleware, or "" when
+// the path is excluded, the address is private, or a country is unavailable.
 func GetCountry(r *http.Request) string {
 	if v, ok := r.Context().Value(geoCountryKey).(string); ok {
 		return v
@@ -405,27 +1555,78 @@ func GetCountry(r *http.Request) string {
 	return ""
 }
 
+// GeoIPContentRestrictions returns the content IDs denied for this request.
+func GeoIPContentRestrictions(r *http.Request) map[string]struct{} {
+	if r == nil {
+		return nil
+	}
+	return requestinfo.GeoIPContentRestrictions(r.Context())
+}
+
 // geoIPSource is the subset of *geoip.GeoIP the middleware needs. Defined
 // as an interface so tests can stub it without importing the geoip package.
 type geoIPSource interface {
 	IsAvailable() bool
 	GetCountry(ip string) string
+	CountryLookup(ip string) (string, bool)
+	CountryDatabaseAvailable() bool
 	IsBlocked(ip string) bool
 }
 
-// GeoIPMiddleware enforces deny_countries (AI.md PART 20) and stashes the
+// GeoIPMiddleware enforces request-country policy (AI.md PART 19) and stashes the
 // resolved country code in the request context for audit logging. The
 // lookup is skipped for the /healthz, /metrics, /static, and well-known
 // paths so monitoring and ACME challenges are never blocked, and for
 // private/loopback addresses where geoip cannot return a country anyway.
 func GeoIPMiddleware(g geoIPSource) func(http.Handler) http.Handler {
+	return GeoIPMiddlewareWithSecurityLogger(g, nil)
+}
+
+func GeoIPMiddlewareWithSecurityLogger(g geoIPSource, securityLogger func(serverlogging.SecurityEvent) error) func(http.Handler) http.Handler {
+	return GeoIPPolicyMiddleware(g, nil, nil, securityLogger)
+}
+
+// GeoIPPolicyMiddleware applies request-country policy and stores the resolved
+// country for logs and downstream content filtering.
+func GeoIPPolicyMiddleware(g geoIPSource, configProvider func() *config.Config, torAddress func() string, securityLogger func(serverlogging.SecurityEvent) error) func(http.Handler) http.Handler {
+	var countryUnavailableWarning sync.Once
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if g == nil || !g.IsAvailable() {
+			allowlisted := IsAllowlisted(r.Context())
+			if skipGeoIPPath(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if skipGeoIPPath(r.URL.Path) {
+			geoConfig := &config.GeoIPConfig{UnknownBehavior: "allow", TorBehavior: "allow"}
+			if configProvider != nil {
+				if current := configProvider(); current != nil && current.Server.GeoIP != nil {
+					geoConfig = current.Server.GeoIP
+				}
+			}
+			if (len(geoConfig.DenyCountries) != 0 || len(geoConfig.AllowCountries) != 0 || len(geoConfig.ContentRestrictions) != 0) && (g == nil || !g.CountryDatabaseAvailable()) {
+				countryUnavailableWarning.Do(func() {
+					log.Printf("WARNING: GeoIP country policy is configured but the country database is unavailable; country blocking and content restrictions are temporarily skipped")
+				})
+			}
+			torRequest := torAddress != nil && hostMatchesOnion(r.Host, torAddress())
+			if torRequest {
+				r = r.WithContext(requestinfo.WithTorRequest(r.Context()))
+				if geoConfig.TorBehavior == "deny" {
+					logGeoIPBlock(securityLogger, r, "tor", "geoip_tor_denied")
+					writeRequestError(w, r, http.StatusForbidden, "FORBIDDEN", "Access denied for this request network")
+					return
+				}
+				if g != nil && g.IsAvailable() && g.CountryDatabaseAvailable() {
+					r = withGeoContentRestrictions(r, geoConfig.ContentRestrictions, "TOR")
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			if allowlisted && len(geoConfig.ContentRestrictions) == 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if g == nil || !g.IsAvailable() {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -434,23 +1635,88 @@ func GeoIPMiddleware(g geoIPSource) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if g.IsBlocked(ip) {
-				http.Error(w, "Forbidden: access denied for your country", http.StatusForbidden)
+			country, lookupSucceeded := g.CountryLookup(ip)
+			if !lookupSucceeded {
+				next.ServeHTTP(w, r)
 				return
 			}
-			country := g.GetCountry(ip)
+			blocked := !allowlisted && (country == "" && geoConfig.UnknownBehavior == "deny" || country != "" && g.IsBlocked(ip))
+			if blocked {
+				logGeoIPBlock(securityLogger, r, country, "geoip_country_denied")
+				writeRequestError(w, r, http.StatusForbidden, "FORBIDDEN", "Access denied for your country")
+				return
+			}
 			if country != "" {
 				ctx := context.WithValue(r.Context(), geoCountryKey, country)
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
+				r = r.WithContext(ctx)
+			}
+			selector := country
+			if selector == "" {
+				selector = "UNKNOWN"
+			}
+			r = withGeoContentRestrictions(r, geoConfig.ContentRestrictions, selector)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// TorHostDetectionMiddleware marks requests whose Host matches the active
+// hidden-service hostname before access logging and other request middleware.
+func TorHostDetectionMiddleware(torAddress func() string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if torAddress != nil && hostMatchesOnion(r.Host, torAddress()) {
+				r = r.WithContext(requestinfo.WithTorRequest(r.Context()))
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
+func withGeoContentRestrictions(r *http.Request, restrictions map[string][]string, selector string) *http.Request {
+	if r == nil || len(restrictions) == 0 {
+		return r
+	}
+	ids := make(map[string]struct{})
+	for _, id := range restrictions[selector] {
+		ids[id] = struct{}{}
+	}
+	if existing := GeoIPContentRestrictions(r); existing != nil {
+		for id := range existing {
+			ids[id] = struct{}{}
+		}
+	}
+	if len(ids) == 0 {
+		return r
+	}
+	return r.WithContext(requestinfo.WithGeoIPContentRestrictions(r.Context(), ids))
+}
+
+func logGeoIPBlock(logger func(serverlogging.SecurityEvent) error, r *http.Request, country, reason string) {
+	if logger == nil {
+		return
+	}
+	if err := logger(serverlogging.SecurityEvent{
+		Name: "security.country_blocked", RemoteIP: clientIP(r), Endpoint: r.URL.Path,
+		Reason: reason, Details: map[string]string{"country_code": country},
+	}); err != nil {
+		log.Printf("security log: could not record GeoIP block: %v", err)
+	}
+}
+
+func hostMatchesOnion(requestHost, onion string) bool {
+	onion = strings.TrimSuffix(strings.TrimSpace(onion), ".")
+	if onion == "" {
+		return false
+	}
+	if host, _, err := net.SplitHostPort(requestHost); err == nil {
+		requestHost = host
+	}
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(requestHost), "."), onion)
+}
+
 func skipGeoIPPath(p string) bool {
-	if p == "/healthz" || p == "/metrics" || p == "/robots.txt" {
+	if p == "/healthz" || p == "/server/healthz" || p == "/metrics" || p == "/robots.txt" {
 		return true
 	}
 	if strings.HasPrefix(p, "/static/") {
@@ -463,44 +1729,336 @@ func skipGeoIPPath(p string) bool {
 }
 
 func clientIP(r *http.Request) string {
-	// realIPMiddleware rewrote RemoteAddr to the trusted forwarded IP
-	// earlier in the chain when X-Forwarded-For was present.
-	host := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	return host
-}
-
-// realIPMiddleware rewrites r.RemoteAddr with the client IP resolved from
-// X-Forwarded-For/X-Real-IP, but only when the immediate TCP peer is a
-// trusted (private/loopback) address. Unlike chi's deprecated
-// middleware.RealIP, forwarded headers from an untrusted peer are ignored,
-// preventing IP spoofing (GHSA-3fxj-6jh8-hvhx, GHSA-rjr7-jggh-pgcp,
-// GHSA-9g5q-2w5x-hmxf).
-func realIPMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isPrivateAddr(hostOnly(r.RemoteAddr)) {
-			if ip := clientIPFromHeaders(r); ip != "" {
-				r.RemoteAddr = ip
-			}
+	if requestinfo.IsTorRequest(r.Context()) {
+		if circuitID := requestinfo.TorCircuitID(r.Context()); circuitID != "" {
+			return circuitID
 		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// clientIPFromHeaders extracts the client IP from trusted proxy headers.
-func clientIPFromHeaders(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
-		}
+		return "tor"
 	}
-	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
-		return strings.TrimSpace(xrip)
+	if circuitID := requestinfo.TorCircuitID(r.Context()); circuitID != "" {
+		return circuitID
+	}
+	if address, ok := requestinfo.ClientIP(r.Context()); ok {
+		return address.String()
+	}
+	if address, ok := normalizeProxyIP(r.RemoteAddr); ok {
+		return address.String()
 	}
 	return ""
+}
+
+func clientIPAddr(r *http.Request) (netip.Addr, bool) {
+	if r == nil {
+		return netip.Addr{}, false
+	}
+	if address, ok := requestinfo.ClientIP(r.Context()); ok {
+		return address, true
+	}
+	return normalizeProxyIP(r.RemoteAddr)
+}
+
+func realIPMiddlewareWithTrustedProxies(proxies *TrustedProxyManager, configProvider func() *config.Config) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			peer := r.RemoteAddr
+			r = r.WithContext(requestinfo.WithOriginalPeer(r.Context(), peer))
+			if requestinfo.IsTorRequest(r.Context()) || requestinfo.TorCircuitID(r.Context()) != "" || i2p.IsI2PRequest(r) {
+				r = r.WithContext(requestinfo.WithTrustedProxy(r.Context(), false))
+				next.ServeHTTP(w, r)
+				return
+			}
+			peerAddress, peerValid := normalizeProxyIP(peer)
+			trusted := peerValid && isDefaultTrustedAddress(peerAddress)
+			if proxies != nil {
+				trusted = peerValid && proxies.IsTrustedAddress(peerAddress)
+			}
+			r = r.WithContext(requestinfo.WithTrustedProxy(r.Context(), trusted))
+			clientAddress := peerAddress
+			clientValid := peerValid
+			if trusted {
+				header := "auto"
+				if proxies != nil {
+					header = proxies.ClientIPHeader()
+				}
+				if cfg := configProviderSnapshot(configProvider); cfg != nil && proxies == nil {
+					header = cfg.Server.TrustedProxies.ClientIPHeader
+				}
+				if ip, ok := clientIPFromHeaders(r, trustedPrefixes(proxies), header, peerAddress); ok {
+					clientAddress = ip
+					clientValid = true
+					r.RemoteAddr = ip.String()
+				}
+			}
+			if clientValid {
+				r = r.WithContext(requestinfo.WithClientIP(r.Context(), clientAddress))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func configProviderSnapshot(provider func() *config.Config) *config.Config {
+	if provider == nil {
+		return nil
+	}
+	return provider()
+}
+
+func trustedPrefixes(manager *TrustedProxyManager) []netip.Prefix {
+	if manager == nil {
+		return nil
+	}
+	return manager.TrustedPrefixes()
+}
+
+func clientIPFromHeaders(r *http.Request, trusted []netip.Prefix, selected string, peerAddress netip.Addr) (netip.Addr, bool) {
+	if !peerAddress.IsValid() {
+		return netip.Addr{}, false
+	}
+	known := map[netip.Prefix]struct{}{}
+	for _, prefix := range trusted {
+		known[prefix] = struct{}{}
+	}
+	isTrusted := func(address netip.Addr) bool {
+		for prefix := range known {
+			if prefix.Contains(address) {
+				return true
+			}
+		}
+		if len(trusted) == 0 {
+			return isDefaultTrustedAddress(address)
+		}
+		return false
+	}
+	resolveChain := func(values []string) (netip.Addr, bool) {
+		if len(values) == 0 {
+			return netip.Addr{}, false
+		}
+		if len(values) > 32 {
+			values = values[len(values)-32:]
+		}
+		nearest := peerAddress
+		for index := len(values) - 1; index >= 0; index-- {
+			address, valid := normalizeProxyIP(values[index])
+			if !valid {
+				return nearest, true
+			}
+			if isTrusted(address) {
+				nearest = address
+				continue
+			}
+			return address, true
+		}
+		return nearest, true
+	}
+	getValues := func(header string) []string {
+		values := r.Header.Values(header)
+		if strings.EqualFold(header, "X-Forwarded-For") {
+			var hops []string
+			for _, value := range values {
+				hops = append(hops, strings.Split(value, ",")...)
+			}
+			return hops
+		}
+		if strings.EqualFold(header, "Forwarded") {
+			var hops []string
+			for _, value := range values {
+				for _, element := range splitHeaderDelimited(value, ',') {
+					for _, parameter := range splitHeaderDelimited(element, ';') {
+						name, raw, ok := strings.Cut(strings.TrimSpace(parameter), "=")
+						if ok && strings.EqualFold(strings.TrimSpace(name), "for") {
+							hops = append(hops, strings.TrimSpace(raw))
+							break
+						}
+					}
+				}
+			}
+			return hops
+		}
+		if len(values) > 1 {
+			return nil
+		}
+		if len(values) == 1 {
+			return []string{values[0]}
+		}
+		return nil
+	}
+	if strings.EqualFold(selected, "") {
+		selected = "auto"
+	}
+	order := []string{"X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "X-Client-IP"}
+	if !strings.EqualFold(selected, "auto") {
+		order = []string{selected}
+	}
+	for _, header := range order {
+		values := getValues(header)
+		if len(values) == 0 {
+			continue
+		}
+		if strings.EqualFold(header, "X-Forwarded-For") || strings.EqualFold(header, "Forwarded") {
+			if address, ok := resolveChain(values); ok {
+				return address, true
+			}
+			continue
+		}
+		if address, ok := normalizeProxyIP(values[0]); ok {
+			return address, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+func splitHeaderDelimited(value string, delimiter rune) []string {
+	var parts []string
+	start := 0
+	quoted, escaped := false, false
+	for index, char := range value {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if char == '\\' && quoted {
+			escaped = true
+			continue
+		}
+		if char == '"' {
+			quoted = !quoted
+			continue
+		}
+		if char == delimiter && !quoted {
+			parts = append(parts, value[start:index])
+			start = index + 1
+		}
+	}
+	return append(parts, value[start:])
+}
+
+// PrivacySignalMiddlewareWithConfigProvider records honored browser opt-out
+// signals and marks the request so preference handling can suppress optional
+// personalization and cookies.
+func PrivacySignalMiddlewareWithConfigProvider(configProvider func() *config.Config, audit func(string, *http.Request)) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			honorGPC, honorDNT := true, false
+			if configProvider != nil {
+				if cfg := configProvider(); cfg != nil && cfg.Sources != nil {
+					honorGPC = cfg.Web.Headers.HonorSecGPC
+					honorDNT = cfg.Web.Headers.HonorDNT
+				}
+			}
+			signal := ""
+			if honorGPC && strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" {
+				signal = "sec-gpc"
+			} else if honorDNT && strings.TrimSpace(r.Header.Get("DNT")) == "1" {
+				signal = "dnt"
+			}
+			if signal != "" {
+				r = r.WithContext(requestinfo.WithPrivacySignal(r.Context(), signal))
+				if audit != nil {
+					audit(signal, r)
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// SecFetchValidationMiddleware rejects cross-site browser state changes on
+// frontend routes while preserving legacy clients that omit Sec-Fetch-Site.
+func SecFetchValidationMiddleware(configProvider func() *config.Config, securityLogger func(serverlogging.SecurityEvent) error) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			enabled := true
+			var exemptPaths []string
+			csp := config.WebCSPConfig{Enabled: true}
+			if configProvider != nil {
+				if cfg := configProvider(); cfg != nil && cfg.Sources != nil {
+					enabled = cfg.Web.Headers.SecFetchValidation
+					exemptPaths = cfg.Server.CSRF.ExemptPaths
+					csp = cfg.Web.CSP
+				}
+			}
+			if !enabled || isAPIOrCompatibilityPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+			fetchDest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")))
+			fetchUser := strings.TrimSpace(r.Header.Get("Sec-Fetch-User"))
+			reason := ""
+			if !isSafeMethod(r.Method) && fetchSite == "cross-site" && bearerTokenForRateLimit(r.Header.Get("Authorization")) == "" && !csrfPathExempt(r.URL.Path, exemptPaths) {
+				reason = "cross_site_state_change"
+			} else if fetchDest == "iframe" && frameRequestDenied(fetchSite, csp) {
+				reason = "disallowed_frame_destination"
+			} else if fetchUser == "?0" && isStrictTokenAction(r) {
+				reason = "non_user_initiated_token_action"
+			}
+			if reason == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if securityLogger != nil {
+				if err := securityLogger(serverlogging.SecurityEvent{
+					Name: "security.suspicious_activity", RemoteIP: clientIP(r), Endpoint: r.URL.Path,
+					Reason:  reason,
+					Details: map[string]string{"method": r.Method, "fetch_site": fetchSite, "fetch_dest": fetchDest, "fetch_user": fetchUser},
+				}); err != nil {
+					log.Printf("security log: could not record Sec-Fetch rejection: %v", err)
+				}
+			}
+			code, message := "FETCH_METADATA_REJECTED", "Request fetch metadata is not allowed"
+			if reason == "cross_site_state_change" {
+				code, message = "CROSS_SITE_REQUEST", "Cross-site state changes are not allowed"
+			}
+			writeCanonicalAPIError(w, r, http.StatusForbidden, code, message)
+		})
+	}
+}
+
+func frameRequestDenied(fetchSite string, csp config.WebCSPConfig) bool {
+	if !csp.Enabled || fetchSite == "" || fetchSite == "none" {
+		return false
+	}
+	directive := strings.TrimSpace(csp.FrameAncestorsOverride)
+	if directive == "" {
+		directive = strings.TrimSpace("'self' " + csp.FrameAncestorsExtra)
+	}
+	sources := strings.Fields(safeCSPValue(directive))
+	if len(sources) == 0 || len(sources) == 1 && sources[0] == "'none'" {
+		return true
+	}
+	selfAllowed := false
+	externalAllowed := false
+	for _, source := range sources {
+		switch source {
+		case "'self'":
+			selfAllowed = true
+		case "'none'":
+		default:
+			externalAllowed = true
+		}
+	}
+	if externalAllowed {
+		return false
+	}
+	return selfAllowed && fetchSite != "same-origin"
+}
+
+func isAPIOrCompatibilityPath(path string) bool {
+	return strings.HasPrefix(path, "/api/") || path == "/graphql" || strings.HasPrefix(path, "/mcp") || isTorControlRoutePath(path)
+}
+
+func isTorControlRoutePath(path string) bool {
+	return strings.HasPrefix(path, "/server/tor/")
+}
+
+func isSafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	default:
+		return false
+	}
 }
 
 // hostOnly strips an optional ":port" suffix from addr.
@@ -519,13 +2077,62 @@ func isPrivateAddr(host string) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 }
 
+func isDefaultTrustedAddress(address netip.Addr) bool {
+	return address.IsValid() && (address.IsLoopback() || address.IsPrivate() || address.IsLinkLocalUnicast())
+}
+
 // RateLimitMiddleware applies rate limiting to requests.
 // Per AI.md PART 11: Rate limiting on sensitive endpoints.
 func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if IsAllowlisted(r.Context()) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if isBrowserReportPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ip := rateLimitClientKey(r)
+			if locked, resetTime := rl.Exceeded("auth_failures", ip); locked {
+				retryAfter := rateLimitRetryAfter(resetTime)
+				logRateLimitHit(r, ip, rl, "auth_failures")
+				writeRateLimitError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests", retryAfter)
+				return
+			}
+			credentialID := ""
+			if rl.credentialID != nil && bearerTokenForRateLimit(r.Header.Get("Authorization")) != "" {
+				credentialID = rl.credentialID(r)
+			}
+			globalIdentifier := ip
+			if credentialID != "" {
+				globalIdentifier = credentialID
+			}
+			globalAllowed, globalRemaining, globalReset := rl.Allow("global_burst", globalIdentifier)
+			if !globalAllowed {
+				retryAfter := rateLimitRetryAfter(globalReset)
+				logRateLimitHit(r, ip, rl, "global_burst")
+				w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%d", getLimitForType(rl, "global_burst")))
+				w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%d", globalRemaining))
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", globalReset.Unix()))
+				writeRateLimitError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests", retryAfter)
+				return
+			}
+
 			// Determine limit type and identifier
 			limitType, identifier := getRateLimitKey(r)
+			if limitType == "strict" && rl.ownerIdentifier != nil {
+				if ownerID := rl.ownerIdentifier(r); ownerID != "" {
+					identifier = "owner:" + ownerID
+				}
+			} else if bearerTokenForRateLimit(r.Header.Get("Authorization")) != "" {
+				if credentialID != "" {
+					identifier = credentialID
+				} else {
+					identifier = ip
+				}
+			}
 
 			// Check rate limit
 			allowed, remaining, resetTime := rl.Allow(limitType, identifier)
@@ -536,18 +2143,204 @@ func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 			w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", resetTime.Unix()))
 
 			if !allowed {
-				retryAfter := int(time.Until(resetTime).Seconds())
-				if retryAfter < 1 {
-					retryAfter = 1
-				}
-				w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
-				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+				retryAfter := rateLimitRetryAfter(resetTime)
+				logRateLimitHit(r, ip, rl, limitType)
+				writeRateLimitError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests", retryAfter)
 				return
 			}
 
+			wrapped := chiMiddleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			next.ServeHTTP(wrapped, r)
+			if bearerTokenForRateLimit(r.Header.Get("Authorization")) != "" && wrapped.Status() == http.StatusUnauthorized {
+				rl.Allow("auth_failures", ip)
+			}
+		})
+	}
+}
+
+// BrowserReportsRateLimitMiddleware applies both configured shared sliding
+// windows before the report handler inspects content type or request data.
+func BrowserReportsRateLimitMiddleware(rl *RateLimiter, identityKey []byte) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if IsAllowlisted(r.Context()) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ip := rateLimitClientKey(r)
+			mac := hmac.New(sha256.New, identityKey)
+			_, _ = mac.Write([]byte(ip))
+			identifier := hex.EncodeToString(mac.Sum(nil))
+			minuteAllowed, _, minuteReset := rl.Allow("reports_minute", identifier)
+			burstAllowed, _, burstReset := rl.Allow("reports_burst", identifier)
+			if !minuteAllowed || !burstAllowed {
+				reset := time.Time{}
+				limitType := "reports_minute"
+				if !minuteAllowed {
+					reset = minuteReset
+				}
+				if !burstAllowed && burstReset.After(reset) {
+					reset = burstReset
+					limitType = "reports_burst"
+				}
+				logRateLimitHit(r, ip, rl, limitType)
+				retryAfter := rateLimitRetryAfter(reset)
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func writeCanonicalAPIError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	message = localizedAPIErrorMessage(r, code, message)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}{false, code, message})
+}
+
+func writeRequestError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	message = localizedAPIErrorMessage(r, code, message)
+	path := ""
+	if r != nil && r.URL != nil {
+		path = r.URL.Path
+	}
+	if isMCPRequestPath(path) && status == http.StatusUnauthorized {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": nil,
+			"error": map[string]any{"code": -32000, "message": message},
+		})
+		return
+	}
+	if isGraphQLRoutePath(path) && status != http.StatusUnauthorized && status != http.StatusTooManyRequests {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"errors": []map[string]any{{"message": message, "extensions": map[string]string{"code": code}}},
+		})
+		return
+	}
+	if isAPIClassRoute(path) && !isMetricsEndpointPath(path) {
+		writeCanonicalAPIError(w, r, status, code, message)
+		return
+	}
+	http.Error(w, message, status)
+}
+
+func localizedAPIErrorMessage(r *http.Request, code, fallback string) string {
+	keys := map[string]string{
+		"BAD_REQUEST":             "errors.bad_request",
+		"PAYLOAD_TOO_LARGE":       "errors.payload_too_large",
+		"CONTENT_TOO_LARGE":       "errors.payload_too_large",
+		"VALIDATION_FAILED":       "errors.validation_failed",
+		"UNAUTHORIZED":            "errors.unauthorized",
+		"TOKEN_EXPIRED":           "errors.token_expired",
+		"TOKEN_INVALID":           "errors.token_invalid",
+		"FORBIDDEN":               "errors.forbidden",
+		"ACCOUNT_LOCKED":          "errors.account_locked",
+		"CSRF_FAILED":             "errors.csrf_failed",
+		"NOT_FOUND":               "errors.not_found",
+		"METHOD_NOT_ALLOWED":      "errors.method_not_allowed",
+		"UNSUPPORTED_MEDIA_TYPE":  "errors.unsupported_media_type",
+		"CONFLICT":                "errors.conflict",
+		"RATE_LIMITED":            "errors.rate_limited",
+		"SERVER_ERROR":            "errors.server_error",
+		"INTERNAL_ERROR":          "errors.server_error",
+		"SERVICE_UNAVAILABLE":     "errors.service_unavailable",
+		"MAINTENANCE":             "errors.service_unavailable",
+		"FETCH_METADATA_REJECTED": "errors.fetch_metadata_rejected",
+		"CROSS_SITE_REQUEST":      "errors.cross_site_request",
+	}
+	key, ok := keys[code]
+	if !ok {
+		return fallback
+	}
+	return i18n.Translate(i18n.LangFromRequest(r), key)
+}
+
+func isMCPRequestPath(path string) bool {
+	return path == "/mcp" || path == "/api/mcp" || strings.HasPrefix(path, "/api/") && strings.HasSuffix(path, "/server/mcp")
+}
+
+func isMCPContentNegotiationPath(path string) bool {
+	return isMCPRequestPath(path) || strings.HasSuffix(path, ".txt") && isMCPRequestPath(strings.TrimSuffix(path, ".txt"))
+}
+
+func isBrowserReportPath(path string) bool {
+	return strings.HasPrefix(path, "/api/") && strings.Contains(path, "/server/reports/")
+}
+
+func logRateLimitHit(r *http.Request, ip string, rl *RateLimiter, limitType string) {
+	rl.mu.RLock()
+	cfg := rl.limits[limitType]
+	rl.mu.RUnlock()
+	window := cfg.window / time.Second
+	unit := "sec"
+	if window%60 == 0 {
+		window /= 60
+		unit = "min"
+	}
+	log.Printf("rate_limit: endpoint=%s, ip=%s, limit=%d/%d%s", r.URL.Path, ip, cfg.limit, window, unit)
+	if rl.securityLogger != nil {
+		if err := rl.securityLogger(serverlogging.SecurityEvent{
+			Name: "security.rate_limit_exceeded", RemoteIP: ip, Endpoint: r.URL.Path,
+			Reason: "rate_limit_exceeded",
+			Details: map[string]string{
+				"limit_type": limitType, "limit": strconv.Itoa(cfg.limit),
+				"window_seconds": strconv.FormatInt(int64(cfg.window/time.Second), 10),
+			},
+		}); err != nil {
+			log.Printf("security log: could not record rate-limit event: %v", err)
+		}
+	}
+}
+
+func writeRateLimitError(w http.ResponseWriter, r *http.Request, status int, code, message string, retryAfter int) {
+	w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+	writeRequestError(w, r, status, code, message)
+}
+
+func isAPIClassRoute(path string) bool {
+	return strings.HasPrefix(path, "/api/") || path == "/mcp"
+}
+
+func rateLimitRetryAfter(resetTime time.Time) int {
+	seconds := int(time.Until(resetTime).Seconds())
+	if seconds < 1 {
+		return 1
+	}
+	return seconds
+}
+
+func rateLimitClientKey(r *http.Request) string {
+	if requestinfo.IsTorRequest(r.Context()) || requestinfo.TorCircuitID(r.Context()) != "" {
+		return clientIP(r)
+	}
+	ip := hostOnly(r.RemoteAddr)
+	if parsed := net.ParseIP(ip); parsed != nil {
+		ip = parsed.String()
+	}
+	return ip
+}
+
+func bearerTokenForRateLimit(header string) string {
+	parts := strings.Fields(header)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return ""
+	}
+	return parts[1]
 }
 
 func getLimitForType(rl *RateLimiter, limitType string) int {
@@ -562,14 +2355,9 @@ func getLimitForType(rl *RateLimiter, limitType string) int {
 // getRateLimitKey determines the rate limit type and identifier for a request.
 func getRateLimitKey(r *http.Request) (limitType, identifier string) {
 	path := r.URL.Path
-
-	// Get client IP
-	ip := r.RemoteAddr
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		ip = strings.Split(forwarded, ",")[0]
-	}
-	if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
-		ip = realIP
+	ip := rateLimitClientKey(r)
+	if isStrictTokenAction(r) {
+		return "strict", ip
 	}
 
 	// Determine limit type based on path
@@ -580,18 +2368,43 @@ func getRateLimitKey(r *http.Request) (limitType, identifier string) {
 		return "password_reset", ip
 	case strings.HasPrefix(path, "/auth/register"):
 		return "registration", ip
-	case strings.HasPrefix(path, "/api/"):
-		// Check if authenticated (has valid session cookie or API key)
-		if _, err := r.Cookie("casman_admin_session"); err == nil {
-			return "api_auth", ip
-		}
-		if auth := r.Header.Get("Authorization"); auth != "" {
-			return "api_auth", ip
-		}
-		return "api_unauth", ip
-	default:
-		return "api_unauth", ip
+	case strings.HasSuffix(path, "/healthz") || path == "/healthz":
+		return "health", ip
 	}
+	identifier = ip
+	if bearer := bearerTokenForRateLimit(r.Header.Get("Authorization")); bearer != "" {
+		digest := sha256.Sum256([]byte(bearer))
+		identifier = "token:" + hex.EncodeToString(digest[:])
+	} else if _, err := r.Cookie("casman_admin_session"); err == nil {
+		identifier = "session:" + ip
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		return "read", identifier
+	}
+	return "write", identifier
+}
+
+func isStrictTokenAction(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	path, method := r.URL.Path, r.Method
+	if method != http.MethodPost && method != http.MethodDelete {
+		return false
+	}
+	if strings.HasPrefix(path, "/api/") {
+		return strings.HasSuffix(path, "/server/preferences/tokens/primary") ||
+			strings.HasSuffix(path, "/server/preferences/tokens/primary/reveal") ||
+			strings.HasSuffix(path, "/server/preferences/tokens/primary/rotate") ||
+			strings.HasSuffix(path, "/server/preferences/tokens/reveal") ||
+			strings.HasSuffix(path, "/server/preferences/tokens/rotate") ||
+			strings.Contains(path, "/server/preferences/tokens/") && (strings.HasSuffix(path, "/reveal") || strings.HasSuffix(path, "/rotate"))
+	}
+	switch path {
+	case "/server/preferences/token/create", "/server/preferences/token/restore", "/server/preferences/token/reveal", "/server/preferences/token/rotate", "/server/preferences/token/revoke":
+		return true
+	}
+	return strings.HasPrefix(path, "/server/preferences/tokens/") && (strings.HasSuffix(path, "/reveal") || strings.HasSuffix(path, "/rotate"))
 }
 
 // CSRF protection per AI.md PART 11
@@ -602,7 +2415,9 @@ type CSRFConfig struct {
 	CookieName  string
 	HeaderName  string
 	FormField   string
-	Secure      bool
+	Enabled     bool
+	Secure      string
+	ExemptPaths []string
 }
 
 // DefaultCSRFConfig returns the default CSRF configuration.
@@ -611,14 +2426,17 @@ func DefaultCSRFConfig() *CSRFConfig {
 		TokenLength: 32,
 		CookieName:  "csrf_token",
 		HeaderName:  "X-CSRF-Token",
-		FormField:   "_csrf",
-		Secure:      true,
+		FormField:   "csrf_token",
+		Enabled:     true,
+		Secure:      "auto",
+		ExemptPaths: []string{},
 	}
 }
 
 // CSRF provides CSRF protection middleware.
 type CSRF struct {
-	config *CSRFConfig
+	config  *CSRFConfig
+	logging *serverlogging.Manager
 }
 
 // NewCSRF creates a new CSRF protection instance.
@@ -642,8 +2460,7 @@ func (c *CSRF) generateToken() (string, error) {
 // Per AI.md: All forms must have CSRF tokens, all non-GET requests validate.
 func (c *CSRF) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip CSRF for API routes (they use tokens/sessions)
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if !c.config.Enabled || isAPIOrCompatibilityPath(r.URL.Path) || bearerTokenForRateLimit(r.Header.Get("Authorization")) != "" || csrfPathExempt(r.URL.Path, c.config.ExemptPaths) || isWebSocketUpgrade(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -654,7 +2471,7 @@ func (c *CSRF) Middleware(next http.Handler) http.Handler {
 			var err error
 			token, err = c.generateToken()
 			if err != nil {
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				writeRequestError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
 				return
 			}
 			c.setTokenCookie(w, r, token)
@@ -662,15 +2479,23 @@ func (c *CSRF) Middleware(next http.Handler) http.Handler {
 
 		// Store token in context for templates
 		ctx := context.WithValue(r.Context(), csrfTokenKey, token)
-
 		// For non-safe methods, validate CSRF token
 		if !c.isSafeMethod(r.Method) {
 			if !c.validateToken(r, token) {
-				http.Error(w, "Forbidden - Invalid CSRF Token", http.StatusForbidden)
+				if c.logging != nil {
+					if err := c.logging.LogSecurity(serverlogging.SecurityEvent{
+						Name: "security.csrf_failure", RemoteIP: clientIP(r),
+						Endpoint: r.URL.Path, Reason: "missing_or_mismatched_token",
+					}); err != nil {
+						log.Printf("security log: could not record CSRF failure: %v", err)
+					}
+				}
+				writeCanonicalAPIError(w, r, http.StatusForbidden, "CSRF_FAILED", "CSRF token validation failed")
 				return
 			}
 		}
 
+		r.Header.Set(c.config.HeaderName, token)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -688,9 +2513,15 @@ func (c *CSRF) getTokenFromCookie(r *http.Request) string {
 }
 
 func (c *CSRF) setTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
-	// Auto-detect secure flag per AI.md PART 11
-	// Secure=true for HTTPS, false for HTTP
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	secure := false
+	if !i2p.IsI2PRequest(r) {
+		switch strings.ToLower(strings.TrimSpace(c.config.Secure)) {
+		case "true":
+			secure = true
+		case "auto":
+			secure = r.TLS != nil || isForwardedHTTPS(r)
+		}
+	}
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     c.config.CookieName,
@@ -703,10 +2534,23 @@ func (c *CSRF) setTokenCookie(w http.ResponseWriter, r *http.Request, token stri
 	})
 }
 
+func csrfPathExempt(requestPath string, exemptPaths []string) bool {
+	for _, pattern := range exemptPaths {
+		if matched, err := path.Match(pattern, requestPath); err == nil && matched {
+			return true
+		}
+	}
+	return false
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") && strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade")
+}
+
 func (c *CSRF) validateToken(r *http.Request, expectedToken string) bool {
 	// Check header first
 	headerToken := r.Header.Get(c.config.HeaderName)
-	if headerToken != "" && headerToken == expectedToken {
+	if headerToken != "" && subtle.ConstantTimeCompare([]byte(headerToken), []byte(expectedToken)) == 1 {
 		return true
 	}
 
@@ -714,7 +2558,7 @@ func (c *CSRF) validateToken(r *http.Request, expectedToken string) bool {
 	if r.Method == "POST" {
 		if err := r.ParseForm(); err == nil {
 			formToken := r.FormValue(c.config.FormField)
-			if formToken != "" && formToken == expectedToken {
+			if formToken != "" && subtle.ConstantTimeCompare([]byte(formToken), []byte(expectedToken)) == 1 {
 				return true
 			}
 		}
@@ -735,7 +2579,36 @@ func GetCSRFToken(r *http.Request) string {
 }
 
 // CSRFMiddleware creates a CSRF middleware with default config.
-func CSRFMiddleware() func(http.Handler) http.Handler {
+func CSRFMiddleware(managers ...*serverlogging.Manager) func(http.Handler) http.Handler {
 	csrf := NewCSRF(nil)
+	if len(managers) > 0 {
+		csrf.logging = managers[0]
+	}
 	return csrf.Middleware
+}
+
+// CSRFMiddlewareWithConfigProvider applies the current frontend CSRF policy so
+// enablement, cookie posture, and explicit exemptions follow hot reloads.
+func CSRFMiddlewareWithConfigProvider(configProvider func() *config.Config, managers ...*serverlogging.Manager) func(http.Handler) http.Handler {
+	var manager *serverlogging.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cfg := DefaultCSRFConfig()
+			if configProvider != nil {
+				if current := configProvider(); current != nil && current.Sources != nil {
+					configured := current.Server.CSRF
+					cfg = &CSRFConfig{
+						TokenLength: 32, CookieName: "csrf_token", HeaderName: "X-CSRF-Token", FormField: "csrf_token",
+						Enabled: configured.Enabled, Secure: string(configured.Secure), ExemptPaths: append([]string(nil), configured.ExemptPaths...),
+					}
+				}
+			}
+			csrf := NewCSRF(cfg)
+			csrf.logging = manager
+			csrf.Middleware(next).ServeHTTP(w, r)
+		})
+	}
 }

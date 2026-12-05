@@ -16,14 +16,54 @@ func newTestModel() model {
 	ti := textinput.New()
 	delegate := list.NewDefaultDelegate()
 	l := list.New([]list.Item{}, delegate, 80, 20)
+	home := list.New(commandMenuItems("en"), list.NewDefaultDelegate(), 80, 20)
 	vp := viewport.New(80, 20)
 	return model{
 		client:      api.New("http://example.com", ""),
 		serverURL:   "http://example.com",
 		state:       viewSearch,
 		searchInput: ti,
+		homeList:    home,
 		resultsList: l,
 		viewport:    vp,
+	}
+}
+
+func TestCommandMenuCoversCLICommands(t *testing.T) {
+	items := commandMenuItems("en")
+	want := []string{"Man page", "Search", "Whatis", "Apropos", "Statistics", "Sections", "Platforms", "Health"}
+	if len(items) != len(want) {
+		t.Fatalf("menu has %d commands, want %d", len(items), len(want))
+	}
+	for i, item := range items {
+		got, ok := item.(commandItem)
+		if !ok || got.Title() != want[i] {
+			t.Errorf("menu item %d = %#v, want %q", i, item, want[i])
+		}
+	}
+}
+
+func TestCommandMenuUsesConfiguredLanguage(t *testing.T) {
+	items := commandMenuItems("es")
+	first, ok := items[0].(commandItem)
+	if !ok || first.action != "man page" || first.Title() != "Página man" || !strings.Contains(first.Description(), "Ver una página") {
+		t.Fatalf("Spanish menu item = %#v", first)
+	}
+	if got := items[1].(commandItem).Title(); got != "Buscar" {
+		t.Fatalf("Spanish search label = %q, want Buscar", got)
+	}
+}
+
+func TestParseManQuery(t *testing.T) {
+	for _, test := range []struct{ input, name, section string }{
+		{"ls", "ls", ""},
+		{"ls(1)", "ls", "1"},
+		{"5 passwd", "passwd", "5"},
+	} {
+		name, section := parseManQuery(test.input)
+		if name != test.name || section != test.section {
+			t.Errorf("parseManQuery(%q) = %q, %q; want %q, %q", test.input, name, section, test.name, test.section)
+		}
 	}
 }
 
@@ -118,6 +158,23 @@ func TestViewSearch(t *testing.T) {
 	}
 }
 
+func TestInteractiveTUIViewUsesConfiguredLanguage(t *testing.T) {
+	m := newTestModel()
+	m.language = "es"
+	if got := m.viewSearch(); !strings.Contains(got, "Buscar páginas man") || !strings.Contains(got, "Introduce un nombre de comando") {
+		t.Fatalf("Spanish search view = %q", got)
+	}
+	if got := m.viewHelp(); !strings.Contains(got, "Intro: ejecutar") || strings.Contains(got, "enter: run") {
+		t.Fatalf("Spanish search help = %q", got)
+	}
+	m.state = viewHome
+	m.homeList.Title = tuiText(m.language, "home_title")
+	m.homeList.SetItems(commandMenuItems(m.language))
+	if got := m.View(); !strings.Contains(got, "CASMAN") || !strings.Contains(got, "Buscar") || !strings.Contains(got, "Server: http://example.com") {
+		t.Fatalf("Spanish home view = %q", got)
+	}
+}
+
 func TestViewResults_Empty(t *testing.T) {
 	m := newTestModel()
 	out := m.viewResults()
@@ -159,7 +216,8 @@ func TestViewHelp(t *testing.T) {
 		state viewState
 		want  string
 	}{
-		{viewSearch, "enter: search"},
+		{viewHome, "navigate"},
+		{viewSearch, "enter: run"},
 		{viewResults, "navigate"},
 		{viewManPage, "scroll"},
 	}
@@ -181,10 +239,32 @@ func TestView_Quitting(t *testing.T) {
 
 func TestView_WithError(t *testing.T) {
 	m := newTestModel()
-	m.err = errTest("boom")
-	out := m.View()
-	if !strings.Contains(out, "boom") {
-		t.Errorf("View() missing error text: %q", out)
+	newModel, _ := m.Update(searchResultMsg{err: errTest("boom")})
+	updated := newModel.(model)
+	if updated.state != viewSearch {
+		t.Fatalf("error changed the active view to %v, want the search view to retain focus", updated.state)
+	}
+	out := updated.View()
+	helpIndex := strings.LastIndex(out, updated.viewHelp())
+	errorIndex := strings.LastIndex(out, "Error: boom")
+	if errorIndex < helpIndex || errorIndex < 0 {
+		t.Errorf("View() error is not in the bottom status line: %q", out)
+	}
+}
+
+func TestResultOperationNameUsesKnownTranslationKeys(t *testing.T) {
+	for _, test := range []struct{ operation, want string }{
+		{"man", "Man page"},
+		{"search", "Search"},
+		{"whatis", "Whatis"},
+		{"apropos", "Apropos"},
+	} {
+		if got := resultOperationName("en", test.operation); got != test.want {
+			t.Errorf("resultOperationName(%q) = %q, want %q", test.operation, got, test.want)
+		}
+	}
+	if got := resultOperationName("en", "unexpected"); got != "Translation unavailable" {
+		t.Errorf("unknown result operation = %q, want a safe translated fallback", got)
 	}
 }
 
@@ -218,8 +298,8 @@ func TestUpdate_QBackFromResults(t *testing.T) {
 	m.state = viewResults
 	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
 	mm := newM.(model)
-	if mm.state != viewSearch {
-		t.Errorf("state = %v, want viewSearch", mm.state)
+	if mm.state != viewHome {
+		t.Errorf("state = %v, want viewHome", mm.state)
 	}
 }
 
@@ -228,8 +308,8 @@ func TestUpdate_EscFromResults(t *testing.T) {
 	m.state = viewResults
 	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	mm := newM.(model)
-	if mm.state != viewSearch {
-		t.Errorf("state = %v, want viewSearch", mm.state)
+	if mm.state != viewHome {
+		t.Errorf("state = %v, want viewHome", mm.state)
 	}
 }
 
@@ -238,8 +318,8 @@ func TestUpdate_EscFromManPage(t *testing.T) {
 	m.state = viewManPage
 	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	mm := newM.(model)
-	if mm.state != viewResults {
-		t.Errorf("state = %v, want viewResults", mm.state)
+	if mm.state != viewHome {
+		t.Errorf("state = %v, want viewHome", mm.state)
 	}
 }
 

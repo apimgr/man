@@ -1,0 +1,159 @@
+package securityreport
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+)
+
+func TestParsePublicKeyAndEncryptArmored(t *testing.T) {
+	entity, err := openpgp.NewEntity("Researcher", "", "researcher@example.test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var binaryPublic bytes.Buffer
+	if err := entity.Serialize(&binaryPublic); err != nil {
+		t.Fatal(err)
+	}
+	var public bytes.Buffer
+	armored, err := armor.Encode(&public, openpgp.PublicKeyType, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(armored, &binaryPublic); err != nil {
+		t.Fatal(err)
+	}
+	if err := armored.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParsePublicKey(public.String())
+	if err != nil {
+		t.Fatalf("parse generated public key: %v", err)
+	}
+	plaintext := []byte("tracking ID: sec_0123456789abcdef")
+	ciphertext, err := EncryptArmored(parsed, plaintext)
+	if err != nil {
+		t.Fatalf("encrypt acknowledgment: %v", err)
+	}
+	if !strings.Contains(string(ciphertext), "-----BEGIN PGP MESSAGE-----") {
+		t.Fatalf("ciphertext is not armored: %q", ciphertext[:min(len(ciphertext), 80)])
+	}
+	if bytes.Contains(ciphertext, plaintext) {
+		t.Fatal("ciphertext contains the acknowledgment plaintext")
+	}
+	var private bytes.Buffer
+	if err := entity.SerializePrivate(&private, nil); err != nil {
+		t.Fatal(err)
+	}
+	var privateArmored bytes.Buffer
+	privateWriter, err := armor.Encode(&privateArmored, openpgp.PrivateKeyType, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(privateWriter, &private); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	decrypted, err := DecryptArmored(privateArmored.Bytes(), ciphertext)
+	if err != nil || !bytes.Equal(decrypted, plaintext) {
+		t.Fatalf("decrypt armored message = %q, err=%v", decrypted, err)
+	}
+}
+
+func TestGeneratedProjectKeyUsesEncryptedPrivateStorage(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	configDir := t.TempDir()
+	public, fingerprint, err := GenerateKeypair(configDir, "Project Security", "security@example.test", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fingerprint) != 40 {
+		t.Fatalf("fingerprint length = %d, want 40", len(fingerprint))
+	}
+	if _, err := ParsePublicKey(public); err != nil {
+		t.Fatalf("generated public key is invalid: %v", err)
+	}
+	privatePath := filepath.Join(configDir, "security", "pgp.priv.asc.enc")
+	info, err := os.Stat(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("private key file mode = %o, want 600", info.Mode().Perm())
+	}
+	ciphertext, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := DecryptPrivateKey(secret, ciphertext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(private)); err != nil {
+		t.Fatalf("decrypted private key is invalid: %v", err)
+	}
+}
+
+func TestPrivateKeyEncryptionAuthenticatesCiphertext(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	plain := []byte("private key material")
+	ciphertext, err := EncryptPrivateKey(secret, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decrypted, err := DecryptPrivateKey(secret, ciphertext)
+	if err != nil || !bytes.Equal(decrypted, plain) {
+		t.Fatalf("private key round trip = %q, err=%v", decrypted, err)
+	}
+	ciphertext[len(ciphertext)-1] ^= 1
+	if _, err := DecryptPrivateKey(secret, ciphertext); err == nil {
+		t.Fatal("tampered private key ciphertext was accepted")
+	}
+}
+
+func TestInstallStagedPairStartsRetiredKeyGraceAtRotation(t *testing.T) {
+	dir := t.TempDir()
+	activePrivate := filepath.Join(dir, "pgp.priv.asc.enc")
+	if err := os.WriteFile(activePrivate, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	if err := os.Chtimes(activePrivate, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(activePrivate+".new", []byte("new-private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	public := filepath.Join(dir, "pgp.pub.asc")
+	if err := os.WriteFile(public+".new", []byte("new-public"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installStagedPair(dir); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "pgp.priv.old.asc.enc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(info.ModTime()) > time.Minute {
+		t.Fatalf("retired key grace uses stale mtime %s", info.ModTime())
+	}
+}
+
+func TestParsePublicKeyRejectsInvalidAndOversizedInput(t *testing.T) {
+	if _, err := ParsePublicKey("not an OpenPGP key"); err == nil {
+		t.Fatal("invalid key was accepted")
+	}
+	if _, err := ParsePublicKey(strings.Repeat("x", 16385)); err == nil {
+		t.Fatal("oversized key was accepted")
+	}
+}

@@ -32,6 +32,19 @@ type Page struct {
 	Distro   string
 	Version  string
 	Language string
+
+	// Source provenance is populated only when an import sidecar provides it.
+	SourceID            string
+	SourceNoticeID      string
+	SourcePublisher     string
+	SourceURL           string
+	SourceVersion       string
+	SourceRevision      string
+	SourceLicense       string
+	SourceLicenseURL    string
+	SourceLicenseBasis  string
+	SourceRetrievedAt   string
+	SourceModifications string
 }
 
 // Parser handles man page parsing.
@@ -48,6 +61,24 @@ func NewParser() *Parser {
 	return &Parser{
 		sections: make(map[string][]string),
 	}
+}
+
+// SourceHeader returns the original leading roff comment block, including its
+// line endings, for attribution in rendered copies and exports.
+func SourceHeader(raw string) string {
+	var header strings.Builder
+	for _, line := range strings.SplitAfter(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			header.WriteString(line)
+			continue
+		}
+		if !strings.HasPrefix(trimmed, `.\"`) && !strings.HasPrefix(trimmed, `\"`) {
+			break
+		}
+		header.WriteString(line)
+	}
+	return header.String()
 }
 
 // Parse parses raw man page content and returns a Page.
@@ -231,9 +262,9 @@ func (p *Parser) handleAlternatingFonts(macro string, args []string) string {
 	for i, arg := range args {
 		bold := (i%2 == 0) == firstBold
 		if bold {
-			result.WriteString(fmt.Sprintf("__BOLD__%s__/BOLD__", arg))
+			fmt.Fprintf(&result, "__BOLD__%s__/BOLD__", arg)
 		} else {
-			result.WriteString(fmt.Sprintf("__ITALIC__%s__/ITALIC__", arg))
+			fmt.Fprintf(&result, "__ITALIC__%s__/ITALIC__", arg)
 		}
 	}
 
@@ -572,9 +603,11 @@ func (p *Parser) renderHTML() string {
 	html.WriteString("<div class=\"man-page\">\n")
 
 	// Render each section in order
-	sectionOrder := []string{"NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "EXAMPLES",
+	sectionOrder := []string{
+		"NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "EXAMPLES",
 		"FILES", "ENVIRONMENT", "EXIT STATUS", "RETURN VALUE", "ERRORS",
-		"NOTES", "BUGS", "AUTHORS", "HISTORY", "SEE ALSO"}
+		"NOTES", "BUGS", "AUTHORS", "HISTORY", "SEE ALSO",
+	}
 
 	rendered := make(map[string]bool)
 
@@ -603,8 +636,9 @@ func (p *Parser) renderHTML() string {
 func (p *Parser) renderHTMLSection(name string, lines []string) string {
 	var html strings.Builder
 
-	html.WriteString(fmt.Sprintf("<section id=\"%s\">\n", strings.ToLower(strings.ReplaceAll(name, " ", "-"))))
-	html.WriteString(fmt.Sprintf("<h2>%s</h2>\n", htmlEscape(name)))
+	sectionID := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	fmt.Fprintf(&html, "<section id=\"%s\">\n", sectionID)
+	fmt.Fprintf(&html, "<h2 id=\"%s\">%s</h2>\n", sectionID, htmlEscape(name))
 
 	inPre := false
 	inList := false
@@ -636,7 +670,7 @@ func (p *Parser) renderHTMLSection(name string, lines []string) string {
 		case strings.HasPrefix(line, "__ITEM__"):
 			content := strings.TrimPrefix(line, "__ITEM__")
 			content = p.formatHTMLInline(content)
-			html.WriteString(fmt.Sprintf("<li>%s</li>\n", content))
+			fmt.Fprintf(&html, "<li>%s</li>\n", content)
 		case line == "__INDENT__":
 			if !inIndent {
 				html.WriteString("<div class=\"indent\">\n")
@@ -655,11 +689,11 @@ func (p *Parser) renderHTMLSection(name string, lines []string) string {
 			inTP = true
 		case strings.HasPrefix(line, "__SUBSECTION__"):
 			content := strings.TrimPrefix(line, "__SUBSECTION__")
-			html.WriteString(fmt.Sprintf("<h3>%s</h3>\n", htmlEscape(content)))
+			fmt.Fprintf(&html, "<h3>%s</h3>\n", htmlEscape(content))
 		case strings.HasPrefix(line, "__IP__"):
 			content := strings.TrimPrefix(line, "__IP__")
 			content = p.formatHTMLInline(content)
-			html.WriteString(fmt.Sprintf("<p class=\"tag\">%s</p>\n", content))
+			fmt.Fprintf(&html, "<p class=\"tag\">%s</p>\n", content)
 		case inPre:
 			html.WriteString(htmlEscape(line) + "\n")
 		case line == "":
@@ -675,12 +709,12 @@ func (p *Parser) renderHTMLSection(name string, lines []string) string {
 					if inTP {
 						html.WriteString("</dd>\n")
 					}
-					html.WriteString(fmt.Sprintf("<dt>%s</dt>\n<dd>", content))
+					fmt.Fprintf(&html, "<dt>%s</dt>\n<dd>", content)
 				} else {
 					html.WriteString(content + " ")
 				}
 			} else {
-				html.WriteString(fmt.Sprintf("<p>%s</p>\n", content))
+				fmt.Fprintf(&html, "<p>%s</p>\n", content)
 			}
 		}
 	}
@@ -725,9 +759,11 @@ func (p *Parser) formatHTMLInline(text string) string {
 func (p *Parser) renderText() string {
 	var text strings.Builder
 
-	sectionOrder := []string{"NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "EXAMPLES",
+	sectionOrder := []string{
+		"NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "EXAMPLES",
 		"FILES", "ENVIRONMENT", "EXIT STATUS", "RETURN VALUE", "ERRORS",
-		"NOTES", "BUGS", "AUTHORS", "HISTORY", "SEE ALSO"}
+		"NOTES", "BUGS", "AUTHORS", "HISTORY", "SEE ALSO",
+	}
 
 	rendered := make(map[string]bool)
 
@@ -778,9 +814,11 @@ func (p *Parser) renderTextSection(name string, lines []string) string {
 func (p *Parser) renderMarkdown() string {
 	var md strings.Builder
 
-	sectionOrder := []string{"NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "EXAMPLES",
+	sectionOrder := []string{
+		"NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "EXAMPLES",
 		"FILES", "ENVIRONMENT", "EXIT STATUS", "RETURN VALUE", "ERRORS",
-		"NOTES", "BUGS", "AUTHORS", "HISTORY", "SEE ALSO"}
+		"NOTES", "BUGS", "AUTHORS", "HISTORY", "SEE ALSO",
+	}
 
 	rendered := make(map[string]bool)
 

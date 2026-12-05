@@ -49,6 +49,51 @@ func TestAddTask(t *testing.T) {
 	}
 }
 
+func TestNextRunReturnsTaskScheduleAndNotFound(t *testing.T) {
+	s := New("UTC")
+	s.AddTask("hourly", "@hourly", true, func(context.Context) error { return nil })
+	want, ok := s.GetTask("hourly")
+	if !ok {
+		t.Fatal("hourly task missing")
+	}
+	got, ok := s.NextRun("hourly")
+	if !ok || !got.Equal(want.NextRun) {
+		t.Fatalf("NextRun() = %v, %v; want %v, true", got, ok, want.NextRun)
+	}
+	if _, ok := s.NextRun("missing"); ok {
+		t.Fatal("NextRun() found a missing task")
+	}
+	var nilScheduler *Scheduler
+	if _, ok := nilScheduler.NextRun("hourly"); ok {
+		t.Fatal("NextRun() succeeded on a nil scheduler")
+	}
+	after := time.Date(2026, 1, 1, 10, 5, 0, 0, time.UTC)
+	next, ok := s.NextRunAfter("hourly", after)
+	if !ok || !next.Equal(time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC)) {
+		t.Fatalf("NextRunAfter() = %v, %v", next, ok)
+	}
+}
+
+func TestApplyEnabledSettingsOverridesAndRestoresDefaults(t *testing.T) {
+	s := New("UTC")
+	s.AddTask("default_on", "@hourly", true, func(context.Context) error { return nil })
+	s.AddTask("default_off", "@hourly", false, func(context.Context) error { return nil })
+	s.ApplyEnabledSettings(map[string]bool{"default_on": false, "default_off": true})
+	if task, _ := s.GetTask("default_on"); task.Enabled {
+		t.Error("configured false did not disable default_on")
+	}
+	if task, _ := s.GetTask("default_off"); !task.Enabled {
+		t.Error("configured true did not enable default_off")
+	}
+	s.ApplyEnabledSettings(nil)
+	if task, _ := s.GetTask("default_on"); !task.Enabled {
+		t.Error("removed override did not restore default_on")
+	}
+	if task, _ := s.GetTask("default_off"); task.Enabled {
+		t.Error("removed override did not restore default_off")
+	}
+}
+
 func TestAddTaskWithOptions_DefaultsIDToName(t *testing.T) {
 	s := New("UTC")
 	s.AddTaskWithOptions(&Task{Name: "myname", Schedule: "@daily", Enabled: true})
@@ -130,7 +175,9 @@ func TestRunNow(t *testing.T) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	defer s.cancel()
 	done := make(chan struct{})
-	s.AddTask("t", "@daily", true, func(context.Context) error {
+	manual := false
+	s.AddTask("t", "@daily", true, func(ctx context.Context) error {
+		manual = IsManualRun(ctx)
 		close(done)
 		return nil
 	})
@@ -142,6 +189,9 @@ func TestRunNow(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("task did not run in time")
+	}
+	if !manual {
+		t.Fatal("RunNow context did not identify a manual execution")
 	}
 }
 
@@ -158,7 +208,7 @@ func TestRunTask_SuccessUpdatesState(t *testing.T) {
 	defer s.cancel()
 
 	task := &Task{ID: "t", Name: "t", Schedule: "@hourly", Func: func(context.Context) error { return nil }}
-	s.runTask(task)
+	s.runTask(task, false)
 
 	if task.LastStatus != StatusSuccess {
 		t.Errorf("LastStatus = %q, want success", task.LastStatus)
@@ -171,6 +221,75 @@ func TestRunTask_SuccessUpdatesState(t *testing.T) {
 	}
 }
 
+type taskObserverRecorder struct {
+	started  string
+	finished string
+	duration time.Duration
+	err      error
+}
+
+func (r *taskObserverRecorder) TaskStarted(name string) { r.started = name }
+
+func (r *taskObserverRecorder) TaskFinished(name string, duration time.Duration, err error) {
+	r.finished = name
+	r.duration = duration
+	r.err = err
+}
+
+func TestRunTaskNotifiesObserver(t *testing.T) {
+	s := New("UTC")
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	defer s.cancel()
+	observer := &taskObserverRecorder{}
+	s.SetObserver(observer)
+	wantErr := errors.New("task failed")
+	task := &Task{Name: "task", Schedule: "@hourly", Func: func(context.Context) error { return wantErr }}
+	s.runTask(task, false)
+	if observer.started != "task" || observer.finished != "task" {
+		t.Fatalf("observer task names = (%q, %q)", observer.started, observer.finished)
+	}
+	if observer.duration < 0 || observer.err != wantErr {
+		t.Fatalf("observer duration/error = %s, %v", observer.duration, observer.err)
+	}
+}
+
+func TestSchedulerAuditEvents(t *testing.T) {
+	s := New("UTC")
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	defer s.cancel()
+	var actions []string
+	s.SetAuditLogger(func(action, _ string, _ string) { actions = append(actions, action) })
+	task := &Task{Name: "ordinary", Schedule: "@hourly", Func: func(context.Context) error { return errors.New("failed") }}
+	s.runTask(task, false)
+	if len(actions) != 1 || actions[0] != "scheduler.task_failed" {
+		t.Fatalf("failure audit actions = %#v", actions)
+	}
+
+	s.AddTask("manual", "@hourly", true, func(context.Context) error { return nil })
+	if err := s.RunNow("manual"); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	if len(actions) != 2 || actions[1] != "scheduler.task_manual_run" {
+		t.Errorf("manual audit actions = %#v", actions)
+	}
+}
+
+func TestBackupFailureSuppressesSchedulerFailureAudit(t *testing.T) {
+	for _, name := range []string{"backup_daily", "backup_hourly"} {
+		t.Run(name, func(t *testing.T) {
+			s := New("UTC")
+			s.ctx, s.cancel = context.WithCancel(context.Background())
+			defer s.cancel()
+			var actions []string
+			s.SetAuditLogger(func(action, _ string, _ string) { actions = append(actions, action) })
+			s.runTask(&Task{Name: name, Schedule: "@hourly", Func: func(context.Context) error { return errors.New("backup failed") }}, false)
+			if len(actions) != 0 {
+				t.Errorf("backup scheduler failure emitted duplicate events: %#v", actions)
+			}
+		})
+	}
+}
+
 func TestRunTask_FailureUpdatesState(t *testing.T) {
 	s := New("UTC")
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -178,7 +297,7 @@ func TestRunTask_FailureUpdatesState(t *testing.T) {
 
 	wantErr := errors.New("boom")
 	task := &Task{ID: "t", Name: "t", Schedule: "@hourly", Func: func(context.Context) error { return wantErr }}
-	s.runTask(task)
+	s.runTask(task, false)
 
 	if task.LastStatus != StatusFailed {
 		t.Errorf("LastStatus = %q, want failed", task.LastStatus)
@@ -205,7 +324,7 @@ func TestRunTask_RetryOnFail(t *testing.T) {
 		Func:        func(context.Context) error { return errors.New("fail") },
 	}
 	before := time.Now()
-	s.runTask(task)
+	s.runTask(task, false)
 
 	if task.NextRun.Sub(before) > 6*time.Minute || task.NextRun.Sub(before) < 4*time.Minute {
 		t.Errorf("NextRun not scheduled via retry delay: %v", task.NextRun)

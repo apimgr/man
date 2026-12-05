@@ -11,6 +11,17 @@ import (
 	"syscall"
 )
 
+// PrepareWindowsUpdateStartup is a no-op on Unix platforms.
+func PrepareWindowsUpdateStartup(string, string, string, string, bool) (bool, error) {
+	return false, nil
+}
+
+// MarkWindowsUpdateReady is a no-op on Unix platforms.
+func MarkWindowsUpdateReady(string, string) error { return nil }
+
+// WindowsUpdateIsPending always returns false on Unix platforms.
+func WindowsUpdateIsPending(string) (bool, error) { return false, nil }
+
 // ReplaceBinary replaces the running binary (Unix).
 // On Unix, we can replace a running binary - the old binary stays in memory
 // until the process exits, then the new one takes over on next start.
@@ -44,4 +55,14 @@ func RestartSelf() error {
 
 	// syscall.Exec replaces the current process
 	return syscall.Exec(exe, os.Args, os.Environ())
+}
+
+// RestartServer re-executes the server entry point without the one-shot
+// maintenance command that requested the restart.
+func RestartServer() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(exe, append([]string{exe}, serverRestartArgs(os.Args[1:])...), os.Environ())
 }

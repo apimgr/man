@@ -2,35 +2,125 @@
 package cmd
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/casapps/casman/src/client/api"
+	"github.com/casapps/casman/src/client/logging"
+	"github.com/casapps/casman/src/common/i18n"
+	"github.com/casapps/casman/src/common/theme"
 )
 
 // Config holds the CLI configuration.
 type Config struct {
-	ServerURL string
-	Token     string
-	Format    string
-	Pager     bool
+	ServerURL     string
+	Token         string
+	ConfigPath    string
+	Format        string
+	Pager         bool
+	Color         bool
+	Emoji         bool
+	EmojiSet      bool
+	Quiet         bool
+	Verbose       bool
+	TUIEnabled    bool
+	DisplayMode   string
+	TUITheme      string
+	TUIMouse      bool
+	TUIUnicode    bool
+	CacheDir      string
+	CacheEnabled  bool
+	CacheTTL      time.Duration
+	CacheMaxBytes int64
+	LogFile       string
+	LogLevel      string
+	LogRotate     string
+	LogKeep       string
+	Language      string
+	Debug         bool
+	APIVersion    string
+	Timeout       time.Duration
+	Retries       int
+	RetryDelay    time.Duration
+	Limit         int
+	AutoUpdate    bool
 }
 
 // Runner handles CLI commands.
 type Runner struct {
-	client *api.Client
-	config *Config
+	client  *api.Client
+	config  *Config
+	initErr error
+	logger  *logging.Logger
 }
 
 // New creates a new command runner.
 func New(cfg *Config) *Runner {
-	return &Runner{
-		client: api.New(cfg.ServerURL, cfg.Token),
-		config: cfg,
+	if cfg == nil {
+		cfg = &Config{}
 	}
+	if cfg.Format == "" {
+		cfg.Format = "table"
+	}
+	if cfg.Limit <= 0 {
+		cfg.Limit = 20
+	}
+	client := api.NewConfigured(cfg.ServerURL, cfg.Token, cfg.APIVersion, cfg.Timeout, cfg.Retries, cfg.RetryDelay)
+	client.SearchLimit = cfg.Limit
+	if cfg.CacheEnabled {
+		if err := client.ConfigureResponseCache(cfg.CacheDir, true, cfg.CacheTTL, cfg.CacheMaxBytes); err != nil {
+			return &Runner{client: client, config: cfg, initErr: err}
+		}
+	}
+	client.Language = cfg.Language
+	var logger *logging.Logger
+	if cfg.LogFile != "" {
+		var err error
+		logger, err = logging.New(cfg.LogFile, cfg.LogLevel, cfg.LogRotate, cfg.LogKeep)
+		if err != nil {
+			return &Runner{client: client, config: cfg, initErr: err}
+		}
+	}
+	return &Runner{
+		client: client,
+		config: cfg,
+		logger: logger,
+	}
+}
+
+// InitError returns an initialization error such as an unusable configured cache path.
+func (r *Runner) InitError() error { return r.initErr }
+
+// Close releases the CLI logger.
+func (r *Runner) Close() error {
+	if r.logger == nil {
+		return nil
+	}
+	return r.logger.Close()
+}
+
+// LogCommand records a command without credentials or request arguments.
+func (r *Runner) LogCommand(command, server string) {
+	if r.logger != nil {
+		r.logger.Debug("command started", "command", command, "server", server)
+	}
+}
+
+// LogError records a command failure without including request headers.
+func (r *Runner) LogError(err error) {
+	if r.logger != nil && err != nil {
+		r.logger.Error("command failed", "error", err.Error())
+	}
+}
+
+func (r *Runner) translate(key string, values map[string]string) string {
+	return i18n.TranslateFormat(r.config.Language, "cli.client_output."+key, values)
 }
 
 // Man displays a man page.
@@ -45,7 +135,7 @@ func (r *Runner) Man(name string, section string) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("fetching man page: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("fetch_man_failed", nil), err)
 	}
 
 	// Choose content format
@@ -58,176 +148,221 @@ func (r *Runner) Man(name string, section string) error {
 		content = page.ContentMarkdown
 	}
 	if content == "" {
-		return fmt.Errorf("no content available for %s", name)
+		return fmt.Errorf("%s", r.translate("no_content", map[string]string{"name": name}))
 	}
 
 	// Format header
-	header := fmt.Sprintf("%s(%s) - %s\n\n", page.Name, page.Section, page.Title)
-
-	// Display with pager if enabled
-	if r.config.Pager {
-		return r.displayWithPager(header + content)
+	header := ""
+	if !r.config.Quiet {
+		header = fmt.Sprintf("%s(%s) - %s\n\n", page.Name, page.Section, page.Title)
 	}
 
-	fmt.Print(header + content)
-	return nil
+	return r.writeResult(page, header+content)
 }
 
 // Search searches for man pages.
 func (r *Runner) Search(query string, section, platform string) error {
 	resp, err := r.client.Search(query, section, platform, 1)
 	if err != nil {
-		return fmt.Errorf("searching: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("search_failed", nil), err)
 	}
 
+	var table strings.Builder
 	if len(resp.Results) == 0 {
-		fmt.Printf("No results found for '%s'\n", query)
-		return nil
+		table.WriteString(r.translate("no_results", map[string]string{"query": query}))
+		return r.writeResult(resp, table.String())
 	}
-
-	fmt.Printf("Found %d results for '%s':\n\n", resp.Total, query)
-
+	if !r.config.Quiet {
+		table.WriteString(r.translate("found_results", map[string]string{"count": fmt.Sprint(resp.Total), "query": query}))
+	}
 	for _, result := range resp.Results {
-		fmt.Printf("  %s(%s) - %s\n", result.Name, result.Section, result.Title)
-		if result.Snippet != "" {
+		fmt.Fprintf(&table, "  %s\n", r.translate("result_item", map[string]string{
+			"name": result.Name, "section": result.Section, "title": result.Title,
+		}))
+		if !r.config.Quiet && result.Snippet != "" {
 			// Clean up snippet
 			snippet := strings.ReplaceAll(result.Snippet, "<mark>", "")
 			snippet = strings.ReplaceAll(snippet, "</mark>", "")
-			fmt.Printf("    %s\n", snippet)
+			fmt.Fprintf(&table, "    %s\n", snippet)
 		}
-		fmt.Println()
+		table.WriteByte('\n')
 	}
 
-	if resp.Total > len(resp.Results) {
-		fmt.Printf("... and %d more results\n", resp.Total-len(resp.Results))
+	if !r.config.Quiet && resp.Total > len(resp.Results) {
+		table.WriteString(r.translate("more_results", map[string]string{"count": fmt.Sprint(resp.Total - len(resp.Results))}))
 	}
-
-	return nil
+	return r.writeResult(resp, table.String())
 }
 
 // Whatis displays one-line descriptions.
 func (r *Runner) Whatis(name string) error {
 	results, err := r.client.Whatis(name)
 	if err != nil {
-		return fmt.Errorf("whatis: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("whatis_failed", nil), err)
 	}
 
 	if len(results) == 0 {
-		fmt.Printf("%s: nothing appropriate\n", name)
-		return nil
+		return r.writeResult(results, r.translate("nothing_appropriate", map[string]string{"term": name}))
 	}
-
+	var table strings.Builder
 	for _, result := range results {
-		fmt.Printf("%s(%s) - %s\n", result.Name, result.Section, result.Title)
+		fmt.Fprintln(&table, r.translate("result_item", map[string]string{
+			"name": result.Name, "section": result.Section, "title": result.Title,
+		}))
 	}
-
-	return nil
+	return r.writeResult(results, table.String())
 }
 
 // Apropos searches descriptions.
 func (r *Runner) Apropos(query string) error {
 	results, err := r.client.Apropos(query)
 	if err != nil {
-		return fmt.Errorf("apropos: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("apropos_failed", nil), err)
 	}
 
 	if len(results) == 0 {
-		fmt.Printf("%s: nothing appropriate\n", query)
-		return nil
+		return r.writeResult(results, r.translate("nothing_appropriate", map[string]string{"term": query}))
 	}
-
+	var table strings.Builder
 	for _, result := range results {
-		fmt.Printf("%s(%s) - %s\n", result.Name, result.Section, result.Title)
+		fmt.Fprintln(&table, r.translate("result_item", map[string]string{
+			"name": result.Name, "section": result.Section, "title": result.Title,
+		}))
 	}
-
-	return nil
+	return r.writeResult(results, table.String())
 }
 
 // Stats displays database statistics.
 func (r *Runner) Stats() error {
 	stats, err := r.client.GetStats()
 	if err != nil {
-		return fmt.Errorf("fetching stats: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("stats_failed", nil), err)
 	}
 
-	fmt.Println("Database Statistics:")
-	fmt.Printf("  Total Pages:     %d\n", stats.TotalPages)
-	fmt.Printf("  Total Sections:  %d\n", stats.TotalSections)
-	fmt.Printf("  Total Platforms: %d\n", stats.TotalPlatforms)
-	fmt.Printf("  Total Languages: %d\n", stats.TotalLanguages)
+	var table strings.Builder
+	fmt.Fprintln(&table, r.translate("stats_heading", nil))
+	fmt.Fprintln(&table, r.translate("stats_pages", map[string]string{"count": i18n.FormatInteger(stats.TotalPages, r.config.Language)}))
+	fmt.Fprintln(&table, r.translate("stats_sections", map[string]string{"count": i18n.FormatInteger(stats.TotalSections, r.config.Language)}))
+	fmt.Fprintln(&table, r.translate("stats_platforms", map[string]string{"count": i18n.FormatInteger(stats.TotalPlatforms, r.config.Language)}))
+	fmt.Fprintln(&table, r.translate("stats_languages", map[string]string{"count": i18n.FormatInteger(stats.TotalLanguages, r.config.Language)}))
 
 	if len(stats.BySection) > 0 {
-		fmt.Println("\n  By Section:")
+		fmt.Fprintln(&table, "\n"+r.translate("by_section", nil))
 		for section, count := range stats.BySection {
-			fmt.Printf("    Section %s: %d pages\n", section, count)
+			fmt.Fprintln(&table, r.translate("section_count", map[string]string{"section": section, "count": i18n.FormatInteger(count, r.config.Language)}))
 		}
 	}
 
 	if len(stats.ByPlatform) > 0 {
-		fmt.Println("\n  By Platform:")
+		fmt.Fprintln(&table, "\n"+r.translate("by_platform", nil))
 		for platform, count := range stats.ByPlatform {
-			fmt.Printf("    %s: %d pages\n", platform, count)
+			fmt.Fprintln(&table, r.translate("platform_count", map[string]string{"platform": platform, "count": i18n.FormatInteger(count, r.config.Language)}))
 		}
 	}
-
-	return nil
+	return r.writeResult(stats, table.String())
 }
 
 // Sections lists all sections.
 func (r *Runner) Sections() error {
 	sections, err := r.client.GetSections()
 	if err != nil {
-		return fmt.Errorf("fetching sections: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("sections_failed", nil), err)
 	}
 
-	fmt.Println("Man Page Sections:")
+	var table strings.Builder
+	fmt.Fprintln(&table, r.translate("sections_heading", nil))
 	for _, s := range sections {
 		if s.Count > 0 {
-			fmt.Printf("  %s  %-30s (%d pages)\n", s.ID, s.Name, s.Count)
+			fmt.Fprintf(&table, "  %s  %-30s %s\n", s.ID, s.Name, r.translate("item_count", map[string]string{"count": i18n.FormatInteger(s.Count, r.config.Language)}))
 		} else {
-			fmt.Printf("  %s  %s\n", s.ID, s.Name)
+			fmt.Fprintf(&table, "  %s  %s\n", s.ID, s.Name)
 		}
 	}
-
-	return nil
+	return r.writeResult(sections, table.String())
 }
 
 // Platforms lists all platforms.
 func (r *Runner) Platforms() error {
 	platforms, err := r.client.GetPlatforms()
 	if err != nil {
-		return fmt.Errorf("fetching platforms: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("platforms_failed", nil), err)
 	}
 
-	fmt.Println("Supported Platforms:")
+	var table strings.Builder
+	fmt.Fprintln(&table, r.translate("platforms_heading", nil))
 	for _, p := range platforms {
 		if p.Count > 0 {
-			fmt.Printf("  %-12s %s (%d pages)\n", p.ID, p.Name, p.Count)
+			fmt.Fprintf(&table, "  %-12s %s %s\n", p.ID, p.Name, r.translate("item_count", map[string]string{"count": i18n.FormatInteger(p.Count, r.config.Language)}))
 		} else {
-			fmt.Printf("  %-12s %s\n", p.ID, p.Name)
+			fmt.Fprintf(&table, "  %-12s %s\n", p.ID, p.Name)
 		}
 	}
-
-	return nil
+	return r.writeResult(platforms, table.String())
 }
 
 // HealthCheck checks server health.
 func (r *Runner) HealthCheck() error {
 	healthy, err := r.client.HealthCheck()
 	if err != nil {
-		return fmt.Errorf("health check failed: %w", err)
+		return fmt.Errorf("%s: %w", r.translate("health_check_failed", nil), err)
 	}
 
 	if healthy {
-		fmt.Println("Server is healthy")
-	} else {
-		fmt.Println("Server is not healthy")
+		return r.writeResult(map[string]string{"status": "healthy"}, r.translate("health_healthy", nil))
 	}
-
-	return nil
+	if err := r.writeResult(map[string]string{"status": "degraded"}, r.translate("health_degraded", nil)); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s", r.translate("health_check_unhealthy", nil))
 }
 
-// displayWithPager displays content using a pager (less/more).
+func (r *Runner) writeResult(value any, table string) error {
+	output, err := formatOutput(value, table, r.config.Format, r.config.Language)
+	if err != nil {
+		return err
+	}
+	content := string(output)
+	if r.config.Verbose {
+		fmt.Fprint(os.Stderr, r.translate("verbose_request", map[string]string{"server": r.client.ServerURL}))
+	}
+	if r.config.Color && r.config.Format == "table" {
+		content = colorizeFirstLine(content)
+		output = []byte(content)
+	}
+	if r.config.Pager {
+		return r.displayWithPager(content)
+	}
+	_, err = os.Stdout.Write(output)
+	return err
+}
+
+func colorizeFirstLine(content string) string {
+	color := theme.TerminalPaletteDark.Primary
+	if index := strings.IndexByte(content, '\n'); index >= 0 {
+		return "\033[38;5;" + color + "m" + content[:index] + "\033[0m" + content[index:]
+	}
+	return "\033[38;5;" + color + "m" + content + "\033[0m"
+}
+
+func formatOutput(value any, table, format string, languages ...string) ([]byte, error) {
+	language := "en"
+	if len(languages) > 0 {
+		language = i18n.NormalizeLanguage(languages[0])
+	}
+	switch format {
+	case "table", "plain", "":
+		return []byte(table), nil
+	case "json":
+		encoded, err := json.MarshalIndent(value, "", "  ")
+		if err != nil {
+			return nil, errors.New(i18n.TranslateFormat(language, "cli.client_config.json_encoding_failed", map[string]string{"error": err.Error()}))
+		}
+		return append(encoded, '\n'), nil
+	default:
+		return nil, errors.New(i18n.TranslateFormat(language, "cli.client_config.unsupported_format", map[string]string{"format": format}))
+	}
+}
+
 func (r *Runner) displayWithPager(content string) error {
 	// Try less first, then more
 	pagers := []string{"less", "more"}

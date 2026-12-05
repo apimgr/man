@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 )
@@ -75,11 +76,48 @@ func TestGetBinaryName(t *testing.T) {
 	}
 }
 
+func TestServerRestartArgsRemovesOneShotUpdateCommands(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "update command with config",
+			args: []string{"--config", "/etc/casman", "--update", "yes"},
+			want: []string{"--config", "/etc/casman"},
+		},
+		{
+			name: "maintenance update command",
+			args: []string{"--data", "/var/lib/casman", "--maintenance", "update", "yes"},
+			want: []string{"--data", "/var/lib/casman"},
+		},
+		{
+			name: "branch command with equals syntax",
+			args: []string{"--config", "/etc/casman", "--update=branch", "beta"},
+			want: []string{"--config", "/etc/casman"},
+		},
+		{
+			name: "normal server args",
+			args: []string{"--config", "/etc/casman", "--port", "8080"},
+			want: []string{"--config", "/etc/casman", "--port", "8080"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := serverRestartArgs(test.args)
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("serverRestartArgs() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestVerifyChecksum_Match(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "file.bin")
 	content := []byte("hello world")
-	if err := os.WriteFile(f, content, 0644); err != nil {
+	if err := os.WriteFile(f, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h := sha256.Sum256(content)
@@ -91,7 +129,7 @@ func TestVerifyChecksum_Match(t *testing.T) {
 func TestVerifyChecksum_Mismatch(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "file.bin")
-	if err := os.WriteFile(f, []byte("hello world"), 0644); err != nil {
+	if err := os.WriteFile(f, []byte("hello world"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := VerifyChecksum(f, "0000000000000000000000000000000000000000000000000000000000000"); err == nil {
@@ -135,7 +173,7 @@ func TestMatchesBranch(t *testing.T) {
 
 func TestCheck_NoNewerVersion(t *testing.T) {
 	u, srv := newTestUpdater(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"tag_name":"1.0.0","draft":false,"prerelease":false,"assets":[]}`))
+		_, _ = w.Write([]byte(`{"tag_name":"1.0.0","draft":false,"prerelease":false,"assets":[]}`))
 	}))
 	defer srv.Close()
 
@@ -150,7 +188,7 @@ func TestCheck_NoNewerVersion(t *testing.T) {
 
 func TestCheck_NewerVersionNoAsset(t *testing.T) {
 	u, srv := newTestUpdater(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"tag_name":"2.0.0","draft":false,"prerelease":false,"assets":[]}`))
+		_, _ = w.Write([]byte(`{"tag_name":"2.0.0","draft":false,"prerelease":false,"assets":[]}`))
 	}))
 	defer srv.Close()
 
@@ -163,7 +201,7 @@ func TestCheck_NewerVersionWithAsset(t *testing.T) {
 	assetName := GetBinaryName()
 	body := `{"tag_name":"2.0.0","body":"notes","draft":false,"prerelease":false,"assets":[{"name":"` + assetName + `","size":123,"browser_download_url":"http://example.com/dl"}]}`
 	u, srv := newTestUpdater(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(body))
+		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
 
@@ -210,7 +248,7 @@ func TestCheck_ServerError(t *testing.T) {
 
 func TestFetchRelease_DraftIgnored(t *testing.T) {
 	u, srv := newTestUpdater(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"tag_name":"2.0.0","draft":true}`))
+		_, _ = w.Write([]byte(`{"tag_name":"2.0.0","draft":true}`))
 	}))
 	defer srv.Close()
 
@@ -225,7 +263,7 @@ func TestFetchRelease_DraftIgnored(t *testing.T) {
 
 func TestFetchRelease_BetaFiltersList(t *testing.T) {
 	u, srv := newTestUpdater(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`[{"tag_name":"2.0.0","draft":false},{"tag_name":"2.0.0-beta","draft":false}]`))
+		_, _ = w.Write([]byte(`[{"tag_name":"2.0.0","draft":false},{"tag_name":"2.0.0-beta","draft":false}]`))
 	}))
 	defer srv.Close()
 	u.branch = BranchBeta
@@ -241,7 +279,7 @@ func TestFetchRelease_BetaFiltersList(t *testing.T) {
 
 func TestDownload_Success(t *testing.T) {
 	u, srv := newTestUpdater(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("binary-content"))
+		_, _ = w.Write([]byte("binary-content"))
 	}))
 	defer srv.Close()
 
@@ -249,7 +287,7 @@ func TestDownload_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("download: %v", err)
 	}
-	defer os.Remove(path)
+	defer func() { _ = os.Remove(path) }()
 
 	content, err := os.ReadFile(path)
 	if err != nil {

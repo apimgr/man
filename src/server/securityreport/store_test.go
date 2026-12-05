@@ -1,0 +1,835 @@
+package securityreport
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/casapps/casman/src/secret"
+	appstore "github.com/casapps/casman/src/server/store"
+)
+
+func TestDecryptFailureAuditUsesAllowedAutonomousMetadata(t *testing.T) {
+	dir := t.TempDir()
+	db, err := appstore.New(filepath.Join(dir, "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	reports, _, err := OpenOnDatabase(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reports.Close() }()
+	auditPath := filepath.Join(dir, "audit.log")
+	if err := db.SetAuditLog(auditPath); err != nil {
+		t.Fatal(err)
+	}
+	reports.logDecryptFailure("security_reports", "row-1")
+	data, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry appstore.AuditEntry
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &entry); err != nil {
+		t.Fatalf("decode audit entry: %v", err)
+	}
+	if entry.Event != "security.decrypt_failed" || entry.Source != "" || entry.Actor.Type != "system" || entry.Actor.IP != "" || entry.Target == nil || entry.Target.ID != "row-1" {
+		t.Fatalf("decrypt failure audit entry = %#v, want autonomous system event with no source or IP", entry)
+	}
+}
+
+func TestOpenOnDatabaseSharesApplicationStore(t *testing.T) {
+	db, err := appstore.New(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, _, err := OpenOnDatabase(db, nil)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := reports.Close(); err != nil {
+		t.Fatalf("closing shared report store: %v", err)
+	}
+	if err := db.PingContext(context.Background()); err != nil {
+		t.Fatalf("shared application store was closed: %v", err)
+	}
+	var tableCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='security_reports'`).Scan(&tableCount); err != nil {
+		t.Fatal(err)
+	}
+	if tableCount != 1 {
+		t.Fatalf("security_reports tables in shared application store = %d, want 1", tableCount)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSaveWithOutboxCommitsReportAndWebhookEventsAtomically(t *testing.T) {
+	db, err := appstore.New(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	reports, _, err := OpenOnDatabase(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reports.Close() }()
+	report := Report{TrackingID: "sec_outbox_success", Severity: "high", Component: "API", Body: []byte("encrypted report"), Contact: []byte("encrypted contact"), TokenHash: "hash"}
+	entries := []appstore.WebhookOutboxEntry{
+		{ID: "delivery-security", Role: "security", Transport: "generic", Event: "security.report_received", Payload: []byte(`{"role":"security"}`)},
+		{ID: "delivery-admin", Role: "admin", Transport: "slack", Event: "security.report_received", Payload: []byte(`{"role":"admin"}`)},
+	}
+	if err := reports.SaveWithOutbox(report, entries); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.WebhookOutboxCount(context.Background()); err != nil || count != 2 {
+		t.Fatalf("queued webhook count = %d, %v", count, err)
+	}
+	failedReport := Report{TrackingID: "sec_outbox_rollback", Severity: "low", Component: "CLI", Body: []byte("encrypted"), Contact: []byte("encrypted"), TokenHash: "hash"}
+	if err := reports.SaveWithOutbox(failedReport, []appstore.WebhookOutboxEntry{{ID: "invalid"}}); err == nil {
+		t.Fatal("invalid outbox row did not fail the report transaction")
+	}
+	if _, err := reports.Show(failedReport.TrackingID); err == nil {
+		t.Fatal("report remained after its outbox transaction rolled back")
+	}
+	if count, err := db.WebhookOutboxCount(context.Background()); err != nil || count != 2 {
+		t.Fatalf("outbox count after rollback = %d, %v", count, err)
+	}
+}
+
+func TestResearcherLanguageIsStoredAsCanonicalSupportedLocale(t *testing.T) {
+	db, err := appstore.New(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	reports, _, err := OpenOnDatabase(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reports.Close() }()
+	for _, test := range []struct {
+		id, input, want string
+	}{
+		{id: "sec_language_fr", input: "fr", want: "fr"},
+		{id: "sec_language_invalid", input: "fr-CA", want: "en"},
+	} {
+		if err := reports.Save(Report{TrackingID: test.id, Severity: "low", Component: "API", Body: []byte("encrypted"), Contact: []byte("encrypted"), TokenHash: "hash", ResearcherLanguage: test.input}); err != nil {
+			t.Fatalf("save %s: %v", test.id, err)
+		}
+		got, err := reports.ResearcherLanguage(test.id)
+		if err != nil || got != test.want {
+			t.Fatalf("researcher language for %s = %q, %v; want %q", test.id, got, err, test.want)
+		}
+	}
+}
+
+func TestResearcherLanguageMigrationAddsEnglishFallbackToExistingReports(t *testing.T) {
+	db, err := appstore.New(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`CREATE TABLE security_reports (
+			tracking_id TEXT PRIMARY KEY, id_window INTEGER NOT NULL, severity TEXT NOT NULL,
+			component TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL,
+			body_alg TEXT NOT NULL, key_fingerprint TEXT, contact_enc BLOB, credit_pref TEXT NOT NULL DEFAULT 'no',
+			credit_name TEXT, researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date TEXT,
+			cve_requested INTEGER NOT NULL DEFAULT 0, token_hash TEXT NOT NULL,
+			token_last_used TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TEXT)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO security_reports(tracking_id,id_window,severity,component,body_enc,body_alg,token_hash)
+			VALUES('sec_legacy_report',1,'low','API',X'00','aes-256-gcm','hash')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, _, err := OpenOnDatabase(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reports.Close() }()
+	language, err := reports.ResearcherLanguage("sec_legacy_report")
+	if err != nil || language != "en" {
+		t.Fatalf("migrated researcher language = %q, %v; want en", language, err)
+	}
+	legacySummary, err := reports.Show("sec_legacy_report")
+	if err != nil || legacySummary.CVEID != "" {
+		t.Fatalf("legacy CVE migration = %q, %v; want an unset identifier", legacySummary.CVEID, err)
+	}
+}
+
+func TestSecurityReportWindowMigrationBackfillsUTCWindowTransactionally(t *testing.T) {
+	db, err := appstore.New(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	createdAt := "2026-12-04 12:00:00"
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TABLE security_reports (
+		tracking_id TEXT PRIMARY KEY, severity TEXT NOT NULL, component TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg TEXT NOT NULL,
+		contact_enc BLOB, token_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO security_reports(tracking_id,severity,component,body_enc,body_alg,token_hash,created_at)
+		VALUES('sec_legacy_window','low','API',X'00','aes-256-gcm','hash',?)`, createdAt)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reports, _, err := OpenOnDatabase(db, nil)
+	if err != nil {
+		t.Fatalf("OpenOnDatabase: %v", err)
+	}
+	defer func() { _ = reports.Close() }()
+	var declared string
+	var notNull int
+	if err := db.QueryRow(`SELECT type, "notnull" FROM pragma_table_info('security_reports') WHERE name='id_window'`).Scan(&declared, &notNull); err != nil {
+		t.Fatal(err)
+	}
+	if declared != "BIGINT" || notNull != 0 {
+		t.Fatalf("migrated id_window schema = type %q, notnull %d; want nullable BIGINT", declared, notNull)
+	}
+	parsed, err := time.Parse("2006-01-02 15:04:05", createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := parsed.UTC().Unix() / 172800
+	var got int64
+	if err := db.QueryRow(`SELECT id_window FROM security_reports WHERE tracking_id='sec_legacy_window'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("migrated id_window = %d, want %d", got, want)
+	}
+}
+
+func TestSecurityReportWindowMigrationRejectsUnparseableTimestampWithoutPartialAlter(t *testing.T) {
+	db, err := appstore.New(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TABLE security_reports (
+		tracking_id TEXT PRIMARY KEY, severity TEXT NOT NULL, component TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg TEXT NOT NULL,
+		contact_enc BLOB, token_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO security_reports(tracking_id,severity,component,body_enc,body_alg,token_hash,created_at)
+		VALUES('sec_bad_window','low','API',X'00','aes-256-gcm','hash','not-a-time')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := OpenOnDatabase(db, nil); err == nil || !strings.Contains(err.Error(), "invalid created_at") {
+		t.Fatalf("OpenOnDatabase error = %v, want invalid timestamp migration error", err)
+	}
+	if !db.SchemaDegraded() || db.MaintenanceReason() != "database_schema_migration" {
+		t.Fatalf("failed security report migration did not enter maintenance: degraded=%t reason=%q", db.SchemaDegraded(), db.MaintenanceReason())
+	}
+	rows, err := db.Query(`PRAGMA table_info(security_reports)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	present := false
+	for rows.Next() {
+		var cid, notNull, primary int
+		var name, kind string
+		var defaultValue interface{}
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		present = present || name == "id_window"
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if present {
+		t.Fatal("failed migration left a partially added id_window column")
+	}
+}
+
+func TestCVEAssignmentValidatesAndPersistsWithoutChangingStatus(t *testing.T) {
+	store, _, err := Open(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	report := Report{TrackingID: "sec_cve0123456789ab", IDWindow: 2, Severity: "high", Component: "API", Body: []byte("encrypted-body"), Contact: []byte("encrypted-contact"), TokenHash: "hash"}
+	if err := store.Save(report); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"cve-2026-1234", "CVE-26-1234", "CVE-2026-123", "CVE-2026-ABCD", "CVE-2026-1234x"} {
+		if err := store.Update(report.TrackingID, "", "", "", "", invalid, time.Now().UTC()); err == nil {
+			t.Errorf("accepted malformed CVE identifier %q", invalid)
+		}
+	}
+	if err := store.Update(report.TrackingID, "", "", "", "", "CVE-2026-12345", time.Now().UTC()); err != nil {
+		t.Fatalf("assign CVE without status change: %v", err)
+	}
+	item, err := store.Show(report.TrackingID)
+	if err != nil || item.CVEID != "CVE-2026-12345" || item.Status != "received" {
+		t.Fatalf("CVE assignment changed report state unexpectedly: %#v err=%v", item, err)
+	}
+	if err := store.Update(report.TrackingID, "triaged", "", "", "", "", time.Now().UTC()); err != nil {
+		t.Fatalf("update status after CVE assignment: %v", err)
+	}
+	item, err = store.Show(report.TrackingID)
+	if err != nil || item.CVEID != "CVE-2026-12345" || item.Status != "triaged" {
+		t.Fatalf("status update did not preserve CVE assignment: %#v err=%v", item, err)
+	}
+}
+
+func TestEncryptionRotationRecoversAndMigratesAllAESRows(t *testing.T) {
+	root := t.TempDir()
+	db, err := appstore.New(filepath.Join(root, "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	reports, _, err := OpenOnDatabase(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reports.Close() }()
+	configDir := filepath.Join(root, "config")
+	oldVault, err := secret.LoadOrCreate(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := oldVault.Encrypt([]byte("report body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact, err := oldVault.Encrypt([]byte("researcher contact"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reports.Save(Report{TrackingID: "sec_abcdef0123456789", IDWindow: 1, Severity: "high", Component: "API", Body: body, BodyAlgorithm: "aes-256-gcm", Contact: contact, TokenHash: "hash"}); err != nil {
+		t.Fatal(err)
+	}
+	tokenCipher, err := oldVault.Encrypt([]byte("own_secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO owners(id,created_at,last_seen_at) VALUES('owner-rotation',1,1)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO api_tokens(id,owner_id,kind,scope,token_hash,token_prefix,token_last4,token_enc,created_at) VALUES('token-rotation','owner-rotation','primary','global','hash','own_secret','cret',?,1)`, base64.RawStdEncoding.EncodeToString(tokenCipher))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nextKey, err := secret.StageEncryptionKey(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := reports.RecoverEncryptionKeyRotation(configDir, oldVault, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("recover staged rotation: %v", err)
+	}
+	if len(nextKey) != 32 {
+		t.Fatal("staged encryption key has invalid length")
+	}
+	var bodyStored, contactStored []byte
+	if err := db.QueryRow(`SELECT body_enc,contact_enc FROM security_reports WHERE tracking_id='sec_abcdef0123456789'`).Scan(&bodyStored, &contactStored); err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := rotated.Decrypt(bodyStored); err != nil || string(plain) != "report body" {
+		t.Fatalf("migrated report body = %q, %v", plain, err)
+	}
+	if plain, err := rotated.Decrypt(contactStored); err != nil || string(plain) != "researcher contact" {
+		t.Fatalf("migrated contact = %q, %v", plain, err)
+	}
+	var tokenStored string
+	if err := db.QueryRow(`SELECT token_enc FROM api_tokens WHERE id='token-rotation'`).Scan(&tokenStored); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := base64.RawStdEncoding.DecodeString(tokenStored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := rotated.Decrypt(encoded); err != nil || string(plain) != "own_secret" {
+		t.Fatalf("migrated token = %q, %v", plain, err)
+	}
+}
+
+func TestRotateInstallationSecretPreservesGraceAndRefusesOverlap(t *testing.T) {
+	store, initial, err := Open(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Now().UTC()
+	next := bytes.Repeat([]byte{0x42}, 32)
+	if err := store.RotateInstallationSecret(next, now); err != nil {
+		t.Fatal(err)
+	}
+	current, previous, until, err := store.InstallationSecretState(now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(current, next) || !bytes.Equal(previous, initial) || !until.Equal(now.Add(7*24*time.Hour)) {
+		t.Fatal("installation secret grace state is incorrect")
+	}
+	if err := store.RotateInstallationSecret(bytes.Repeat([]byte{0x43}, 32), now.Add(time.Minute)); err == nil {
+		t.Fatal("overlapping installation secret rotation was accepted")
+	}
+}
+
+func TestOpenMigratesLegacyAppSecretTimestampSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT (unixepoch())); INSERT INTO app_secrets(name,value,updated_at) VALUES('installation_secret','MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close migrated store: %v", err)
+		}
+	}()
+	var declaredType string
+	if err := store.db.QueryRow(`SELECT type FROM pragma_table_info('app_secrets') WHERE name='updated_at'`).Scan(&declaredType); err != nil {
+		t.Fatal(err)
+	}
+	if declaredType != "TEXT" {
+		t.Fatalf("app_secrets.updated_at type = %q, want TEXT", declaredType)
+	}
+	var value, updatedAt string
+	if err := store.db.QueryRow(`SELECT value,updated_at FROM app_secrets WHERE name='installation_secret'`).Scan(&value, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if value != "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=" {
+		t.Fatalf("migrated app secret changed: %q", value)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, updatedAt); err != nil {
+		t.Errorf("migrated app secret updated_at %q is not UTC ISO 8601: %v", updatedAt, err)
+	}
+}
+
+func TestInstallationSecretSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	first, firstSecret, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, secondSecret, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := second.Close(); err != nil {
+			t.Errorf("close reopened store: %v", err)
+		}
+	}()
+	if string(firstSecret) != string(secondSecret) {
+		t.Fatal("installation secret changed after reopening the database")
+	}
+}
+
+func TestOpenImportsLegacyAppSecretsBeforeGeneratingInstallationSecret(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	legacySecret := "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	legacy := map[string]string{
+		"installation_secret":                legacySecret,
+		"installation_secret_previous":       "previous-installation-secret",
+		"installation_secret_previous_until": "2030-01-01T00:00:00Z",
+		"encryption_key_previous":            "previous-encryption-key",
+		"encryption_key_previous_until":      "2030-02-01T00:00:00Z",
+	}
+	store, secret, err := OpenWithLegacySecrets(path, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close imported store: %v", err)
+		}
+	}()
+	if got := string(secret); got != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("installation secret = %q, want imported legacy secret", got)
+	}
+	var updatedAt string
+	if err := store.db.QueryRow(`SELECT updated_at FROM app_secrets WHERE name='installation_secret'`).Scan(&updatedAt); err != nil {
+		t.Fatalf("read app secret updated_at: %v", err)
+	}
+	var timestampDefault sql.NullString
+	if err := store.db.QueryRow(`SELECT dflt_value FROM pragma_table_info('app_secrets') WHERE name='updated_at'`).Scan(&timestampDefault); err != nil {
+		t.Fatalf("read app secret timestamp default: %v", err)
+	}
+	if timestampDefault.Valid {
+		t.Errorf("app_secrets.updated_at default = %q, want no default", timestampDefault.String)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, updatedAt); err != nil {
+		t.Errorf("app secret updated_at %q is not UTC ISO 8601: %v", updatedAt, err)
+	}
+	for name, want := range legacy {
+		var got string
+		if err := store.db.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, name).Scan(&got); err != nil {
+			t.Fatalf("read imported %s: %v", name, err)
+		}
+		if got != want {
+			t.Errorf("app secret %s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestOpenPreservesExistingAppSecretsOverLegacyValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	first, _, err := OpenWithLegacySecrets(path, map[string]string{"installation_secret": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, secret, err := OpenWithLegacySecrets(path, map[string]string{"installation_secret": "ZmVkY2JhOTg3NjU0MzIxZmVkY2JhOTg3NjU0MzIx"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := second.Close(); err != nil {
+			t.Errorf("close reopened store: %v", err)
+		}
+	}()
+	if got := string(secret); got != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("installation secret = %q, want existing database value", got)
+	}
+}
+
+func TestCaptchaIsPersistentAndSingleUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	store, _, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := "17"
+	digest := sha256.Sum256([]byte(answer))
+	now := time.Now().UTC()
+	if err := store.AddCaptcha("challenge-a", hex.EncodeToString(digest[:]), now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !store.ConsumeCaptcha("challenge-a", answer, now) {
+		t.Fatal("valid challenge was rejected")
+	}
+	if store.ConsumeCaptcha("challenge-a", answer, now) {
+		t.Fatal("challenge was accepted more than once")
+	}
+	if err := store.AddCaptcha("challenge-b", hex.EncodeToString(digest[:]), now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if store.ConsumeCaptcha("challenge-b", "18", now) {
+		t.Fatal("incorrect answer was accepted")
+	}
+	if store.ConsumeCaptcha("challenge-b", answer, now) {
+		t.Fatal("incorrect attempt did not consume the challenge")
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSaveRejectsReportEncryptedWithRetiredPGPKey(t *testing.T) {
+	store, _, err := Open(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.SetPGPMetadata("CURRENT-FINGERPRINT", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	report := Report{TrackingID: "sec_abcdef0123456789", IDWindow: 1, Severity: "high", Component: "API", Body: []byte("ciphertext"), BodyAlgorithm: "pgp", KeyFingerprint: "OLD-FINGERPRINT", TokenHash: "hash"}
+	if err := store.Save(report); err == nil {
+		t.Fatal("report encrypted with retired PGP key was stored")
+	}
+}
+
+func TestRotatePGPKeyReencryptsReportsAndRecoversStagedFiles(t *testing.T) {
+	root := t.TempDir()
+	store, installationSecret, err := Open(filepath.Join(root, "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	configDir := filepath.Join(root, "config")
+	oldPublic, oldFingerprint, err := GenerateKeypair(configDir, "Project Security", "security@example.test", installationSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPGPMetadata(oldFingerprint, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	oldEntity, err := ParsePublicKey(oldPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext := []byte("encrypted vulnerability body")
+	body, err := EncryptArmored(oldEntity, plaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(Report{TrackingID: "sec_abcdef0123456789", IDWindow: 1, Severity: "high", Component: "API", Body: body, BodyAlgorithm: "pgp", KeyFingerprint: oldFingerprint, TokenHash: "hash"}); err != nil {
+		t.Fatal(err)
+	}
+	oldCiphertext, err := os.ReadFile(filepath.Join(configDir, "security", "pgp.priv.asc.enc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPrivate, err := DecryptPrivateKey(installationSecret, oldCiphertext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPublic, newFingerprint, err := StageKeypair(configDir, "Project Security", "security@example.test", installationSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RotatePGPKey(oldPrivate, []byte(newPublic), newFingerprint, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverPGPRotation(configDir, store); err != nil {
+		t.Fatal(err)
+	}
+	newCiphertext, err := os.ReadFile(filepath.Join(configDir, "security", "pgp.priv.asc.enc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPrivate, err := DecryptPrivateKey(installationSecret, newCiphertext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reencrypted, _, err := store.ExportCiphertext("sec_abcdef0123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decrypted, err := DecryptArmored(newPrivate, reencrypted)
+	if err != nil || !bytes.Equal(decrypted, plaintext) {
+		t.Fatalf("rotated report = %q, err=%v", decrypted, err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "security", "pgp.priv.old.asc.enc")); err != nil {
+		t.Fatalf("retired private key was not preserved: %v", err)
+	}
+}
+
+func TestCleanupCaptchasRemovesExpiredRows(t *testing.T) {
+	store, _, err := Open(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Now().UTC()
+	digest := sha256.Sum256([]byte("17"))
+	if err := store.AddCaptcha("expired-challenge", hex.EncodeToString(digest[:]), now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CleanupCaptchas(now); err != nil {
+		t.Fatal(err)
+	}
+	if store.ConsumeCaptcha("expired-challenge", "17", now) {
+		t.Fatal("expired challenge remained after cleanup")
+	}
+}
+
+func TestFailedPGPRotationKeepsActiveKeyAndReportCiphertext(t *testing.T) {
+	root := t.TempDir()
+	store, installationSecret, err := Open(filepath.Join(root, "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	configDir := filepath.Join(root, "config")
+	oldPublic, oldFingerprint, err := GenerateKeypair(configDir, "Project Security", "security@example.test", installationSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPGPMetadata(oldFingerprint, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(Report{
+		TrackingID: "sec_abcdef0123456789", IDWindow: 1, Severity: "high", Component: "API",
+		Body: []byte("invalid-pgp-ciphertext"), BodyAlgorithm: "pgp", KeyFingerprint: oldFingerprint, TokenHash: "hash",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldPrivateCipher, err := os.ReadFile(filepath.Join(configDir, "security", "pgp.priv.asc.enc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPrivate, err := DecryptPrivateKey(installationSecret, oldPrivateCipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPublic, newFingerprint, err := StageKeypair(configDir, "Project Security", "security@example.test", installationSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RotatePGPKey(oldPrivate, []byte(newPublic), newFingerprint, time.Now().UTC()); err == nil {
+		t.Fatal("rotation accepted a report that could not be decrypted")
+	}
+	if fingerprint, err := store.PGPFingerprint(); err != nil || fingerprint != oldFingerprint {
+		t.Fatalf("rotation commit marker = %q, %v; want old fingerprint", fingerprint, err)
+	}
+	var body []byte
+	var storedFingerprint string
+	if err := store.db.QueryRow(`SELECT body_enc,key_fingerprint FROM security_reports WHERE tracking_id=?`, "sec_abcdef0123456789").Scan(&body, &storedFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "invalid-pgp-ciphertext" || storedFingerprint != oldFingerprint {
+		t.Fatalf("failed rotation changed report ciphertext or fingerprint: body=%q fingerprint=%q", body, storedFingerprint)
+	}
+	if err := RecoverPGPRotation(configDir, store); err != nil {
+		t.Fatalf("discard uncommitted staged rotation: %v", err)
+	}
+	activePublic, err := os.ReadFile(filepath.Join(configDir, "security", "pgp.pub.asc"))
+	if err != nil || string(activePublic) != oldPublic {
+		t.Fatalf("active public key changed after failed rotation: err=%v", err)
+	}
+	activePrivate, err := os.ReadFile(filepath.Join(configDir, "security", "pgp.priv.asc.enc"))
+	if err != nil || string(activePrivate) != string(oldPrivateCipher) {
+		t.Fatalf("active private key changed after failed rotation: err=%v", err)
+	}
+}
+
+func TestStatusTokenOneUsePerUTCDay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	store, _, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close security report store: %v", err)
+		}
+	}()
+	token := "random-status-token"
+	digest := sha256.Sum256([]byte(token))
+	report := Report{TrackingID: "sec_0123456789abcdef", IDWindow: 1, Severity: "high", Component: "API", Body: []byte("ciphertext"), Contact: []byte("ciphertext"), TokenHash: hex.EncodeToString(digest[:])}
+	if err := store.Save(report); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	if _, err := store.ReadStatus(report.TrackingID, token, now); err != nil {
+		t.Fatalf("first status read failed: %v", err)
+	}
+	if _, err := store.ReadStatus(report.TrackingID, token, now.Add(time.Hour)); err == nil {
+		t.Fatal("status token was accepted twice on the same UTC day")
+	}
+	if _, err := store.ReadStatus(report.TrackingID, token, now.Add(24*time.Hour)); err != nil {
+		t.Fatalf("status token did not reset on the next UTC day: %v", err)
+	}
+}
+
+func TestStatusTokenExpiresThirtyDaysAfterClosure(t *testing.T) {
+	store, _, err := Open(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close security report store: %v", err)
+		}
+	}()
+	token := "status-token-expiration"
+	digest := sha256.Sum256([]byte(token))
+	report := Report{
+		TrackingID: "sec_0123456789abcdea", IDWindow: 1, Severity: "high", Component: "API",
+		Body: []byte("ciphertext"), Contact: []byte("ciphertext"), TokenHash: hex.EncodeToString(digest[:]),
+	}
+	if err := store.Save(report); err != nil {
+		t.Fatal(err)
+	}
+	createdAt := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	if _, err := store.ReadStatus(report.TrackingID, token, createdAt); err != nil {
+		t.Fatalf("status token failed before report closure: %v", err)
+	}
+	closedAt := createdAt.Add(24 * time.Hour)
+	if err := store.Update(report.TrackingID, "wont_fix", "", "", "", "", closedAt); err != nil {
+		t.Fatalf("close report: %v", err)
+	}
+	if _, err := store.ReadStatus(report.TrackingID, token, closedAt.Add(30*24*time.Hour+time.Second)); err == nil {
+		t.Fatal("status token remained valid more than 30 days after report closure")
+	}
+}
+
+func TestDisclosedUpdateCreatesPersistentCreditAtomically(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	store, _, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close security report store: %v", err)
+		}
+	}()
+	report := Report{TrackingID: "sec_abcdef0123456789", IDWindow: 2, Severity: "high", Component: "API", Body: []byte("encrypted-body"), Contact: []byte("encrypted-contact"), TokenHash: "hash", CreditPref: "anon"}
+	if err := store.Save(report); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
+	if err := store.Update(report.TrackingID, "triaged", "Confirmed impact", "", "", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(report.TrackingID, "disclosed", "Fix released", "2026-04-05", "critical", "", now); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.Thanks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Credit != "Anonymous Researcher #1" || entries[0].Severity != "critical" {
+		t.Fatalf("unexpected disclosure credit: %#v", entries)
+	}
+	if err := store.Update(report.TrackingID, "disclosed", "", "", "", "", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = store.Thanks()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("repeat update changed disclosure credits: entries=%#v err=%v", entries, err)
+	}
+	if err := store.Update(report.TrackingID, "triaged", "", "", "", "", now); err == nil {
+		t.Fatal("backward status transition was accepted")
+	}
+}

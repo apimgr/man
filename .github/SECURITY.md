@@ -10,15 +10,16 @@ contact, not the primary source-code reporting channel.
 
 This channel is for vulnerabilities in the repository and its distributed
 software. Reports about a deployed casman instance belong to that instance's
-coordinated disclosure process at [`/server/security`](/server/security); its
-current security contacts are published at `/.well-known/security.txt`, and
-the instance form is reached through its current one-shot security contact
-URL at `/server/contact?security_id=...`. Never send a deployed-instance
-report to the repository channel unless the source code itself is affected.
+coordinated disclosure process. Read the deployed instance's `/server/security`
+page; its current security contacts are published at
+`/.well-known/security.txt`, and its form is reached through the current
+one-shot URL at `/server/contact?security_id=...`. Never send a
+deployed-instance report to the repository channel unless the source code
+itself is affected.
 
 Coordinate disclosure with the maintainers. The default instance policy uses
 a 90-day coordinated disclosure period, subject to an earlier fix release or
-a mutually agreed extension; read the live
+a mutually agreed extension; read the deployed instance's
 `/server/security/policy` before testing a service.
 
 ## Supported versions
