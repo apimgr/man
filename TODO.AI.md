@@ -1053,6 +1053,15 @@ coverage before synchronizing the sitemap and user documentation.
   export, and empty `apropos` query. Remaining audits include the full
   Swagger/OpenAPI descriptions and GraphQL schema descriptions, plus other
   handler/export response strings and complete accessibility acceptance.
+  OpenAPI operations, tags, parameters, request bodies, responses, and nested
+  schemas now expose translated `x-description` values alongside their
+  descriptions. A locale-key regression audit covers every generated human
+  description and each supported specific/shared key fallback. GraphQL custom
+  types, fields, arguments, and the JSON scalar now all have localized schema
+  descriptions; regressions verify them in all six required languages. The
+  full E2E run recorded one homepage mobile-390 dark/en CLS value of 0.110;
+  rerunning the homepage matrix passed, so accessibility acceptance remains
+  open and the isolated CLS reading is recorded for future review.
   Section and platform catalogue names/descriptions now resolve through the
   request language for REST metadata, browse/search pages, GraphQL queries, and
   visible-catalogue metadata. Client configuration diagnostics for invalid
