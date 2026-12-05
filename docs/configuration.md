@@ -971,7 +971,7 @@ every-start flag.
 | `DB_HOST` | First-run database host for libSQL, or an absolute path / `file:` URL for SQLite |
 | `DB_TOKEN` | First-run libSQL token; stored only in `secrets.yml` |
 | `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Unsupported by SQLite and libSQL; ignored with one warning |
-| `CACHE_URL` | Full cache connection string; takes precedence over the separate cache variables below |
+| `CACHE_URL` | Full `redis://`, `rediss://`, `valkey://`, `valkeys://`, or Unix-socket `unix://` connection string; takes precedence over separate cache variables |
 | `CACHE_TYPE` | First-run cache type: `valkey`, `redis`, `memory`, or `none` |
 | `CACHE_HOST` | First-run cache host or Unix socket |
 | `CACHE_PORT` | First-run cache port; defaults to `6379` when unset |
