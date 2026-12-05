@@ -329,6 +329,15 @@ coverage before synchronizing the sitemap and user documentation.
   Parsing the edited Jenkinsfile in Groovy exposed an invalid interpolation in
   its policy shell block; the block now uses a literal Groovy string and the
   Jenkinsfile parses successfully. All 16 provider YAML files parse as well.
+  The first hosted GitHub run on 2026-12-05 exposed a Go-container
+  `safe.directory` failure and a normalized 0BSD license-text hash mismatch;
+  the job-scoped Git config and byte-preserving license attribute fixes are in
+  the follow-up worktree and need hosted rerun. The same run's secret scan
+  failed on unverified URI/FTP examples in imported manuals and the embedded
+  catalog. Inline comments cannot be added to the binary database, and editing
+  upstream manual text would alter the retained sources; the AI.md policy
+  conflict is recorded in the user-authorized `TODO.API.md`. Confirm the
+  template resolution, then rerun the hosted secret scan and all CI jobs.
   Review each provider's full build/test, security, release, and coverage
   behavior, then confirm on the
   respective hosted/self-hosted runners. Keep provider-specific limitations
