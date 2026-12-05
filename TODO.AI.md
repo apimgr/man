@@ -330,9 +330,12 @@ coverage before synchronizing the sitemap and user documentation.
   its policy shell block; the block now uses a literal Groovy string and the
   Jenkinsfile parses successfully. All 16 provider YAML files parse as well.
   The first hosted GitHub run on 2026-12-05 exposed a Go-container
-  `safe.directory` failure and a normalized 0BSD license-text hash mismatch;
-  the job-scoped Git config and byte-preserving license attribute fixes are in
-  the follow-up worktree and need hosted rerun. The same run's secret scan
+  `safe.directory` failure and a normalized 0BSD license-text hash mismatch.
+  The job-scoped Git config fixed the ownership failure. A follow-up hosted run
+  confirmed that the generic byte-preserving attribute still checked out the
+  0BSD text with LF endings, so the file now explicitly uses CRLF checkout
+  behavior. The full local `make test` gate passes with that rule; hosted
+  confirmation is still required. The same run's secret scan
   failed on unverified URI/FTP examples in imported manuals and the embedded
   catalog. Inline comments cannot be added to the binary database, and editing
   upstream manual text would alter the retained sources; the AI.md policy
