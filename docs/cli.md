@@ -50,7 +50,7 @@ casman-cli stats
 
 | Option | Description |
 |--------|-------------|
-| `--server URL` | Server URL for this invocation; saves it only when the config has no valid server |
+| `--server URL` | Explicit server candidate for this invocation; it must pass `/api/autodiscover` and is saved only when `server.primary` is empty or invalid |
 | `--token TOKEN` | API token |
 | `--token-file FILE` | Read an API token from a file for this invocation |
 | `--config PATH` | Select a config file or profile |
@@ -68,6 +68,8 @@ casman-cli stats
 | Variable | Description |
 |----------|-------------|
 | `CASMAN_SERVER_PRIMARY` | Default server URL |
+| `DOMAIN` | Server host or full URL when `CASMAN_SERVER_PRIMARY` is unset; a host uses HTTPS, or HTTP when `PORT=80` |
+| `PORT` | Port used with a host in `DOMAIN`; ignored without `DOMAIN` or when it is a full URL |
 | `CASMAN_SERVER_TIMEOUT` | Per-request timeout; accepts Go durations or integer seconds |
 | `CASMAN_TOKEN` | Default API token |
 | `CASMAN_OUTPUT_FORMAT` | Output format (`table`, `json`, `plain`) |
@@ -199,21 +201,24 @@ Custom config files are secured as files, while their parent directories are
 left under the caller's control. The CLI preserves other YAML sections when it
 updates a server or token value.
 
-Server selection is `--server`, `CASMAN_SERVER_PRIMARY`, `server.primary` in
-the config file. Public-site metadata is never used as a server address. If no
-server is available, an interactive display or full terminal opens setup, and
-a dumb or narrow terminal uses sequential prompts with hidden token input.
-Non-interactive use prints setup instructions. Token selection is
+Server candidates are checked in this order: `--server`,
+`CASMAN_SERVER_PRIMARY`, `DOMAIN` with `PORT`, `server.primary` in the config
+file, then the embedded `OfficialSite`. Each candidate must pass `GET
+/api/autodiscover` and identify this project. A failing explicit flag or
+environment source is an error; a failing configured or `OfficialSite`
+candidate is skipped. Only a verified `--server` is saved, and only when
+`server.primary` is empty or invalid. If no server passes, an interactive
+display or full terminal opens setup, and a dumb or narrow terminal uses
+sequential prompts with hidden token input. Non-interactive use prints setup
+instructions and lists the URLs tried. Token selection is
 `--token`, `CASMAN_TOKEN`, `--token-file`, `auth.token_file`, then
 `auth.token`.
 An explicit `--token` remains local to the current run unless the selected
 server confirms it with `GET /api/v1/server/auth/check` and the configured
 token is empty or the server confirms that token is invalid with `401`.
 Timeouts and other indeterminate responses never replace a stored token.
-An invalid `--server` value is ignored with a warning, and normal environment
-and config resolution continues. A valid flag overrides the
-resolved server for that invocation; it is saved only when the configured
-server is empty or invalid.
+An invalid `--server` value is an error. A valid flag overrides other sources
+for that invocation only after `/api/autodiscover` confirms the project.
 
 `--config` accepts an absolute path or a profile name relative to the default
 config directory. `~` and `~/...` expand under the current user's home. A
@@ -316,11 +321,12 @@ the selected config (default yes) and whether to also set the server as the
 default config (default no). The GUI saves the validated connection to its
 selected config.
 
-In a non-interactive shell, configure a server explicitly with `--server` or
-`CASMAN_SERVER_PRIMARY`. If the CLI starts without a command and no server is
-configured, it exits with usage status `2` and names `server.primary` in the
-selected `cli.yml` as the persistent configuration option. A command that
-requires a server also prints setup instructions when neither is available.
+In a non-interactive shell, configure a server with `--server`,
+`CASMAN_SERVER_PRIMARY`, `DOMAIN`, `server.primary`, or a verified embedded
+`OfficialSite`. If no candidate passes discovery, the CLI exits with usage
+status `2`, prints setup instructions, and lists the URLs tried. A command
+that requires a server also prints these instructions when no candidate is
+available.
 
 The interactive menu provides man-page lookup, search, whatis, apropos,
 statistics, sections, platforms, and health views. Select a result to open its

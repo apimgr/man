@@ -271,6 +271,9 @@ server:
     secure: auto
     exempt_paths: []
 web:
+  ui:
+    theme: dark
+    accent: ""
   reports:
     rate_limit_per_minute: 60
     rate_limit_per_ip_burst: 10
@@ -319,6 +322,12 @@ reported network failures; zero disables NEL reporting by sample, while
 `enabled: false` removes the NEL policy and endpoint advertisement.
 `web.csp.reports_sample_rate` samples logged CSP violations; supported browser
 report requests still receive the same empty `204` response.
+
+`web.ui.theme` sets the default visitor theme (`dark`, `light`, or `auto`) when
+no preference cookie is present. `web.ui.accent` accepts `#RRGGBB`; invalid
+values are ignored with a warning. The server derives dark and light accent
+colors that meet 4.5:1 contrast and serves them with toast timing in the always
+generated `/static/css/runtime.css` stylesheet.
 
 ## Privacy consent
 
