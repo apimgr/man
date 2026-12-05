@@ -97,7 +97,7 @@ MCP returns a JSON-RPC error with the same details in its `data` field.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/autodiscover` | GET | Unversioned discovery document with verified CLI release hashes and opt-in overlay addresses |
-| `/api/v1/homepage` | GET | Localized homepage title, description, and validated sections rendered at `/`; uses the same resolved language as the HTML page |
+| `/api/v1/homepage` | GET | Localized homepage title, description, actions, and sections rendered at `/`; uses the same resolved language as the HTML page |
 | `/api/v1/server/healthz` | GET | Canonical versioned health API |
 | `/api/healthz` | GET | Unversioned health API alias |
 | `/api/v1/server/auth/check` | GET | Validate a Bearer token and return its kind; requires `Authorization: Bearer` |
@@ -153,7 +153,13 @@ The Loki metrics resource reports exactly `enabled`, `state`, `queue_depth`,
 URLs, tenant identifiers, credentials, or raw error text. The versioned and
 unversioned service aliases use the same status handler.
 
-The homepage endpoint returns `{"ok":true,"data":{"title":"...","description":"...","sections":[]}}` when IDEA.md does not define structured homepage sections. The root page renders this same localized title, description, and section model alongside the live catalog search, popular pages, and browse data.
+The homepage endpoint returns the localized, validated contract declared in
+`IDEA.md`: `title`, `description`, `actions`, and `sections`. An action has a
+stable `id`, localized `label`, `url`, and `primary` flag. A section has a
+stable `id`, localized `title` and `description`, and either `items` or a
+declared functional `component`. The root page renders the same contract in the
+same resolved language; catalog statistics and popular pages are not additional
+homepage content.
 
 `GET /api/autodiscover` and `GET /api/v1` return the same standard
 `{"ok":true,"data":{...}}` discovery envelope. The data includes the server
@@ -254,7 +260,7 @@ The schema is read-only and exposes these query fields:
 |-------|-----------|--------|
 | `version` | — | Server version string |
 | `apiInfo` | — | API service information and route links |
-| `homepage` | — | Localized homepage response with title, description, and sections |
+| `homepage` | — | Localized homepage response with title, description, actions, and sections |
 | `health` | — | Public health response |
 | `serverAbout` | — | Public service information |
 | `serverPrivacy` | — | Public privacy and data-use information |

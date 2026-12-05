@@ -441,40 +441,14 @@ page:
 └──────────────────────────┘
 ```
 
-### Homepage Layout
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         🔧 casman                                │
-│                   Universal Man Pages                            │
-│                                                                  │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │                     Search Man Pages                       │  │
-│  │                                                            │  │
-│  │  Search: [________________________]                        │  │
-│  │                                                            │  │
-│  │  Platform:        [Linux           ▼] (default)           │  │
-│  │                                                            │  │
-│  │  Section:         [ANY             ▼]                     │  │
-│  │                                                            │  │
-│  │                   [ Fetch man pages ]                      │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                                                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Popular Pages              │  Browse by Section                 │
-│  ─────────────              │  ──────────────────                │
-│  • ls(1)                    │  📁 1 - User Commands (12,453)    │
-│  • grep(1)                  │  📁 2 - System Calls (1,823)      │
-│  • chmod(1)                 │  📁 3 - Library (8,921)           │
-│  • ssh(1)                   │  📁 8 - Admin Commands (3,291)    │
-│  • find(1)                  │  📁 x - X Window System (892)     │
-│                             │                                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Statistics: 48,592 pages │ 11 sections │ 12 platforms          │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+### Homepage
+
+- Title: `casman`
+- Description: Browse and search the Unix manual page catalog.
+- Actions: none.
+- Sections, in order:
+  - `search`: title `Search Man Pages`, description `Search the manual page catalog.`, functional component `man-page-search`.
+- The homepage contains no catalog statistics, popular-page list, browse list, badges, or feature claims. Catalog browsing remains available from the site navigation.
 
 ### Search Form HTML Structure
 ```html
@@ -1255,6 +1229,7 @@ the print-friendly `.shtml` response stays inline.
 
 | Component | Block and elements | Variants | States |
 |-----------|--------------------|----------|--------|
+| `man-page-search` | `.man-page-search`, `.form-group`, `.form-group-label`, `.input`, `.btn` | homepage search | focus and submit |
 | Search results | `.search-results`, `.search-result`, `.search-result-title`, `.search-result-platform`, `.search-result-description`, `.search-result-snippet`, `.results-count` | none | none |
 | Search autocomplete | `.autocomplete-dropdown`, `.autocomplete-section`, `.autocomplete-item`, `.autocomplete-platform`, `.autocomplete-search-all` | none | `[hidden]`, `:hover`, `:focus-visible` |
 | Manual page | `.manpage`, `.manpage-header`, `.manpage-subtitle`, `.manpage-meta`, `.manpage-platform`, `.manpage-version`, `.manpage-other-platforms`, `.manpage-attribution`, `.manpage-synopsis`, `.manpage-content`, `.manpage-see-also`, `.manpage-see-also-link`, `.tldr-card`, `.tldr-summary`, `.tldr-one-liner`, `.tldr-examples`, `.tldr-options` | none | `[open]` |
