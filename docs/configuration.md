@@ -954,15 +954,31 @@ startup; their flags take precedence when supplied:
 | `MODE` | `--mode` | Application mode (`production`, `development`, or `debug`) |
 | `DEBUG` | `--debug` | Enable debug behavior independently of application mode |
 | `PID_FILE` | `--pid` | PID file path |
-| `I2P_ENABLED` | `--i2p` | Enable the I2P eepsite |
+| `I2P_ENABLED` | `--i2p` | Seed the I2P eepsite setting on first run; the flag applies at every start |
 
-`DATABASE_URL`, `DATABASE_DRIVER`, and `CACHE_URL` are first-run setup inputs.
-The saved file value wins on later starts; edit the files to change a saved
-connection. `DATABASE_DRIVER` is used when the first-run database URL does not
-select a driver. `APPLICATION_NAME` and `APPLICATION_TAGLINE` seed the branding
-area file only on first run. `PORT` and `LISTEN` are read at every startup and
+The connection and branding variables below are init-only: they seed the
+configuration on first run, then the saved file value wins. Edit the files to
+change a saved connection. `PORT` and `LISTEN` are read at every startup and
 take precedence over saved port and address values unless their CLI flags are
-set.
+set. `I2P_ENABLED` seeds `server.i2p.enabled` on first run; `--i2p` remains an
+every-start flag.
+
+| Variable | Purpose |
+|----------|---------|
+| `DATABASE_URL` | Full database connection string; takes precedence over the separate database variables below |
+| `DB_TYPE` | First-run database driver: `sqlite` (`sqlite3`) or `libsql` (`turso`), case-insensitive |
+| `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE`; `DB_TYPE` wins when both differ |
+| `DB_HOST` | First-run database host for libSQL, or an absolute path / `file:` URL for SQLite |
+| `DB_TOKEN` | First-run libSQL token; stored only in `secrets.yml` |
+| `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Unsupported by SQLite and libSQL; ignored with one warning |
+| `CACHE_URL` | Full cache connection string; takes precedence over the separate cache variables below |
+| `CACHE_TYPE` | First-run cache type: `valkey`, `redis`, `memory`, or `none` |
+| `CACHE_HOST` | First-run cache host or Unix socket |
+| `CACHE_PORT` | First-run cache port; defaults to `6379` when unset |
+| `CACHE_DB` | First-run cache database index; defaults to `0` when unset |
+| `CACHE_USER` | First-run cache ACL username |
+| `CACHE_PASSWORD` | First-run cache password; stored only in `secrets.yml` |
+| `APPLICATION_NAME`, `APPLICATION_TAGLINE` | First-run branding title and tagline |
 
 SQLite is the default database. For a remote libSQL/Turso database, set
 `server.database.driver: libsql`, provide a `libsql://` or `https://` URL, and
