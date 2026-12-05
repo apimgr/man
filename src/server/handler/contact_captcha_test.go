@@ -97,7 +97,7 @@ func TestProviderCaptchaFailureDoesNotFallBackToSimpleProof(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"success":false}`)), Header: make(http.Header)}, nil
 	})}
 	id, question := engine.newCaptcha(time.Now())
-	parts := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(question, "What is "), "?"))
+	parts := strings.Fields(question)
 	a, _ := strconv.Atoi(parts[0])
 	b, _ := strconv.Atoi(parts[2])
 	answer := a + b

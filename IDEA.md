@@ -245,6 +245,10 @@ page:
 | n | New/Tcl | New documentation, Tcl/Tk commands |
 | x | X Window System | X11/Xorg related documentation |
 
+Section and platform names and descriptions are translated in interface and
+API metadata using the selected interface language. Their identifiers remain
+canonical so clients can filter and join catalog data consistently.
+
 ### URL Structure
 
 #### Web Routes

@@ -52,6 +52,54 @@ var (
 	operatorToken string
 )
 
+func captchaAnswerFromHTML(content string) (int, bool) {
+	document, err := xhtml.Parse(strings.NewReader(content))
+	if err != nil {
+		return 0, false
+	}
+	var challenge string
+	var findLabel func(*xhtml.Node)
+	findLabel = func(node *xhtml.Node) {
+		if challenge != "" {
+			return
+		}
+		if node.Type == xhtml.ElementNode && node.Data == "label" {
+			for _, attribute := range node.Attr {
+				if attribute.Key == "for" && attribute.Val == "captcha" {
+					var collectText func(*xhtml.Node)
+					collectText = func(child *xhtml.Node) {
+						if child.Type == xhtml.TextNode {
+							challenge += child.Data
+						}
+						for descendant := child.FirstChild; descendant != nil; descendant = descendant.NextSibling {
+							collectText(descendant)
+						}
+					}
+					collectText(node)
+					return
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			findLabel(child)
+		}
+	}
+	findLabel(document)
+	parts := regexp.MustCompile(`([0-9]+)\s*([+-])\s*([0-9]+)`).FindStringSubmatch(challenge)
+	if len(parts) != 4 {
+		return 0, false
+	}
+	left, leftErr := strconv.Atoi(parts[1])
+	right, rightErr := strconv.Atoi(parts[3])
+	if leftErr != nil || rightErr != nil {
+		return 0, false
+	}
+	if parts[2] == "-" {
+		return left - right, true
+	}
+	return left + right, true
+}
+
 //go:embed vendor/axe.min.js
 var axeCoreScript string
 
@@ -3151,15 +3199,9 @@ func TestNoJavaScriptContactFormCompletesHoneypotReview(t *testing.T) {
 			t.Fatalf("contact form omitted %q", name)
 		}
 	}
-	challenge := regexp.MustCompile(`What is ([0-9]+) ([+-]) ([0-9]+)\?`).FindStringSubmatch(xhtml.UnescapeString(formHTML))
-	if len(challenge) != 4 {
+	answer, ok := captchaAnswerFromHTML(formHTML)
+	if !ok {
 		t.Fatal("contact form did not render a solvable arithmetic CAPTCHA")
-	}
-	left, _ := strconv.Atoi(challenge[1])
-	right, _ := strconv.Atoi(challenge[3])
-	answer := left + right
-	if challenge[2] == "-" {
-		answer = left - right
 	}
 	form := url.Values{
 		"csrf_token":   {formInputs["csrf_token"]},
@@ -3370,15 +3412,9 @@ func TestSecurityContactBrowserFlowCompletesReviewWithoutLeakingReport(t *testin
 			t.Fatalf("security report form omitted %q", name)
 		}
 	}
-	challenge := regexp.MustCompile(`What is ([0-9]+) ([+-]) ([0-9]+)\?`).FindStringSubmatch(xhtml.UnescapeString(formHTML))
-	if len(challenge) != 4 {
+	answer, ok := captchaAnswerFromHTML(formHTML)
+	if !ok {
 		t.Fatal("security report form did not render a solvable arithmetic CAPTCHA")
-	}
-	left, _ := strconv.Atoi(challenge[1])
-	right, _ := strconv.Atoi(challenge[3])
-	answer := left + right
-	if challenge[2] == "-" {
-		answer = left - right
 	}
 	const privateReproduction = "e2e private reproduction steps"
 	const privateImpact = "e2e private report impact"
@@ -3557,15 +3593,9 @@ func TestNoJavaScriptContactFormReportsDeliveryFailure(t *testing.T) {
 	}
 
 	formHTML := get()
-	challenge := regexp.MustCompile(`What is ([0-9]+) ([+-]) ([0-9]+)\?`).FindStringSubmatch(xhtml.UnescapeString(formHTML))
-	if len(challenge) != 4 {
+	answer, ok := captchaAnswerFromHTML(formHTML)
+	if !ok {
 		t.Fatal("contact form did not render a solvable arithmetic CAPTCHA")
-	}
-	left, _ := strconv.Atoi(challenge[1])
-	right, _ := strconv.Atoi(challenge[3])
-	answer := left + right
-	if challenge[2] == "-" {
-		answer = left - right
 	}
 	form := url.Values{
 		"csrf_token":   {value(formHTML, "csrf_token")},

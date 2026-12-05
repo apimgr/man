@@ -430,7 +430,9 @@ persists as the one-year `lang` cookie only when that language is enabled and
 the visitor has accepted the Preferences cookie category. Without that consent,
 the query affects only the current response. Automatic selection then checks
 the `lang` cookie, the best supported `Accept-Language` value, and the configured
-default. The
+default. Section and platform names and descriptions in REST and GraphQL metadata
+use that resolved language; their IDs remain stable. CLI requests send the
+client's selected language with `Accept-Language`. The
 separate `/server/preferences/tokens` page manages anonymous owner credentials;
 the browser uses an HttpOnly primary-token cookie, while API routes require a
 Bearer header and ignore cookies. Token list responses stay masked, and explicit

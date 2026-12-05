@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/casapps/casman/src/common/i18n"
 )
 
 // ManPageContentID is the stable public-content identifier used by operator
@@ -268,6 +270,36 @@ var Platforms = []Platform{
 	{ID: "void", Name: "Void Linux", Description: "Void Linux distribution"},
 	{ID: "alpine", Name: "Alpine Linux", Description: "Alpine Linux distribution"},
 	{ID: "posix", Name: "POSIX", Description: "POSIX standard"},
+}
+
+// LocalizeSections returns translated copies of the supplied catalog sections.
+func LocalizeSections(language string, sections []Section) []Section {
+	localized := append([]Section(nil), sections...)
+	for index := range localized {
+		prefix := "catalog.taxonomy.sections." + localized[index].ID
+		if name := i18n.Translate(language, prefix+".name"); name != prefix+".name" {
+			localized[index].Name = name
+		}
+		if description := i18n.Translate(language, prefix+".description"); description != prefix+".description" {
+			localized[index].Description = description
+		}
+	}
+	return localized
+}
+
+// LocalizePlatforms returns translated copies of the supplied catalog platforms.
+func LocalizePlatforms(language string, platforms []Platform) []Platform {
+	localized := append([]Platform(nil), platforms...)
+	for index := range localized {
+		prefix := "catalog.taxonomy.platforms." + localized[index].ID
+		if name := i18n.Translate(language, prefix+".name"); name != prefix+".name" {
+			localized[index].Name = name
+		}
+		if description := i18n.Translate(language, prefix+".description"); description != prefix+".description" {
+			localized[index].Description = description
+		}
+	}
+	return localized
 }
 
 // DPOContactResponse is the public DPO and privacy-link response.

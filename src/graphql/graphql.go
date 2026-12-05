@@ -144,6 +144,14 @@ type Response struct {
 	Errors []GraphError `json:"errors,omitempty"`
 }
 
+func graphQLRequestLanguage(ctx context.Context) string {
+	if ctx == nil {
+		return "en"
+	}
+	request, _ := ctx.Value(graphqlRequestKey{}).(*http.Request)
+	return i18n.LangFromRequest(request)
+}
+
 // GraphError represents a GraphQL error.
 type GraphError struct {
 	Message string `json:"message"`
@@ -391,6 +399,9 @@ func buildSchema(version string, db *store.DB, language string) (gql.Schema, err
 					return nil, err
 				}
 			}
+			language := graphQLRequestLanguage(p.Context)
+			sections = model.LocalizeSections(language, sections)
+			platforms = model.LocalizePlatforms(language, platforms)
 			result := model.APIBrowseResponse{
 				Section: sectionValue, Platform: platformValue, Pages: pages,
 				Total: total, Page: page, Limit: 50, HasMore: total > page*50,
@@ -411,14 +422,14 @@ func buildSchema(version string, db *store.DB, language string) (gql.Schema, err
 				return []model.Section{}, nil
 			}
 			_, sections, _, _, err := db.GetCatalogMetadata(requestinfo.GeoIPContentRestrictions(p.Context))
-			return sections, err
+			return model.LocalizeSections(graphQLRequestLanguage(p.Context), sections), err
 		}},
 		"platforms": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(platform))), Resolve: func(p gql.ResolveParams) (interface{}, error) {
 			if db == nil {
 				return []model.Platform{}, nil
 			}
 			_, _, platforms, _, err := db.GetCatalogMetadata(requestinfo.GeoIPContentRestrictions(p.Context))
-			return platforms, err
+			return model.LocalizePlatforms(graphQLRequestLanguage(p.Context), platforms), err
 		}},
 		"languages": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(languageType))), Resolve: func(p gql.ResolveParams) (interface{}, error) {
 			if db == nil {

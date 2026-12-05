@@ -345,7 +345,7 @@ func (e *contactEngine) newCaptcha(now time.Time) (string, string) {
 		if err := e.store.AddCaptcha(id, hex.EncodeToString(answerHash[:]), expires); err != nil {
 			return "", ""
 		}
-		return id, fmt.Sprintf("What is %d %s %d?", a, operator, b)
+		return id, fmt.Sprintf("%d %s %d", a, operator, b)
 	}
 	return "", ""
 }
@@ -558,7 +558,7 @@ func (e *contactEngine) securityURL(h *Handlers, r *http.Request) string {
 func (h *Handlers) Contact(w http.ResponseWriter, r *http.Request) {
 	e := h.contact
 	if e == nil || !e.config.Enabled {
-		h.renderError(w, r, http.StatusNotFound, "Page not found")
+		h.renderError(w, r, http.StatusNotFound, i18n.Translate(h.LanguageForRequest(r), "errors.not_found"))
 		return
 	}
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")

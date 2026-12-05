@@ -366,7 +366,7 @@ func RenderDocsPage(w io.Writer, r *http.Request, title, path, intro, toolHeadin
 		parsed.Fragment = ""
 		canonical = parsed.String()
 	}
-	pageSEO := NewSEOData(title, path, config.BrandingConfig{Title: config.ProjectName}, config.SEOConfig{TitleSeparator: " | "}, canonical, true)
+	pageSEO := NewSEOData(title, path, config.BrandingConfig{Title: config.ProjectName}, config.SEOConfig{TitleSeparator: " | "}, canonical, true, lang)
 	if len(seo) > 0 {
 		pageSEO = seo[0]
 	}
@@ -745,13 +745,13 @@ type SEOVerificationTag struct {
 }
 
 // NewSEOData resolves default values shared by HTML views.
-func NewSEOData(title, path string, brand config.BrandingConfig, seo config.SEOConfig, canonical string, noindex bool) SEOData {
+func NewSEOData(title, path string, brand config.BrandingConfig, seo config.SEOConfig, canonical string, noindex bool, lang string) SEOData {
 	description := brand.Description
 	if description == "" {
 		description = brand.Tagline
 	}
 	if description == "" {
-		description = "Browse the verified Linux and DragonFly BSD manual page catalog."
+		description = i18n.Translate(lang, "homepage.description")
 	}
 	siteName := seo.OpenGraph.SiteName
 	if siteName == "" {

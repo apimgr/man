@@ -121,9 +121,10 @@ type Section struct {
 
 // Platform represents an OS platform.
 type Platform struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Count int    `json:"count"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Count       int    `json:"count"`
 }
 
 // New creates a new API client.

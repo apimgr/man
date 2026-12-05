@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 
+	"github.com/casapps/casman/src/common/i18n"
 	"github.com/casapps/casman/src/common/requestinfo"
 	"github.com/casapps/casman/src/server/model"
 )
@@ -27,7 +28,12 @@ func geoIPContentDenied(r *http.Request, id string) bool {
 }
 
 func visibleCatalogMetadata(r *http.Request, db geoRestrictedCatalog) (model.Stats, []model.Section, []model.Platform, []model.LanguageCoverage, error) {
-	return db.GetCatalogMetadata(requestinfo.GeoIPContentRestrictions(r.Context()))
+	stats, sections, platforms, languages, err := db.GetCatalogMetadata(requestinfo.GeoIPContentRestrictions(r.Context()))
+	if err != nil {
+		return stats, sections, platforms, languages, err
+	}
+	language := i18n.LangFromRequest(r)
+	return stats, model.LocalizeSections(language, sections), model.LocalizePlatforms(language, platforms), languages, nil
 }
 
 func filterManPageSummaries(r *http.Request, pages []model.ManPageSummary) []model.ManPageSummary {

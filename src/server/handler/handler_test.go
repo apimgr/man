@@ -1037,6 +1037,20 @@ func TestSecurityTxt(t *testing.T) {
 	}
 }
 
+func TestSecurityPreferredLanguagesUsesConfiguredLocales(t *testing.T) {
+	h := newTestHandlers(t)
+	h.cfg.Server.I18N.DefaultLanguage = "es"
+	h.cfg.Server.I18N.AvailableLanguages = []string{"en", "es", "fr"}
+	request := httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil)
+	if got, want := securityPreferredLanguages(h, request), "Preferred-Languages: es, en, fr"; got != want {
+		t.Fatalf("securityPreferredLanguages() = %q, want %q", got, want)
+	}
+	h.cfg.Server.I18N.AvailableLanguages = []string{"es"}
+	if got := securityPreferredLanguages(h, request); got != "" {
+		t.Fatalf("single-language security preference = %q, want omitted", got)
+	}
+}
+
 func TestSecurityPolicyPage(t *testing.T) {
 	h := newTestHandlers(t)
 	w := httptest.NewRecorder()
@@ -1339,6 +1353,39 @@ func TestAPIPlatforms_NilDB(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
+	}
+}
+
+func TestCatalogMetadataAndSearchPageUseRequestLanguage(t *testing.T) {
+	h := newTestHandlers(t)
+	sectionsResponse := httptest.NewRecorder()
+	sectionsRequest := httptest.NewRequest(http.MethodGet, "/api/v1/sections", nil)
+	sectionsRequest.Header.Set("Accept-Language", "es")
+	h.APISections(sectionsResponse, sectionsRequest)
+	var sections []model.Section
+	if err := json.Unmarshal(sectionsResponse.Body.Bytes(), &sections); err != nil {
+		t.Fatalf("decode localized sections: %v", err)
+	}
+	if len(sections) == 0 || sections[0].Name != "Comandos de usuario" || sections[0].Description != "Programas ejecutables y comandos de shell" {
+		t.Fatalf("Spanish API sections = %#v", sections)
+	}
+
+	platformsResponse := httptest.NewRecorder()
+	platformsRequest := httptest.NewRequest(http.MethodGet, "/api/v1/platforms", nil)
+	platformsRequest.Header.Set("Accept-Language", "es")
+	h.APIPlatforms(platformsResponse, platformsRequest)
+	var platforms []model.Platform
+	if err := json.Unmarshal(platformsResponse.Body.Bytes(), &platforms); err != nil {
+		t.Fatalf("decode localized platforms: %v", err)
+	}
+	if len(platforms) == 0 || platforms[0].Name != "Linux" || platforms[0].Description != "Distribuciones de Linux" {
+		t.Fatalf("Spanish API platforms = %#v", platforms)
+	}
+
+	searchResponse := httptest.NewRecorder()
+	h.Search(searchResponse, httptest.NewRequest(http.MethodGet, "/search?lang=es", nil))
+	if !strings.Contains(searchResponse.Body.String(), "Comandos de usuario") {
+		t.Error("Spanish search page is missing its translated section name")
 	}
 }
 

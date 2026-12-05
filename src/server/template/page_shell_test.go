@@ -110,6 +110,17 @@ func TestServerPageShellConformance(t *testing.T) {
 	}
 }
 
+func TestRenderDocsPageLocalizesFallbackSEODescription(t *testing.T) {
+	request := httptest.NewRequest("GET", "https://example.test/server/docs/swagger?lang=es", nil)
+	var output bytes.Buffer
+	if err := RenderDocsPage(&output, request, "API Documentation", "/server/docs/swagger", "Explore the API.", "REST endpoints", "dark", htmltemplate.HTML("<p>Endpoints</p>"), "/api/v1/server/swagger", "https://example.test", "1.0.0", DocsPageFallback{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `content="Explora y busca en el catálogo de páginas de manual de Unix."`) {
+		t.Fatal("documentation page fallback SEO description was not localized")
+	}
+}
+
 func TestProviderCaptchaContactFormHasNoScriptFallback(t *testing.T) {
 	templates, err := New()
 	if err != nil {

@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/casapps/casman/src/common/i18n"
+	"github.com/casapps/casman/src/server/store"
 	"github.com/casapps/casman/src/server/template"
 )
 
@@ -62,6 +64,29 @@ func TestServeGraphQLBrowseReturnsPairedCatalogShape(t *testing.T) {
 	for _, want := range []string{`"section":"1"`, `"platform":"linux"`, `"page":2`, `"limit":50`, `"has_more":false`, `"pages":[]`} {
 		if !strings.Contains(response.Body.String(), want) {
 			t.Errorf("browse response missing %s: %s", want, response.Body.String())
+		}
+	}
+}
+
+func TestServeGraphQLLocalizesTaxonomyData(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "taxonomy.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	h := New("1.0.0", db)
+	query := `{ sections { id name description } platforms { id name description } }`
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":`+mustJSON(query)+`}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept-Language", "es")
+	response := httptest.NewRecorder()
+	h.ServeGraphQL(response, request)
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"errors"`) {
+		t.Fatalf("localized taxonomy query failed: status=%d body=%s", response.Code, response.Body.String())
+	}
+	for _, want := range []string{"Comandos de usuario", "Programas ejecutables y comandos de shell", "Distribuciones de Linux"} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("Spanish GraphQL taxonomy is missing %q: %s", want, response.Body.String())
 		}
 	}
 }

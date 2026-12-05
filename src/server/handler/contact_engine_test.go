@@ -192,7 +192,7 @@ func TestContactTokenCaptchaAndSecurityIDLifecycles(t *testing.T) {
 	}
 
 	id, question := e.newCaptcha(now)
-	parts := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(question, "What is "), "?"))
+	parts := strings.Fields(question)
 	if len(parts) != 3 {
 		t.Fatalf("unexpected CAPTCHA question %q", question)
 	}

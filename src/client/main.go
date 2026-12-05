@@ -384,22 +384,22 @@ func resolveClientConfig(flags clientFlags) (*cmd.Config, []string, error) {
 	if value := strings.TrimSpace(os.Getenv("CASMAN_OUTPUT_EMOJI")); value != "" {
 		emojiValue = value
 	}
-	emoji, err := appconfig.ParseBool(emojiValue, false)
+	emoji, err := resolveClientBool(language, "output.emoji", emojiValue, "", "", false)
 	if err != nil {
-		return nil, nil, fmt.Errorf("output.emoji: %w", err)
+		return nil, nil, err
 	}
 	emojiSet := emojiValue != ""
-	quiet, err := resolveClientBool(configValue(config, "output", "quiet"), "", "", false)
+	quiet, err := resolveClientBool(language, "output.quiet", configValue(config, "output", "quiet"), "", "", false)
 	if err != nil {
-		return nil, nil, fmt.Errorf("output.quiet: %w", err)
+		return nil, nil, err
 	}
-	verbose, err := resolveClientBool(configValue(config, "output", "verbose"), "", "", false)
+	verbose, err := resolveClientBool(language, "output.verbose", configValue(config, "output", "verbose"), "", "", false)
 	if err != nil {
-		return nil, nil, fmt.Errorf("output.verbose: %w", err)
+		return nil, nil, err
 	}
-	tuiEnabled, err := resolveClientBool(configValue(config, "tui", "enabled"), "", "", true)
+	tuiEnabled, err := resolveClientBool(language, "tui.enabled", configValue(config, "tui", "enabled"), "", "", true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tui.enabled: %w", err)
+		return nil, nil, err
 	}
 	displayMode := strings.ToLower(strings.TrimSpace(configValue(config, "display", "mode")))
 	if displayMode == "" {
@@ -408,13 +408,13 @@ func resolveClientConfig(flags clientFlags) (*cmd.Config, []string, error) {
 	if displayMode != "auto" && displayMode != "gui" && displayMode != "tui" {
 		return nil, nil, errors.New(i18n.TranslateFormat(language, "cli.client_config.invalid_choice", map[string]string{"setting": "display.mode", "choices": "auto, gui, or tui"}))
 	}
-	tuiMouse, err := resolveClientBool(configValue(config, "tui", "mouse"), "", "", true)
+	tuiMouse, err := resolveClientBool(language, "tui.mouse", configValue(config, "tui", "mouse"), "", "", true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tui.mouse: %w", err)
+		return nil, nil, err
 	}
-	tuiUnicode, err := resolveClientBool(configValue(config, "tui", "unicode"), "", "", true)
+	tuiUnicode, err := resolveClientBool(language, "tui.unicode", configValue(config, "tui", "unicode"), "", "", true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tui.unicode: %w", err)
+		return nil, nil, err
 	}
 	tuiTheme := strings.ToLower(strings.TrimSpace(configValue(config, "tui", "theme")))
 	if tuiTheme == "" {
@@ -423,13 +423,13 @@ func resolveClientConfig(flags clientFlags) (*cmd.Config, []string, error) {
 	if tuiTheme != "dark" && tuiTheme != "light" && tuiTheme != "system" {
 		return nil, nil, errors.New(i18n.TranslateFormat(language, "cli.client_config.invalid_choice", map[string]string{"setting": "tui.theme", "choices": "dark, light, or system"}))
 	}
-	debug, err := resolveClientBool(clientRootValue(config, "debug"), os.Getenv("CASMAN_DEBUG"), debugFlag, false)
+	debug, err := resolveClientBool(language, "debug", clientRootValue(config, "debug"), os.Getenv("CASMAN_DEBUG"), debugFlag, false)
 	if err != nil {
-		return nil, nil, fmt.Errorf("debug: %w", err)
+		return nil, nil, err
 	}
-	cacheEnabled, err := resolveClientBool(configValue(config, "cache", "enabled"), "", "", true)
+	cacheEnabled, err := resolveClientBool(language, "cache.enabled", configValue(config, "cache", "enabled"), "", "", true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cache.enabled: %w", err)
+		return nil, nil, err
 	}
 	cacheTTL, err := clientConfigDuration(config, "cache", "ttl", 5*time.Minute, language)
 	if err != nil {
@@ -574,9 +574,9 @@ func resolveClientConfig(flags clientFlags) (*cmd.Config, []string, error) {
 		}
 	}
 	autoUpdateValue := configValue(config, "update", "auto")
-	autoUpdate, err := appconfig.ParseBool(autoUpdateValue, false)
+	autoUpdate, err := resolveClientBool(language, "update.auto", autoUpdateValue, "", "", false)
 	if err != nil {
-		return nil, nil, fmt.Errorf("update.auto: %w", err)
+		return nil, nil, err
 	}
 	return &cmd.Config{ServerURL: server, Token: token, ConfigPath: path, Format: format, Pager: pager, Color: color, Emoji: emoji, EmojiSet: emojiSet, Quiet: quiet, Verbose: verbose, Limit: limit, TUIEnabled: tuiEnabled, DisplayMode: displayMode, TUITheme: tuiTheme, TUIMouse: tuiMouse, TUIUnicode: tuiUnicode, CacheDir: cacheDir, CacheEnabled: cacheEnabled, CacheTTL: cacheTTL, CacheMaxBytes: cacheMaxBytes, LogFile: logFile, LogLevel: logLevel, LogRotate: logRotate, LogKeep: logKeep, Language: language, Debug: debug, APIVersion: apiVersion, Timeout: timeout, Retries: retries, RetryDelay: retryDelay, AutoUpdate: autoUpdate}, cmdArgs, nil
 }
@@ -638,7 +638,7 @@ func validClientTokenSyntax(value string) bool {
 	return true
 }
 
-func resolveClientBool(configValue, environmentValue, flagValue string, fallback bool) (bool, error) {
+func resolveClientBool(language, setting, configValue, environmentValue, flagValue string, fallback bool) (bool, error) {
 	value := configValue
 	if strings.TrimSpace(environmentValue) != "" {
 		value = environmentValue
@@ -649,7 +649,14 @@ func resolveClientBool(configValue, environmentValue, flagValue string, fallback
 	if strings.TrimSpace(value) == "" {
 		return fallback, nil
 	}
-	return appconfig.ParseBool(value, fallback)
+	parsed, err := appconfig.ParseBool(value, fallback)
+	if err != nil {
+		return false, errors.New(i18n.TranslateFormat(language, "cli.client_config.invalid_boolean", map[string]string{
+			"setting": setting,
+			"value":   strconv.Quote(strings.TrimSpace(value)),
+		}))
+	}
+	return parsed, nil
 }
 
 func clientRootValue(config clientConfigFile, key string) string {

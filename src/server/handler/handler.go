@@ -291,7 +291,7 @@ func (h *Handlers) RequireOperatorToken(next http.Handler) http.Handler {
 
 // DebugError500 renders the standard themed error page for diagnostic checks.
 func (h *Handlers) DebugError500(w http.ResponseWriter, r *http.Request) {
-	h.renderError(w, r, http.StatusInternalServerError, "Debug error page")
+	h.renderError(w, r, http.StatusInternalServerError, i18n.Translate(h.LanguageForRequest(r), "errors.server_error"))
 }
 
 // New creates a new Handlers instance.
@@ -976,14 +976,14 @@ func (h *Handlers) pageSEOWithStatus(r *http.Request, title string, status int) 
 	if seo.OGImage != "" {
 		seo.OGImage = h.BuildURL(r, "/branding/og")
 	}
-	data := template.NewSEOData(title, path, branding, seo, h.canonicalURL(r), noindex)
+	_, language := h.currentPreferences(r)
+	data := template.NewSEOData(title, path, branding, seo, h.canonicalURL(r), noindex, language)
 	data.RepositoryURL = fmt.Sprintf("https://github.com/%s/%s", config.ProjectOrg, config.ProjectName)
 	toast := effectiveToastConfig(cfg.Server.Notifications.WebUI)
 	data.ToastPosition = toast.Position
 	data.ToastDuration = toast.Duration
 	data.ToastWarningDuration = toast.WarningDuration
 	data.RuntimeCSS = true
-	_, language := h.currentPreferences(r)
 	if parsed, err := time.Parse(time.RFC3339, h.buildDate); err == nil {
 		data.LastUpdated = i18n.FormatTime(r, parsed, language)
 	} else {
@@ -1290,8 +1290,8 @@ func (h *Handlers) buildHealthResponse(language ...string) model.HealthResponse 
 	cfg := h.ConfigSnapshot()
 	project := model.ProjectInfo{
 		Name:        config.ProjectName,
-		Tagline:     "Universal Man Pages",
-		Description: "Browse the verified Linux and DragonFly BSD manual page catalog.",
+		Tagline:     i18n.Translate(lang, "footer.tagline"),
+		Description: i18n.Translate(lang, "homepage.description"),
 	}
 	if cfg != nil {
 		if value := strings.TrimSpace(cfg.Server.Branding.Title); value != "" {
@@ -1682,7 +1682,7 @@ func (h *Handlers) ServerPage(w http.ResponseWriter, r *http.Request) {
 	_, language := h.currentPreferences(r)
 	data, ok := template.ServerPageContentForRequest(r, pagePath, h.version, strings.TrimSuffix(h.BuildURL(r, "/"), "/"), h.BuildURL(r, h.apiPath("")), language, h.ConfigSnapshot())
 	if !ok {
-		h.renderError(w, r, http.StatusNotFound, "Page not found")
+		h.renderError(w, r, http.StatusNotFound, i18n.Translate(language, "errors.not_found"))
 		return
 	}
 	if pagePath == "help" {
@@ -1696,11 +1696,11 @@ func (h *Handlers) ServerPage(w http.ResponseWriter, r *http.Request) {
 	if pagePath == "about" && h.Database() != nil {
 		notices, err := h.Database().GetSourceNotices()
 		if err != nil {
-			h.renderError(w, r, http.StatusInternalServerError, "Could not load catalog source notices")
+			h.renderError(w, r, http.StatusInternalServerError, i18n.Translate(language, "errors.server_error"))
 			return
 		}
 		if err := populateSourceLicenseTexts(notices); err != nil {
-			h.renderError(w, r, http.StatusInternalServerError, "Could not load catalog license texts")
+			h.renderError(w, r, http.StatusInternalServerError, i18n.Translate(language, "errors.server_error"))
 			return
 		}
 		data.SourceNotices = notices
@@ -2149,8 +2149,8 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 		Total:     total,
 		Page:      page,
 		HasMore:   total > page*20,
-		Sections:  model.Sections,
-		Platforms: model.Platforms,
+		Sections:  model.LocalizeSections(h.LanguageForRequest(r), model.Sections),
+		Platforms: model.LocalizePlatforms(h.LanguageForRequest(r), model.Platforms),
 	}
 
 	h.renderTemplate(w, r, "search.html", data, http.StatusOK)
@@ -2201,8 +2201,8 @@ func (h *Handlers) serveBrowse(w http.ResponseWriter, r *http.Request, section, 
 	pages = filterManPageSummaries(r, pages)
 
 	// Get section/platform counts
-	sections := model.Sections
-	platforms := model.Platforms
+	sections := model.LocalizeSections(h.LanguageForRequest(r), model.Sections)
+	platforms := model.LocalizePlatforms(h.LanguageForRequest(r), model.Platforms)
 
 	if h.Database() != nil {
 		_, visibleSections, visiblePlatforms, _, err := visibleCatalogMetadata(r, h.Database())
@@ -2245,7 +2245,7 @@ func (h *Handlers) CompareSection(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) serveCompare(w http.ResponseWriter, r *http.Request, section, name string) {
 	if h.Database() == nil {
-		h.renderError(w, r, http.StatusServiceUnavailable, "Database not initialized")
+		h.renderError(w, r, http.StatusServiceUnavailable, i18n.Translate(h.LanguageForRequest(r), "errors.service_unavailable"))
 		return
 	}
 
@@ -2394,8 +2394,8 @@ func (h *Handlers) serveBrowseAPI(w http.ResponseWriter, r *http.Request, sectio
 		}
 	}
 
-	sections := model.Sections
-	platforms := model.Platforms
+	sections := model.LocalizeSections(h.LanguageForRequest(r), model.Sections)
+	platforms := model.LocalizePlatforms(h.LanguageForRequest(r), model.Platforms)
 	if h.Database() != nil {
 		_, visibleSections, visiblePlatforms, _, err := visibleCatalogMetadata(r, h.Database())
 		if h.handleRemoteDatabaseError(w, r, err) {
@@ -2428,7 +2428,7 @@ func (h *Handlers) APIStats(w http.ResponseWriter, r *http.Request) {
 
 // APISections handles /api/v1/sections
 func (h *Handlers) APISections(w http.ResponseWriter, r *http.Request) {
-	sections := model.Sections
+	sections := model.LocalizeSections(h.LanguageForRequest(r), model.Sections)
 	if h.Database() != nil {
 		var err error
 		_, sections, _, _, err = visibleCatalogMetadata(r, h.Database())
@@ -2441,7 +2441,7 @@ func (h *Handlers) APISections(w http.ResponseWriter, r *http.Request) {
 
 // APIPlatforms handles /api/v1/platforms
 func (h *Handlers) APIPlatforms(w http.ResponseWriter, r *http.Request) {
-	platforms := model.Platforms
+	platforms := model.LocalizePlatforms(h.LanguageForRequest(r), model.Platforms)
 	if h.Database() != nil {
 		var err error
 		_, _, platforms, _, err = visibleCatalogMetadata(r, h.Database())
@@ -3354,14 +3354,18 @@ func (h *Handlers) SecurityTxt(w http.ResponseWriter, r *http.Request) {
 			contact = "Contact: mailto:" + h.ConfigSnapshot().Server.Tor.ContactEmail
 		}
 	}
-	h.textResponse(w, contact+"\nExpires: "+expiry+"\nPolicy: "+h.BuildURL(r, "/server/security")+"\nCanonical: "+h.BuildURL(r, "/.well-known/security.txt")+"\nPreferred-Languages: en", http.StatusOK)
+	body := contact + "\nExpires: " + expiry + "\nPolicy: " + h.BuildURL(r, "/server/security") + "\nCanonical: " + h.BuildURL(r, "/.well-known/security.txt")
+	if preferredLanguages := securityPreferredLanguages(h, r); preferredLanguages != "" {
+		body += "\n" + preferredLanguages
+	}
+	h.textResponse(w, body, http.StatusOK)
 }
 
 // LLMsTxt lists public endpoints for machine-readable discovery.
 func (h *Handlers) LLMsTxt(w http.ResponseWriter, r *http.Request) {
 	language := h.LanguageForRequest(r)
 	name := config.ProjectName
-	description := "Browse the verified Linux and DragonFly BSD manual page catalog."
+	description := i18n.Translate(language, "homepage.description")
 	if h.ConfigSnapshot() != nil {
 		if value := strings.TrimSpace(h.ConfigSnapshot().Server.Branding.Title); value != "" {
 			name = value
@@ -3530,7 +3534,7 @@ func (h *Handlers) Manifest(w http.ResponseWriter, r *http.Request) {
 
 	description := h.ConfigSnapshot().Server.Branding.Description
 	if description == "" {
-		description = "Browse the verified Linux and DragonFly BSD manual page catalog."
+		description = i18n.Translate(h.LanguageForRequest(r), "homepage.description")
 	}
 
 	manifest := map[string]interface{}{

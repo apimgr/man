@@ -435,6 +435,39 @@ func TestClientConfigDurationAndSizeErrorsUseSelectedLanguage(t *testing.T) {
 	}
 }
 
+func TestClientBooleanConfigErrorsUseSelectedLanguage(t *testing.T) {
+	for _, test := range []struct {
+		setting string
+		value   string
+	}{
+		{setting: "output.emoji", value: "output:\n  emoji: not-a-bool\n"},
+		{setting: "output.quiet", value: "output:\n  quiet: not-a-bool\n"},
+		{setting: "output.verbose", value: "output:\n  verbose: not-a-bool\n"},
+		{setting: "tui.enabled", value: "tui:\n  enabled: not-a-bool\n"},
+		{setting: "tui.mouse", value: "tui:\n  mouse: not-a-bool\n"},
+		{setting: "tui.unicode", value: "tui:\n  unicode: not-a-bool\n"},
+		{setting: "debug", value: "debug: not-a-bool\n"},
+		{setting: "cache.enabled", value: "cache:\n  enabled: not-a-bool\n"},
+		{setting: "update.auto", value: "update:\n  auto: not-a-bool\n"},
+	} {
+		t.Run(test.setting, func(t *testing.T) {
+			t.Setenv("CASMAN_OUTPUT_EMOJI", "")
+			t.Setenv("CASMAN_DEBUG", "")
+			t.Setenv("CASMAN_SERVER_PRIMARY", "")
+			path := filepath.Join(t.TempDir(), "cli.yml")
+			body := "server:\n  primary: https://configured.example\n" + test.value
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := resolveCLIConfig([]string{"--config", path, "--lang", "es"})
+			want := "El valor booleano \"not-a-bool\" no es válido para " + test.setting + "."
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "invalid boolean value") {
+				t.Fatalf("localized boolean config error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestResolveCLIConfigLoggingSettings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cli.yml")
 	if err := os.WriteFile(path, []byte("server:\n  primary: https://configured.example\nlogging:\n  level: debug\n  file: logs/cli.log\n  rotate: daily,2MB\n  keep: 3\n"), 0o600); err != nil {

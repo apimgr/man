@@ -1053,6 +1053,16 @@ coverage before synchronizing the sitemap and user documentation.
   export, and empty `apropos` query. Remaining audits include the full
   Swagger/OpenAPI descriptions and GraphQL schema descriptions, plus other
   handler/export response strings and complete accessibility acceptance.
+  Section and platform catalogue names/descriptions now resolve through the
+  request language for REST metadata, browse/search pages, GraphQL queries, and
+  visible-catalogue metadata. Client configuration diagnostics for invalid
+  boolean values now use localized messages in all six catalogues. Spanish
+  regressions cover REST, GraphQL, search pages, and each boolean setting; the
+  E2E CAPTCHA checks now derive answers from the rendered label so localized
+  challenge wording does not break the browser flows. Focused tests, full
+  `make test`, lint, strict documentation build, and the full Docker browser
+  suite pass for this batch. PART 30 remains open for the audits listed above
+  and the remaining accessibility acceptance work.
   A build-time regression scans literal Go translation calls and embedded HTML
   template keys for references missing from `en.json`.
   Default enabled-language settings and server bash/zsh/fish/PowerShell

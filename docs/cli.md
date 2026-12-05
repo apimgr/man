@@ -306,7 +306,8 @@ logging. `--lang` takes precedence over `defaults.lang`. An `auto` or unset
 language reads `LC_ALL` first, then `LANG`;
 regional locale tags such as `fr_FR.UTF-8` resolve to their base language.
 Unsupported language values silently fall back to English. The resolved
-language is sent to the API with `Accept-Language`.
+language is sent to the API with `Accept-Language`, so section and platform
+metadata uses the same language as CLI output.
 
 ## Interactive UI Mode
 

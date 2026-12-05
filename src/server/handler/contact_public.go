@@ -149,8 +149,8 @@ func (h *Handlers) SecurityText(w http.ResponseWriter, r *http.Request) {
 	if projectPGP != nil {
 		lines = append(lines, "Encryption: "+h.BuildURL(r, "/.well-known/pgp-key.asc"))
 	}
-	if !isAnonymousRequest(r) {
-		lines = append(lines, "Preferred-Languages: en")
+	if preferredLanguages := securityPreferredLanguages(h, r); preferredLanguages != "" {
+		lines = append(lines, preferredLanguages)
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	if isAnonymousRequest(r) {
@@ -160,6 +160,38 @@ func (h *Handlers) SecurityText(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, strings.Join(lines, "\n")+"\n")
+}
+
+func securityPreferredLanguages(h *Handlers, r *http.Request) string {
+	if isAnonymousRequest(r) {
+		return ""
+	}
+	cfg := h.ConfigSnapshot()
+	if cfg == nil {
+		return ""
+	}
+	locales := i18n.LanguagesFor(cfg.Server.I18N.AvailableLanguages)
+	if len(locales) < 2 {
+		return ""
+	}
+	available := make(map[string]bool, len(locales))
+	for _, locale := range locales {
+		available[locale.Code] = true
+	}
+	preferred := make([]string, 0, len(locales))
+	defaultLanguage := strings.ToLower(strings.TrimSpace(cfg.Server.I18N.DefaultLanguage))
+	if available[defaultLanguage] {
+		preferred = append(preferred, defaultLanguage)
+	}
+	for _, locale := range locales {
+		if locale.Code != defaultLanguage {
+			preferred = append(preferred, locale.Code)
+		}
+	}
+	if len(preferred) < 2 {
+		return ""
+	}
+	return "Preferred-Languages: " + strings.Join(preferred, ", ")
 }
 
 func pgpOverview(h *Handlers, r *http.Request, e *contactEngine) map[string]interface{} {

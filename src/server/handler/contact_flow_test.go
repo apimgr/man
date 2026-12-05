@@ -279,7 +279,7 @@ func TestContactAPITwoStepSubmissionDeliversOnlyAfterConfirmation(t *testing.T) 
 	h.contact.mailer = mailer
 	now := time.Now()
 	captchaID, question := h.contact.newCaptcha(now)
-	parts := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(question, "What is "), "?"))
+	parts := strings.Fields(question)
 	if len(parts) != 3 {
 		t.Fatalf("unexpected CAPTCHA question %q", question)
 	}
@@ -424,7 +424,7 @@ func TestSecurityContactConfirmationStoresEncryptedReport(t *testing.T) {
 	h.cfg.Server.Contact.Security.Email = "security@example.test"
 	window := time.Now().Unix() / securityWindowSeconds
 	captchaID, question := h.contact.newCaptcha(time.Now())
-	parts := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(question, "What is "), "?"))
+	parts := strings.Fields(question)
 	left, _ := strconv.Atoi(parts[0])
 	right, _ := strconv.Atoi(parts[2])
 	answer := left + right
