@@ -101,7 +101,7 @@ func (h *Handlers) SecurityOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wantsResponseFormat(r, "text") {
-		h.textResponse(w, serverPageText(data), http.StatusOK)
+		h.textResponse(w, serverPageText(data, language), http.StatusOK)
 		return
 	}
 	h.renderTemplate(w, r, "server_page.html", data, http.StatusOK)

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/casapps/casman/src/common/i18n"
 	"github.com/casapps/casman/src/config"
 	"github.com/casapps/casman/src/server/model"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -98,7 +99,7 @@ func (m *filesystemMaintenance) setExhaustionObserver(observer func(int, string)
 	}
 }
 
-func (m *filesystemMaintenance) healthInfo() *model.MaintenanceInfo {
+func (m *filesystemMaintenance) healthInfo(languages ...string) *model.MaintenanceInfo {
 	if m == nil {
 		return nil
 	}
@@ -107,11 +108,15 @@ func (m *filesystemMaintenance) healthInfo() *model.MaintenanceInfo {
 	if m.reason == "" {
 		return nil
 	}
-	message := "A required server file could not be read. Check file permissions and restore the file if it is missing."
+	language := "en"
+	if len(languages) > 0 {
+		language = languages[0]
+	}
+	message := i18n.Translate(language, "health.maintenance.filesystem_read")
 	if m.reason == "filesystem_write" {
-		message = "A required server directory could not be written. Check permissions and available disk space."
+		message = i18n.Translate(language, "health.maintenance.filesystem_write")
 		if m.alternateWritable {
-			message += " A temporary alternate location is writable, but the configured storage path must be restored before writes can resume."
+			message += " " + i18n.Translate(language, "health.maintenance.filesystem_alternate_writable")
 		}
 	}
 	var lastAttempt, nextAttempt *string
@@ -124,7 +129,7 @@ func (m *filesystemMaintenance) healthInfo() *model.MaintenanceInfo {
 		nextAttempt = &value
 	}
 	if m.exhausted {
-		message += " Automatic retries are exhausted; restart the server after resolving the cause."
+		message += " " + i18n.Translate(language, "health.maintenance.retry_exhausted")
 	}
 	return &model.MaintenanceInfo{
 		Reason: m.reason, Message: message, Since: m.since.UTC().Format(time.RFC3339),

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/casapps/casman/src/config"
+	"github.com/casapps/casman/src/server/model"
 	"github.com/casapps/casman/src/server/template"
 	"github.com/casapps/casman/src/swagger"
 )
@@ -209,14 +210,15 @@ func TestCCPAOptOutPagePreferencesAndPrivacyAPI(t *testing.T) {
 		t.Fatal("preferences page omitted the applicable CCPA control")
 	}
 
-	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/privacy?format=json", nil)
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/privacy?format=json&lang=es", nil)
 	apiRequest.AddCookie(&http.Cookie{Name: "ccpa_opt_out", Value: "true"})
 	api := httptest.NewRecorder()
 	h.APIServerPage(api, apiRequest)
 	var response struct {
 		Data struct {
-			Summary map[string]bool `json:"summary"`
-			CCPA    map[string]any  `json:"ccpa"`
+			Summary map[string]bool   `json:"summary"`
+			CCPA    map[string]any    `json:"ccpa"`
+			Content map[string]string `json:"content"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(api.Body.Bytes(), &response); err != nil {
@@ -224,6 +226,26 @@ func TestCCPAOptOutPagePreferencesAndPrivacyAPI(t *testing.T) {
 	}
 	if api.Code != http.StatusOK || !response.Data.Summary["data_sold"] || response.Data.CCPA["applicable"] != true || response.Data.CCPA["user_opted_out"] != true {
 		t.Fatalf("privacy API status=%d data=%+v", api.Code, response.Data)
+	}
+	if !strings.Contains(response.Data.Content["consent_message"], "La implementación indica") || !strings.Contains(response.Data.Content["data_usage"], "Los datos sirven") {
+		t.Fatalf("privacy API content was not localized: %+v", response.Data.Content)
+	}
+}
+
+func TestServerPageTextLocalizesSourceNoticeLabels(t *testing.T) {
+	text := serverPageText(template.ServerPageData{
+		Heading: "Acerca de",
+		Intro:   "Información pública.",
+		SourceNotices: []model.SourceNotice{{
+			ID: "notice", Publisher: "Publisher", Version: "1", Revision: "rev1",
+			License: "MIT", LicenseBasis: "SPDX", RetrievedAt: "2026-12-01",
+			Modifications: "None", URL: "https://example.test/source", LicenseText: "Permission is hereby granted.",
+		}},
+	}, "es")
+	for _, expected := range []string{"Avisos de páginas man de terceros", "versión 1", "revisión rev1", "licencia MIT", "obtenido 2026-12-01", "Texto de la licencia"} {
+		if !strings.Contains(text, expected) {
+			t.Errorf("localized source notice text is missing %q: %s", expected, text)
+		}
 	}
 }
 

@@ -42,6 +42,9 @@ container start does not print the token; it remains in the private
 - `/server/healthz` is canonical and serves HTML to browsers and supports JSON
   or plain text through content negotiation. `/healthz` is a direct alias when
   `server.healthz.root.enabled` is true.
+- HTML and plain-text health labels and maintenance guidance use the request
+  language. JSON status and check values remain stable identifiers, while
+  maintenance messages use the request language.
 - `/api/v1/server/healthz` and `/api/healthz` return health data as JSON.
 - `/api/v1/stats` returns embedded database statistics.
 - `/server/metrics` and `/metrics` serve Prometheus exposition. The

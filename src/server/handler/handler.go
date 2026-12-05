@@ -84,7 +84,7 @@ type Handlers struct {
 	i2pHealthBackend       I2PHealthBackend
 	geoIPHealthBackend     GeoIPHealthBackend
 	blocklistHealthBackend GeoIPHealthBackend
-	maintenanceHealth      func() *model.MaintenanceInfo
+	maintenanceHealth      func(string) *model.MaintenanceInfo
 	databaseSelfHealing    func() model.SelfHealingInfo
 }
 
@@ -142,7 +142,7 @@ func (h *Handlers) SetBlocklistHealthBackend(backend GeoIPHealthBackend) {
 }
 
 // SetMaintenanceHealth connects non-database recovery state to health output.
-func (h *Handlers) SetMaintenanceHealth(provider func() *model.MaintenanceInfo) {
+func (h *Handlers) SetMaintenanceHealth(provider func(string) *model.MaintenanceInfo) {
 	if h != nil {
 		h.maintenanceHealth = provider
 	}
@@ -1263,7 +1263,7 @@ func (h *Handlers) buildHealthResponse(language ...string) model.HealthResponse 
 		}
 	}
 	if h.maintenanceHealth != nil {
-		if filesystemMaintenance := h.maintenanceHealth(); filesystemMaintenance != nil {
+		if filesystemMaintenance := h.maintenanceHealth(lang); filesystemMaintenance != nil {
 			maintenance = filesystemMaintenance
 		}
 	}
@@ -1479,10 +1479,7 @@ func formatHealthTimestamp(r *http.Request, value, lang string) string {
 }
 
 func formatFrontendHealthText(r *http.Request, health model.HealthResponse, lang string) string {
-	status := strings.ReplaceAll(health.Status, "_", " ")
-	if status != "" {
-		status = strings.ToUpper(status[:1]) + status[1:]
-	}
+	status := localizedHealthStatus(lang, health.Status)
 	checked := i18n.FormatTime(r, health.Timestamp, lang)
 	buildDate := health.Build.Date
 	if parsed, err := time.Parse(time.RFC3339, buildDate); err == nil {
@@ -1491,13 +1488,13 @@ func formatFrontendHealthText(r *http.Request, health model.HealthResponse, lang
 	lines := []string{
 		health.Project.Name + " - " + health.Project.Tagline,
 		"",
-		"Status:    " + status,
-		"Version:   " + health.Version,
-		"Build:     " + health.Build.Commit + " (" + buildDate + ")",
-		"Go:        " + health.GoVersion,
-		"Uptime:    " + formatFrontendUptime(health.Uptime),
-		"Mode:      " + health.Mode,
-		"Checked:   " + checked,
+		i18n.Translate(lang, "health.status.label") + ":    " + status,
+		i18n.Translate(lang, "health.text.version") + ":   " + health.Version,
+		i18n.Translate(lang, "health.text.build") + ":     " + health.Build.Commit + " (" + buildDate + ")",
+		i18n.Translate(lang, "health.text.runtime") + ":        " + health.GoVersion,
+		i18n.Translate(lang, "health.text.uptime") + ":    " + formatFrontendUptime(health.Uptime, lang),
+		i18n.Translate(lang, "health.text.mode") + ":      " + localizedHealthMode(lang, health.Mode),
+		i18n.Translate(lang, "health.text.checked") + ":   " + checked,
 	}
 	if health.Maintenance != nil {
 		lines = append(lines,
@@ -1512,39 +1509,80 @@ func formatFrontendHealthText(r *http.Request, health model.HealthResponse, lang
 		}
 	}
 	if health.PendingRestart {
-		lines = append(lines, "", "Restart required")
+		lines = append(lines, "", i18n.Translate(lang, "health.text.restart_required"))
 		lines = append(lines, health.RestartReason...)
 	}
-	lines = append(lines, "", "Features")
-	tor := health.Features.Tor.Status
+	lines = append(lines, "", i18n.Translate(lang, "health.text.features"))
+	tor := localizedOverlayStatus(lang, health.Features.Tor.Status)
 	if health.Features.Tor.Hostname != "" {
 		tor += " - " + health.Features.Tor.Hostname
 	}
-	lines = append(lines, "  Tor:     "+tor, "  I2P:     "+health.Features.I2P.Status)
-	lines = append(lines, "", "Checks")
+	lines = append(lines, "  Tor:     "+tor, "  I2P:     "+localizedOverlayStatus(lang, health.Features.I2P.Status))
+	lines = append(lines, "", i18n.Translate(lang, "health.text.checks"))
 	for _, check := range []struct{ name, value string }{
-		{"Database", health.Checks.Database}, {"Cache", health.Checks.Cache},
-		{"Disk", health.Checks.Disk}, {"Scheduler", health.Checks.Scheduler},
-		{"Tor", health.Checks.Tor}, {"I2P", health.Checks.I2P},
-		{"GeoIP ASN", health.Checks.GeoIPASN}, {"GeoIP country", health.Checks.GeoIPCountry},
-		{"GeoIP city (IPv4)", health.Checks.GeoIPCityIPv4}, {"GeoIP city (IPv6)", health.Checks.GeoIPCityIPv6},
+		{"database", health.Checks.Database}, {"cache", health.Checks.Cache},
+		{"disk", health.Checks.Disk}, {"scheduler", health.Checks.Scheduler},
+		{"tor", health.Checks.Tor}, {"i2p", health.Checks.I2P},
+		{"geoip_asn", health.Checks.GeoIPASN}, {"geoip_country", health.Checks.GeoIPCountry},
+		{"geoip_city_ipv4", health.Checks.GeoIPCityIPv4}, {"geoip_city_ipv6", health.Checks.GeoIPCityIPv6},
 	} {
 		if check.value != "" {
-			lines = append(lines, "  "+check.name+": "+check.value)
+			lines = append(lines, "  "+i18n.Translate(lang, "health.check."+check.name)+": "+localizedHealthStatus(lang, check.value))
 		}
 	}
 	for name, value := range health.Checks.Additional {
-		lines = append(lines, "  "+name+": "+value)
+		lines = append(lines, "  "+i18n.TranslateFormat(lang, "health.check.unknown", map[string]string{"key": name})+": "+localizedHealthStatus(lang, value))
 	}
-	lines = append(lines, "", "Statistics",
-		fmt.Sprintf("  Manual pages: %d", health.Stats.ManPagesTotal),
-		fmt.Sprintf("  Platforms:    %d", health.Stats.PlatformCount),
-		fmt.Sprintf("  Sections:     %d", health.Stats.SectionCount),
+	lines = append(lines, "", i18n.Translate(lang, "health.text.statistics"),
+		"  "+i18n.Translate(lang, "health.text.manual_pages")+": "+i18n.FormatInteger(health.Stats.ManPagesTotal, lang),
+		"  "+i18n.Translate(lang, "health.text.platforms")+":    "+i18n.FormatInteger(health.Stats.PlatformCount, lang),
+		"  "+i18n.Translate(lang, "health.text.sections")+":     "+i18n.FormatInteger(health.Stats.SectionCount, lang),
 	)
 	return strings.Join(lines, "\n")
 }
 
-func formatFrontendUptime(compact string) string {
+func localizedHealthStatus(lang, status string) string {
+	switch status {
+	case "ok":
+		return i18n.Translate(lang, "health.status.ok")
+	case "degraded":
+		return i18n.Translate(lang, "health.status.degraded")
+	case "error":
+		return i18n.Translate(lang, "health.status.error")
+	case "healthy":
+		return i18n.Translate(lang, "health.text.healthy")
+	case "unhealthy":
+		return i18n.Translate(lang, "health.text.unhealthy")
+	case "maintenance":
+		return i18n.Translate(lang, "health.maintenance.title")
+	default:
+		return strings.ReplaceAll(status, "_", " ")
+	}
+}
+
+func localizedHealthMode(lang, mode string) string {
+	switch strings.ToLower(mode) {
+	case "production":
+		return i18n.Translate(lang, "health.text.production")
+	case "development":
+		return i18n.Translate(lang, "health.text.development")
+	default:
+		return mode
+	}
+}
+
+func localizedOverlayStatus(lang, status string) string {
+	switch status {
+	case "disabled", "starting", "healthy", "unavailable":
+		return i18n.Translate(lang, "health.overlay."+status)
+	case "ok", "degraded", "error":
+		return localizedHealthStatus(lang, status)
+	default:
+		return status
+	}
+}
+
+func formatFrontendUptime(compact, lang string) string {
 	parts := strings.Fields(compact)
 	var result []string
 	for _, part := range parts {
@@ -1552,18 +1590,19 @@ func formatFrontendUptime(compact string) string {
 			continue
 		}
 		unit := part[len(part)-1]
-		label := map[byte]string{'d': "day", 'h': "hour", 'm': "minute", 's': "second"}[unit]
-		if label == "" {
+		key := map[byte]string{'d': "days", 'h': "hours", 'm': "minutes", 's': "seconds"}[unit]
+		if key == "" {
 			continue
 		}
 		count := strings.TrimSuffix(part, string(unit))
-		if count != "1" {
-			label += "s"
+		amount, err := strconv.Atoi(count)
+		if err != nil {
+			continue
 		}
-		result = append(result, count+" "+label)
+		result = append(result, i18n.TranslatePlural(lang, "plurals.health_"+key, amount))
 	}
 	if len(result) == 0 {
-		return "0 seconds"
+		return i18n.TranslatePlural(lang, "plurals.health_seconds", 0)
 	}
 	return strings.Join(result, " ")
 }
@@ -1669,11 +1708,11 @@ func (h *Handlers) ServerPage(w http.ResponseWriter, r *http.Request) {
 	h.populateMCPHelp(&data)
 	data.CCPAOptedOut = h.ccpaOptedOut(r)
 	if wantsResponseFormat(r, "json") {
-		h.jsonResponse(w, map[string]interface{}{"ok": true, "data": serverPageAPIData(data, pagePath)}, http.StatusOK)
+		h.jsonResponse(w, map[string]interface{}{"ok": true, "data": serverPageAPIData(data, pagePath, language)}, http.StatusOK)
 		return
 	}
 	if wantsResponseFormat(r, "text") {
-		h.textResponse(w, serverPageText(data), http.StatusOK)
+		h.textResponse(w, serverPageText(data, language), http.StatusOK)
 		return
 	}
 	h.renderTemplate(w, r, "server_page.html", data, http.StatusOK)
@@ -1706,10 +1745,10 @@ func (h *Handlers) APIServerPage(w http.ResponseWriter, r *http.Request) {
 	h.populateMCPHelp(&data)
 	data.CCPAOptedOut = h.ccpaOptedOut(r)
 	if wantsResponseFormat(r, "text") {
-		h.textResponse(w, serverPageText(data), http.StatusOK)
+		h.textResponse(w, serverPageText(data, language), http.StatusOK)
 		return
 	}
-	h.jsonResponse(w, map[string]interface{}{"ok": true, "data": serverPageAPIData(data, pagePath)}, http.StatusOK)
+	h.jsonResponse(w, map[string]interface{}{"ok": true, "data": serverPageAPIData(data, pagePath, language)}, http.StatusOK)
 }
 
 func populateSourceLicenseTexts(notices []model.SourceNotice) error {
@@ -1746,7 +1785,7 @@ func (h *Handlers) apiPath(path string) string {
 	return base + "/" + strings.TrimLeft(path, "/")
 }
 
-func serverPageAPIData(data template.ServerPageData, pagePath string) map[string]interface{} {
+func serverPageAPIData(data template.ServerPageData, pagePath, language string) map[string]interface{} {
 	if pagePath == "help/mcp" && data.MCPHelp != nil {
 		return map[string]interface{}{
 			"enabled": data.MCPHelp.Enabled,
@@ -1765,11 +1804,10 @@ func serverPageAPIData(data template.ServerPageData, pagePath string) map[string
 		if privacy.ThirdParty.Services == nil {
 			privacy.ThirdParty.Services = []config.PrivacyServiceConfig{}
 		}
-		consentMessage := "This service uses essential cookies and optional preference cookies."
-		dataUsage := "Data is used to serve the embedded catalog, maintain service availability, and prevent abuse."
+		consentMessage := i18n.Translate(language, "pages.privacy.api_consent_default")
+		dataUsage := i18n.Translate(language, "pages.privacy.usage_body")
 		if privacy.Data.Sold {
-			consentMessage = "This deployment may sell or share personal information. You can opt out on the privacy page."
-			dataUsage = "Data may be used for the service purposes described below and may be sold or shared as listed in this deployment's policy."
+			consentMessage = i18n.Translate(language, "pages.privacy.sold_yes")
 		}
 		return map[string]interface{}{
 			"summary":     map[string]bool{"data_stored_on_server": privacy.Data.StoredOnServer, "data_sold": privacy.Data.Sold, "user_control": true},
@@ -1819,7 +1857,7 @@ func serverPageAPIData(data template.ServerPageData, pagePath string) map[string
 	return result
 }
 
-func serverPageText(data template.ServerPageData) string {
+func serverPageText(data template.ServerPageData, language string) string {
 	var body strings.Builder
 	body.WriteString(data.Heading + "\n\n" + data.Intro)
 	for _, section := range data.Sections {
@@ -1829,9 +1867,9 @@ func serverPageText(data template.ServerPageData) string {
 		}
 	}
 	if len(data.SourceNotices) > 0 {
-		body.WriteString("\n\nThird-party manual-page notices")
+		body.WriteString("\n\n" + i18n.Translate(language, "server_ui.third_party_notices"))
 		for _, notice := range data.SourceNotices {
-			body.WriteString("\n" + notice.ID + ": " + notice.Publisher + ", version " + notice.Version + ", revision " + notice.Revision + ", " + notice.License + " (" + notice.LicenseBasis + "), retrieved " + notice.RetrievedAt + "; " + notice.Modifications + " — " + notice.URL + "\nLicense text:\n" + notice.LicenseText)
+			body.WriteString("\n" + notice.ID + ": " + notice.Publisher + ", " + i18n.Translate(language, "server_ui.version_label") + " " + notice.Version + ", " + i18n.Translate(language, "server_ui.revision_label") + " " + notice.Revision + ", " + i18n.Translate(language, "server_ui.license_label") + " " + notice.License + " (" + notice.LicenseBasis + "), " + i18n.Translate(language, "server_ui.retrieved_label") + " " + notice.RetrievedAt + "; " + i18n.Translate(language, "server_ui.changes") + ": " + notice.Modifications + " — " + notice.URL + "\n" + i18n.Translate(language, "server_ui.license_text") + ":\n" + notice.LicenseText)
 		}
 	}
 	return body.String()

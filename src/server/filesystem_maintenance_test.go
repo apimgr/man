@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,9 @@ func TestFilesystemMaintenanceDetectsAndRecoversWriteFailure(t *testing.T) {
 	health := maintenance.healthInfo()
 	if health == nil || health.Reason != "filesystem_write" || !health.SelfHealing.Enabled {
 		t.Fatalf("health details did not expose filesystem recovery: %#v", health)
+	}
+	if localized := maintenance.healthInfo("es"); localized == nil || !strings.Contains(localized.Message, "No se pudo escribir en un directorio necesario del servidor") {
+		t.Fatalf("Spanish filesystem write message = %#v", localized)
 	}
 	if err := os.Remove(blockedDataDir); err != nil {
 		t.Fatal(err)
@@ -106,6 +110,9 @@ func TestFilesystemMaintenanceReadFailureAndRetryExhaustion(t *testing.T) {
 	health := maintenance.healthInfo()
 	if health == nil || health.Reason != "filesystem_read" || health.SelfHealing.Enabled || !health.SelfHealing.Exhausted || health.SelfHealing.Attempts != 2 || health.SelfHealing.NextAttempt != nil {
 		t.Fatalf("exhausted filesystem recovery state = %#v", health)
+	}
+	if localized := maintenance.healthInfo("es"); localized == nil || !strings.Contains(localized.Message, "No se pudo leer un archivo necesario del servidor") || !strings.Contains(localized.Message, "Se agotaron los reintentos automáticos") {
+		t.Fatalf("Spanish filesystem maintenance message = %#v", localized)
 	}
 }
 

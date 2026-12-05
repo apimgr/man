@@ -342,7 +342,9 @@ func NewWithStartup(cfg *config.Config, version, commitID, buildDate string, sta
 	s.handlers.SetSecurityLogger(s.logSecurityEvent)
 	s.handlers.SetQueryLogger(s.observeDBQuery)
 	s.handlers.SetConfigSnapshot(cfg)
-	s.handlers.SetMaintenanceHealth(s.filesystemMaintenance.healthInfo)
+	s.handlers.SetMaintenanceHealth(func(language string) *model.MaintenanceInfo {
+		return s.filesystemMaintenance.healthInfo(language)
+	})
 	s.handlers.SetDatabaseSelfHealingHealth(s.databaseSelfHealingHealthInfo)
 
 	// Initialize handlers (database + templates)

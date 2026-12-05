@@ -656,6 +656,27 @@ func TestFormatFrontendHealthTextIncludesMaintenanceGuidance(t *testing.T) {
 	}
 }
 
+func TestFormatFrontendHealthTextUsesRequestedLanguage(t *testing.T) {
+	health := model.HealthResponse{
+		Project: model.ProjectInfo{Name: "casman", Tagline: "Universal Man Pages"},
+		Status:  "maintenance", Version: "1.2.3", GoVersion: "go1.25.0", Uptime: "1h 2m",
+		Mode: "production", Timestamp: time.Date(2026, 11, 29, 18, 0, 0, 0, time.UTC),
+		Features: model.FeaturesInfo{Tor: model.TorInfo{Status: "disabled"}, I2P: model.I2PInfo{Status: "disabled"}},
+		Checks:   model.ChecksInfo{Database: "error"},
+		Stats:    model.HealthStats{ManPagesTotal: 1234, PlatformCount: 5, SectionCount: 8},
+	}
+	got := formatFrontendHealthText(nil, health, "es")
+	for _, want := range []string{
+		"Estado:    Mantenimiento", "Versión:   1.2.3", "Tiempo activo:    1 hora 2 minutos",
+		"Modo:      Producción", "Funciones", "Comprobaciones", "Base de datos: Error",
+		"Estadísticas", "Páginas man: 1.234", "Plataformas:    5", "Secciones:     8",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Spanish health text is missing %q: %s", want, got)
+		}
+	}
+}
+
 func TestBuildHealthResponse_NilDB(t *testing.T) {
 	h := newTestHandlers(t)
 	h.SetCacheStatus(func() string { return "degraded" })
@@ -749,7 +770,7 @@ func TestBuildHealthResponseReportsCriticalDatabaseWriteMaintenance(t *testing.T
 func TestBuildHealthResponseReportsCriticalFilesystemWriteMaintenance(t *testing.T) {
 	h := newTestHandlersWithDB(t)
 	started := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	h.SetMaintenanceHealth(func() *model.MaintenanceInfo {
+	h.SetMaintenanceHealth(func(string) *model.MaintenanceInfo {
 		return &model.MaintenanceInfo{
 			Reason: "filesystem_write", Message: "Check permissions and available disk space.", Since: started.Format(time.RFC3339),
 			SelfHealing: model.SelfHealingInfo{Enabled: true, Attempts: 1},

@@ -1163,6 +1163,15 @@ coverage before synchronizing the sitemap and user documentation.
   sources project name, tagline, and description from branding config as PART
   13 requires, and the health page title is localized. Focused CLI, server,
   handler, template, and locale Docker tests pass for these changes.
+  Health text output now localizes headings, known status/check/mode labels,
+  statistics, and uptime units; filesystem-maintenance messages follow the
+  request language in health responses. Cluster status labels, privacy API
+  consent/data-use content, and plain-text source-notice labels are also
+  localized, with Spanish regressions. The focused handler, template, server,
+  and locale Docker tests pass. The wider PART 30 response-string audit remains
+  open. Full `make test` and `make test E2E_ONLY=1` both pass on 2026-12-05;
+  the direct Docker `golangci-lint run` reports zero issues. The operator guide
+  now documents language behavior for HTML, plain-text, and JSON health output.
   Registered server-page templates resolve their visible text through the
   locale catalogue. CCPA/consent, bookmark, static, feed, manifest, branding,
   template-render, and locale-route HTTP errors now use request-language keys.

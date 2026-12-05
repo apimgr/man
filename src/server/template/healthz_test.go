@@ -48,6 +48,34 @@ func TestHealthChecksRenderLocalizedInBackendOrder(t *testing.T) {
 	}
 }
 
+func TestHealthClusterCheckUsesLocalizedStatus(t *testing.T) {
+	templates, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []struct {
+		value string
+		want  string
+	}{
+		{value: "ok", want: "Correcto"},
+		{value: "error", want: "Error"},
+	} {
+		var output bytes.Buffer
+		if err := templates.Render(&output, "healthz.html", HealthData{
+			Lang: "es",
+			Health: model.HealthResponse{
+				Cluster: model.ClusterInfo{Enabled: true},
+				Checks:  model.ChecksInfo{Cluster: status.value},
+			},
+		}); err != nil {
+			t.Fatalf("render cluster health page for %q: %v", status.value, err)
+		}
+		if !strings.Contains(output.String(), status.want+"</span>") {
+			t.Errorf("cluster status %q did not render localized text %q", status.value, status.want)
+		}
+	}
+}
+
 func TestHealthPageRendersLocalizedTimestamp(t *testing.T) {
 	templates, err := New()
 	if err != nil {
