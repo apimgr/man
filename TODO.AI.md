@@ -1050,8 +1050,7 @@ coverage before synchronizing the sitemap and user documentation.
   synopsis, and Tor/I2P access sections now use the selected locale. Contact
   webhook summaries and public security-report acknowledgments are localized;
   Spanish regressions cover the form, security page, plain-text preference
-  export, and empty `apropos` query. Remaining audits include the full
-  Swagger/OpenAPI descriptions and GraphQL schema descriptions, plus other
+  export, and empty `apropos` query. Remaining audits include other
   handler/export response strings and complete accessibility acceptance.
   OpenAPI operations, tags, parameters, request bodies, responses, and nested
   schemas now expose translated `x-description` values alongside their
@@ -1059,9 +1058,10 @@ coverage before synchronizing the sitemap and user documentation.
   description and each supported specific/shared key fallback. GraphQL custom
   types, fields, arguments, and the JSON scalar now all have localized schema
   descriptions; regressions verify them in all six required languages. The
-  full E2E run recorded one homepage mobile-390 dark/en CLS value of 0.110;
-  rerunning the homepage matrix passed, so accessibility acceptance remains
-  open and the isolated CLS reading is recorded for future review.
+  A full E2E run once recorded a homepage mobile-390 dark/en CLS value of
+  0.110; the targeted homepage matrix and a subsequent full E2E run both
+  passed. Accessibility acceptance remains open for the other page states
+  and checks.
   Section and platform catalogue names/descriptions now resolve through the
   request language for REST metadata, browse/search pages, GraphQL queries, and
   visible-catalogue metadata. Client configuration diagnostics for invalid
