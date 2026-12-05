@@ -450,51 +450,12 @@ page:
   - `search`: title `Search Man Pages`, description `Search the manual page catalog.`, functional component `man-page-search`.
 - The homepage contains no catalog statistics, popular-page list, browse list, badges, or feature claims. Catalog browsing remains available from the site navigation.
 
-### Search Form HTML Structure
-```html
-<form action="/search" method="GET" class="search-form">
-  <div class="form-group">
-    <label for="q">Search:</label>
-    <input type="text" id="q" name="q" placeholder="Enter man page name or keyword...">
-  </div>
+### Search
 
-  <div class="form-group">
-    <label for="platform">Platform:</label>
-    <select id="platform" name="platform">
-      <option value="any">Any Platform</option>
-      <option value="linux" selected>Linux (default)</option>
-      <option value="freebsd">FreeBSD</option>
-      <option value="openbsd">OpenBSD</option>
-      <option value="netbsd">NetBSD</option>
-      <option value="dragonfly">DragonFly BSD</option>
-      <option value="macos">macOS</option>
-      <option value="void">Void Linux</option>
-      <option value="alpine">Alpine Linux</option>
-      <option value="posix">POSIX</option>
-    </select>
-  </div>
-
-  <div class="form-group">
-    <label for="section">Section:</label>
-    <select id="section" name="section">
-      <option value="any">ANY</option>
-      <option value="1">1 - User Commands</option>
-      <option value="2">2 - System Calls</option>
-      <option value="3">3 - Library Functions</option>
-      <option value="4">4 - Devices</option>
-      <option value="5">5 - File Formats</option>
-      <option value="6">6 - Games</option>
-      <option value="7">7 - Miscellaneous</option>
-      <option value="8">8 - Admin Commands</option>
-      <option value="9">9 - Kernel</option>
-      <option value="n">n - New/Tcl</option>
-      <option value="x">x - X Window System</option>
-    </select>
-  </div>
-
-  <input type="submit" value="Fetch man pages">
-</form>
-```
+Visitors search the embedded manual catalog by command name or text. The
+search page supports platform and manual-section filters. The homepage exposes
+the primary query field; catalog browsing remains available in the site
+navigation.
 
 ### Man Page View Layout
 ```
