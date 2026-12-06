@@ -454,8 +454,7 @@ along with GraphQL type, field, and argument descriptions, use that language too
 - Title: `casman`
 - Description: Browse and search the Unix manual page catalog.
 - Actions: none.
-- Sections, in order:
-  - `search`: title `Search Man Pages`, description `Search the manual page catalog.`, functional component `man-page-search`.
+- Lead component: `search-form`, a GET form that searches the catalog without JavaScript.
 - The homepage contains no catalog statistics, popular-page list, browse list, badges, or feature claims. Catalog browsing remains available from the site navigation.
 
 ### Search
@@ -1198,8 +1197,7 @@ the print-friendly `.shtml` response stays inline.
 
 | Component | Block and elements | Variants | States |
 |-----------|--------------------|----------|--------|
-| `man-page-search` | `.man-page-search`, `.form-group`, `.form-group-label`, `.input`, `.btn` | homepage search | focus and submit |
-| Search results | `.search-results`, `.search-result`, `.search-result-title`, `.search-result-platform`, `.search-result-description`, `.search-result-snippet`, `.results-count` | none | none |
+| Shared search, results and pagination | `.search-form`, `.search-form-row`, `.filter-bar`, `.filter-bar-field`, `.result-list`, `.result-list--grid`, `.result-item`, `.result-title`, `.result-meta`, `.result-desc`, `.result-actions`, `.pagination`, `.pagination-link`, `.pagination-info` | lead, filtered results | submit, empty, current page, disabled page, focus |
 | Search autocomplete | `.autocomplete-dropdown`, `.autocomplete-section`, `.autocomplete-item`, `.autocomplete-platform`, `.autocomplete-search-all` | none | `[hidden]`, `:hover`, `:focus-visible` |
 | Manual page | `.manpage`, `.manpage-header`, `.manpage-subtitle`, `.manpage-meta`, `.manpage-platform`, `.manpage-version`, `.manpage-other-platforms`, `.manpage-attribution`, `.manpage-synopsis`, `.manpage-content`, `.manpage-see-also`, `.manpage-see-also-link`, `.tldr-card`, `.tldr-summary`, `.tldr-one-liner`, `.tldr-examples`, `.tldr-options` | none | `[open]` |
 | Whatis and apropos | `.lookup-intro`, `.lookup-form`, `.lookup-results`, `.lookup-result`, `.lookup-result-link`, `.lookup-result-platform` | none | none |
@@ -1219,6 +1217,6 @@ the print-friendly `.shtml` response stays inline.
 | Header brand mark | `.site-brand-mark` | none | none |
 | Icon theme control | `.theme-icon` | none | none |
 | Status icon | `.status-icon` | none | none |
-| Search filters | `.search-filters` | none | none |
+| Shared stats, tags and progress | `.stats-grid`, `.stat`, `.stat-label`, `.stat-value`, `.tag-list`, `.tag`, `.tag-meta`, `.tag-remove`, `.progress` | removable tag, progress sizes | hover, focus, determinate, indeterminate |
 | Lookup form | `.lookup-form` | none | none |
 | Cluster node list | `.node-list`, `.node-item` | none | none |
