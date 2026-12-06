@@ -25,6 +25,7 @@ casman is a self-contained man page application with an embedded collection of 6
 - **PWA Support** - Installable with versioned static assets and a synthesized offline fallback for eligible public pages
 - **Theme** - Dark by default, with light and system-following modes
 - **Guest Preferences** - Cookie-backed theme, language, and consent settings, with reset and cross-device sync
+- **Reliable Forms** - State-changing browser forms work without JavaScript and prevent duplicate actions while showing submission progress
 - **Interface Locale Catalogues** - Built-in English, Spanish, French, German, Italian, and Arabic (`en`, `es`, `fr`, `de`, `it`, `ar`) for server pages, APIs, and client metadata
 - **Translations** - View exact translated man page rows when the database contains them
 - **API Interfaces** - Versioned REST, GraphQL, and authenticated MCP Streamable HTTP

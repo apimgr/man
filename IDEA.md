@@ -29,7 +29,7 @@ The `/server/preferences/bookmarks` page is titled “Bookmarks”; it explains 
 
 ### Roles & permissions
 
-- Visitors can read public catalog pages, search and browse, compare pages, export content, and manage their own browser-only preferences, bookmarks, and history.
+- Visitors can read public catalog pages, search and browse, compare pages, export content, manage their own browser-only preferences, bookmarks, and history, and submit browser forms safely with or without JavaScript.
 - Server operators install and configure the service and control its optional integrations outside the browser administration surface.
 - Translators and source maintainers can contribute through the upstream man-page projects; casman does not offer an in-product editing role.
 - No user account or role grants permission to edit catalog content.
