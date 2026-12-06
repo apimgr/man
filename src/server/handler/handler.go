@@ -99,6 +99,14 @@ func (h *Handlers) SetSecurityLogger(logger func(serverlogging.SecurityEvent) er
 	}
 }
 
+// SetSubmitSigningSecret configures the persistent key used by rendered forms.
+func (h *Handlers) SetSubmitSigningSecret(value []byte) error {
+	if h == nil || h.tmpl == nil {
+		return fmt.Errorf("template renderer is unavailable")
+	}
+	return h.tmpl.SetSubmitSigningSecret(value)
+}
+
 // SetMetrics connects authentication outcomes to the shared metrics registry.
 func (h *Handlers) SetMetrics(collector *metrics.Metrics) {
 	if h != nil {
@@ -984,6 +992,7 @@ func (h *Handlers) pageSEOWithStatus(r *http.Request, title string, status int) 
 	data.ToastDuration = toast.Duration
 	data.ToastWarningDuration = toast.WarningDuration
 	data.RuntimeCSS = true
+	data.SubmitExpired = r.URL.Query().Get("form_expired") == "1"
 	if parsed, err := time.Parse(time.RFC3339, h.buildDate); err == nil {
 		data.LastUpdated = i18n.FormatTime(r, parsed, language)
 	} else {
@@ -2141,16 +2150,25 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 	results = filterSearchResults(r, results)
 
 	data := template.SearchData{
-		Title:     i18n.Translate(h.LanguageForRequest(r), "catalog.search.title"),
-		Query:     rawQuery,
-		Section:   section,
-		Platform:  platform,
-		Results:   results,
-		Total:     total,
-		Page:      page,
-		HasMore:   total > page*20,
-		Sections:  model.LocalizeSections(h.LanguageForRequest(r), model.Sections),
-		Platforms: model.LocalizePlatforms(h.LanguageForRequest(r), model.Platforms),
+		Title:       i18n.Translate(h.LanguageForRequest(r), "catalog.search.title"),
+		Query:       rawQuery,
+		Section:     section,
+		Platform:    platform,
+		Results:     results,
+		Total:       total,
+		Page:        page,
+		HasPrevious: page > 1,
+		HasMore:     total > page*20,
+		Sections:    model.LocalizeSections(h.LanguageForRequest(r), model.Sections),
+		Platforms:   model.LocalizePlatforms(h.LanguageForRequest(r), model.Platforms),
+	}
+	if total > 0 {
+		pageCount := (total + 19) / 20
+		queryValues := r.URL.Query()
+		queryValues.Del("page")
+		data.PageLinks = searchPageLinks(queryValues, page, pageCount)
+		data.PreviousURL = searchPageURL(queryValues, page-1)
+		data.NextURL = searchPageURL(queryValues, page+1)
 	}
 
 	h.renderTemplate(w, r, "search.html", data, http.StatusOK)

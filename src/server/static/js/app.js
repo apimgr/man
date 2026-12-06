@@ -14,10 +14,90 @@
     const activeToasts = new Map();
     let nextToastID = 1;
     const THEMES = ['dark', 'light', 'auto'];
+    const submitButtonStates = new WeakMap();
 
     function nextTheme(current) {
         return THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
     }
+
+    function setSubmitBusy(form, busy) {
+        Array.from(form.elements).filter(function(element) {
+            return element.type === 'submit';
+        }).forEach(function(button) {
+            if (busy) {
+                if (submitButtonStates.has(button)) return;
+                const state = {
+                    html: button.tagName === 'BUTTON' ? button.innerHTML : '',
+                    value: button.value,
+                    minWidth: button.style.minWidth,
+                    ariaBusy: button.getAttribute('aria-busy'),
+                    ariaDisabled: button.getAttribute('aria-disabled'),
+                    ariaLabel: button.getAttribute('aria-label'),
+                    loadingLabel: null
+                };
+                submitButtonStates.set(button, state);
+                button.style.minWidth = button.offsetWidth + 'px';
+                button.setAttribute('aria-busy', 'true');
+                button.setAttribute('aria-disabled', 'true');
+                const loadingText = button.dataset.loadingText || (appConfig && appConfig.dataset.loadingText) || '';
+                if (loadingText) {
+                    if (button.tagName === 'INPUT') {
+                        button.setAttribute('aria-label', loadingText);
+                        const label = document.createElement('span');
+                        label.className = 'text-muted';
+                        label.setAttribute('role', 'status');
+                        label.textContent = loadingText;
+                        button.insertAdjacentElement('afterend', label);
+                        state.loadingLabel = label;
+                    } else {
+                        button.textContent = loadingText;
+                    }
+                }
+                return;
+            }
+            const state = submitButtonStates.get(button);
+            if (!state) return;
+            if (state.loadingLabel) state.loadingLabel.remove();
+            if (button.tagName === 'INPUT') button.value = state.value;
+            else button.innerHTML = state.html;
+            button.style.minWidth = state.minWidth;
+            if (state.ariaBusy === null) button.removeAttribute('aria-busy');
+            else button.setAttribute('aria-busy', state.ariaBusy);
+            if (state.ariaDisabled === null) button.removeAttribute('aria-disabled');
+            else button.setAttribute('aria-disabled', state.ariaDisabled);
+            if (state.ariaLabel === null) button.removeAttribute('aria-label');
+            else button.setAttribute('aria-label', state.ariaLabel);
+            submitButtonStates.delete(button);
+        });
+        if (busy) form.dataset.submitting = 'true';
+        else delete form.dataset.submitting;
+    }
+
+    function prepareSubmitRetry(form, response) {
+        const input = form.elements.namedItem('submit_id');
+        const replacement = response && response.headers.get('X-Submit-ID');
+        if (input instanceof HTMLInputElement && replacement) input.value = replacement;
+        setSubmitBusy(form, false);
+    }
+
+    document.addEventListener('submit', function(event) {
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement) || form.method === 'dialog') return;
+        if (form.dataset.submitting) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
+        setSubmitBusy(form, true);
+    }, true);
+
+    window.addEventListener('pageshow', function(event) {
+        if (event.persisted) {
+            document.querySelectorAll('form[data-submitting]').forEach(function(form) {
+                setSubmitBusy(form, false);
+            });
+        }
+    });
 
     function appPath(value) {
         const prefix = appBasePath;
@@ -99,13 +179,15 @@
                         headers: { 'X-CSRF-Token': form.elements.csrf_token.value }
                     });
                     if (!response.ok) {
-                        throw new Error(String(response.status));
+                    prepareSubmitRetry(form, response);
+                    return;
                     }
                     document.documentElement.classList.remove(...THEMES.map(function(theme) { return 'theme-' + theme; }));
                     document.documentElement.classList.add('theme-' + next);
                     form.elements.theme.value = nextTheme(next);
+                    setSubmitBusy(form, false);
                 } catch (_error) {
-                    form.submit();
+                    prepareSubmitRetry(form);
                 }
             });
         });
@@ -121,11 +203,14 @@
                     credentials: 'same-origin',
                     headers: { 'Accept': 'text/html' }
                 }).then(function(response) {
-                    if (!response.ok) throw new Error('Announcement dismissal failed');
+                    if (!response.ok) {
+                        prepareSubmitRetry(form, response);
+                        return;
+                    }
                     const banner = form.closest('.site-banner');
                     if (banner) banner.remove();
                 }).catch(function() {
-                    form.submit();
+                    prepareSubmitRetry(form);
                 });
             });
         });
@@ -394,11 +479,13 @@
                     headers: { 'Accept': 'text/html', 'Content-Type': 'application/x-www-form-urlencoded' }
                 }).then(function(response) {
                     if (!response.ok) {
-                        form.submit();
+                        prepareSubmitRetry(form, response);
                         return;
                     }
                     afterSuccess();
                 }).catch(function() {
+                    prepareSubmitRetry(form);
+                    setSubmitBusy(form, true);
                     form.submit();
                 });
             });
@@ -767,8 +854,10 @@
                 render();
                 if (status) status.textContent = manager.dataset.importedMessage || '';
                 importForm.reset();
+                setSubmitBusy(importForm, false);
             } catch (_) {
                 if (status) status.textContent = tr('parse_bookmarks_error');
+                prepareSubmitRetry(importForm);
             }
         });
         document.addEventListener('casman:bookmarks-changed', render);

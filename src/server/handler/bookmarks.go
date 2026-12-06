@@ -18,8 +18,9 @@ import (
 	"github.com/casapps/casman/src/server/template"
 )
 
-const maxBookmarkTransferBytes = 1 << 20
-const maxBookmarkRequestBytes = maxBookmarkTransferBytes + (64 << 10)
+// MaxBookmarkTransferBytes caps the imported bookmark file and request body.
+const MaxBookmarkTransferBytes = 1 << 20
+const maxBookmarkRequestBytes = MaxBookmarkTransferBytes + (64 << 10)
 
 var errInvalidBookmarkPayload = errors.New("invalid bookmark payload")
 var errBookmarkPayloadTooLarge = errors.New("bookmark payload exceeds the transfer limit")
@@ -62,7 +63,7 @@ func (h *Handlers) APIBookmarks(w http.ResponseWriter, r *http.Request) {
 			Lead:             i18n.Translate(language, "server_ui.bookmarks_lead"),
 			Storage:          "browser-local",
 			ImportPath:       "/server/preferences/bookmarks/import",
-			MaxTransferBytes: maxBookmarkTransferBytes,
+			MaxTransferBytes: MaxBookmarkTransferBytes,
 		},
 	}, http.StatusOK)
 }
@@ -75,7 +76,7 @@ func (h *Handlers) ImportBookmarks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.Translate(h.LanguageForRequest(r), "server_ui.http_errors.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBookmarkTransferBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBookmarkTransferBytes)
 	err := r.ParseMultipartForm(32 << 10)
 	if r.MultipartForm != nil {
 		defer func() { _ = r.MultipartForm.RemoveAll() }()
@@ -94,8 +95,8 @@ func (h *Handlers) ImportBookmarks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxBookmarkTransferBytes+1))
-	if err != nil || len(data) > maxBookmarkTransferBytes {
+	data, err := io.ReadAll(io.LimitReader(file, MaxBookmarkTransferBytes+1))
+	if err != nil || len(data) > MaxBookmarkTransferBytes {
 		h.renderBookmarkTransfer(w, r, "server_ui.bookmarks_invalid", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -189,11 +190,11 @@ func readManagedBookmarkState(r *http.Request) ([]bookmarkRecord, bool, error) {
 	file, _, err := r.FormFile("file")
 	if err == nil {
 		defer func() { _ = file.Close() }()
-		data, readErr := io.ReadAll(io.LimitReader(file, maxBookmarkTransferBytes+1))
+		data, readErr := io.ReadAll(io.LimitReader(file, MaxBookmarkTransferBytes+1))
 		if readErr != nil {
 			return nil, true, readErr
 		}
-		if len(data) > maxBookmarkTransferBytes {
+		if len(data) > MaxBookmarkTransferBytes {
 			return nil, true, errBookmarkPayloadTooLarge
 		}
 		bookmarks, decodeErr := decodeBookmarks(data)
@@ -206,7 +207,7 @@ func readManagedBookmarkState(r *http.Request) ([]bookmarkRecord, bool, error) {
 	if state == "" {
 		return nil, false, errInvalidBookmarkPayload
 	}
-	if len(state) > maxBookmarkTransferBytes {
+	if len(state) > MaxBookmarkTransferBytes {
 		return nil, false, errBookmarkPayloadTooLarge
 	}
 	bookmarks, err := decodeBookmarks([]byte(state))
@@ -226,7 +227,7 @@ func upsertBookmark(bookmarks []bookmarkRecord, record bookmarkRecord) []bookmar
 
 func (h *Handlers) renderManagedBookmarks(w http.ResponseWriter, r *http.Request, bookmarks []bookmarkRecord, statusKey string) {
 	state, err := json.Marshal(bookmarks)
-	if err != nil || len(state) > maxBookmarkTransferBytes {
+	if err != nil || len(state) > MaxBookmarkTransferBytes {
 		h.renderBookmarkTransfer(w, r, "server_ui.bookmarks_invalid", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -283,7 +284,7 @@ func setBookmarkTransferHeaders(w http.ResponseWriter) {
 }
 
 func decodeBookmarks(data []byte) ([]bookmarkRecord, error) {
-	if len(data) > maxBookmarkTransferBytes {
+	if len(data) > MaxBookmarkTransferBytes {
 		return nil, errInvalidBookmarkPayload
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))

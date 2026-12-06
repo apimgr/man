@@ -69,6 +69,7 @@ func contactFieldAllowed(s contactSubmission, name string, htmlForm bool) bool {
 		"security_id": true, "confirmed": true,
 	}
 	if htmlForm {
+		allowed["submit_id"] = true
 		allowed["website"] = true
 		allowed["csrf_token"] = true
 	} else {

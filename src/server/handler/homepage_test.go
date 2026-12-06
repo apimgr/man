@@ -3,6 +3,8 @@ package handler
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +25,7 @@ func TestAPIHomepageReturnsLocalizedSharedData(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode homepage response: %v", err)
 	}
-	if !result.OK || result.Data.Title != "casman" || result.Data.Description == "" || len(result.Data.Actions) != 0 || len(result.Data.Sections) != 1 || result.Data.Sections[0].ID != "search" || result.Data.Sections[0].Component != "man-page-search" {
+	if !result.OK || result.Data.Title != "casman" || result.Data.Description == "" || len(result.Data.Actions) != 0 || len(result.Data.Sections) != 1 || result.Data.Sections[0].ID != "search" || result.Data.Sections[0].Component != "search-form" {
 		t.Fatalf("homepage response = %#v", result)
 	}
 	if response.Header().Get("Content-Type") != "application/json; charset=utf-8" {
@@ -35,8 +37,8 @@ func TestAPIHomepageReturnsLocalizedSharedData(t *testing.T) {
 	if htmlResponse.Code != 200 || !strings.Contains(htmlResponse.Body.String(), `<main id="main-content" class="site-main page-home">`) || !strings.Contains(htmlResponse.Body.String(), `<h1 class="page-title">casman</h1>`) || !strings.Contains(htmlResponse.Body.String(), result.Data.Description) || !strings.Contains(htmlResponse.Body.String(), `name="q"`) || strings.Contains(htmlResponse.Body.String(), `class="stats-grid"`) || strings.Contains(htmlResponse.Body.String(), `popular_pages`) {
 		t.Fatalf("HTML homepage does not render the shared localized data: status=%d", htmlResponse.Code)
 	}
-	if result.Data.Sections[0].Title == "homepage.sections.search.title" || !strings.Contains(htmlResponse.Body.String(), result.Data.Sections[0].Title) {
-		t.Fatalf("homepage section translation is not shared between API and HTML: %#v", result.Data.Sections[0])
+	if result.Data.Sections[0].Title != "" || result.Data.Sections[0].Description != "" || result.Data.Sections[0].Component != "search-form" || !strings.Contains(htmlResponse.Body.String(), `class="search-form search-form--lead"`) {
+		t.Fatalf("homepage search component is not rendered directly in the lead: %#v", result.Data.Sections[0])
 	}
 }
 
@@ -46,9 +48,36 @@ func TestHomepageTranslationsExistForEveryLocale(t *testing.T) {
 		if err != nil {
 			t.Fatalf("homepageData(%q): %v", locale.Code, err)
 		}
-		if data.Title != "casman" || data.Description == "" || data.Description == "homepage.description" || len(data.Sections) != 1 || data.Sections[0].Title == "homepage.sections.search.title" || i18n.Translate(locale.Code, "homepage.components.man_page_search.submit") == "homepage.components.man_page_search.submit" {
+		if data.Title != "casman" || data.Description == "" || data.Description == "homepage.description" || len(data.Sections) != 1 || data.Sections[0].Title != "" || data.Sections[0].Component != "search-form" || i18n.Translate(locale.Code, "homepage.components.man_page_search.submit") == "homepage.components.man_page_search.submit" {
 			t.Errorf("homepage data for %q = %#v", locale.Code, data)
 		}
+	}
+}
+
+func TestSearchPageLinksStayWithinSevenAndPreserveFilters(t *testing.T) {
+	query := url.Values{"q": {"ls shell"}, "section": {"1"}, "platform": {"linux"}}
+	links := searchPageLinks(query, 15, 30)
+	if len(links) != 7 {
+		t.Fatalf("page link count = %d, want 7", len(links))
+	}
+	current := 0
+	gap := false
+	for _, link := range links {
+		parsed, err := url.Parse(link.URL)
+		if err != nil {
+			t.Fatalf("parse page link %q: %v", link.URL, err)
+		}
+		values := parsed.Query()
+		if values.Get("q") != "ls shell" || values.Get("section") != "1" || values.Get("platform") != "linux" || values.Get("page") != strconv.Itoa(link.Page) {
+			t.Errorf("page link %q lost search state", link.URL)
+		}
+		if link.Current {
+			current++
+		}
+		gap = gap || link.GapAfter
+	}
+	if current != 1 || !gap {
+		t.Fatalf("current-page count/gap = %d/%t, want one current page and an ellipsis gap", current, gap)
 	}
 }
 
@@ -74,7 +103,7 @@ func TestValidateHomepageSections(t *testing.T) {
 	if err := validateHomepageSections(valid); err != nil {
 		t.Fatalf("valid homepage section rejected: %v", err)
 	}
-	if err := validateHomepageSections([]model.HomepageSection{{ID: "search", Component: "man-page-search"}}); err != nil {
+	if err := validateHomepageSections([]model.HomepageSection{{ID: "search", Component: "search-form"}}); err != nil {
 		t.Fatalf("valid functional homepage section rejected: %v", err)
 	}
 	for name, sections := range map[string][]model.HomepageSection{
@@ -85,7 +114,7 @@ func TestValidateHomepageSections(t *testing.T) {
 		"unsafe URL":             {{ID: "start", Items: []model.HomepageItem{{ID: "browse", URL: "//evil.example/path"}}}},
 		"non-HTTPS external URL": {{ID: "start", Items: []model.HomepageItem{{ID: "browse", URL: "http://example.com/path"}}}},
 		"unknown component":      {{ID: "search", Component: "unknown"}},
-		"component and items":    {{ID: "search", Component: "man-page-search", Items: []model.HomepageItem{{ID: "browse", Label: "Browse", URL: "/browse"}}}},
+		"component and items":    {{ID: "search", Component: "search-form", Items: []model.HomepageItem{{ID: "browse", Label: "Browse", URL: "/browse"}}}},
 		"missing item label":     {{ID: "start", Items: []model.HomepageItem{{ID: "browse", URL: "/browse"}}}},
 	} {
 		t.Run(name, func(t *testing.T) {

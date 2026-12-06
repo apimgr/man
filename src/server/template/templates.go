@@ -2,6 +2,8 @@
 package template
 
 import (
+	"bytes"
+	"crypto/rand"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -9,30 +11,45 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 
 	"github.com/casapps/casman/src/common/httputil"
 	"github.com/casapps/casman/src/common/i18n"
+	"github.com/casapps/casman/src/common/submitid"
 	"github.com/casapps/casman/src/config"
 	"github.com/casapps/casman/src/server/model"
 	"github.com/casapps/casman/src/server/requestinfo"
 )
 
 var titleCaser = cases.Title(language.Und)
+var postFormTag = regexp.MustCompile(`(?is)<form\b[^>]*>`)
+var postFormMethod = regexp.MustCompile(`(?i)\bmethod\s*=\s*(?:"post"|'post'|post\b)`)
+var postFormNoSubmitID = regexp.MustCompile(`(?i)\bdata-no-submit-id(?:\s*=\s*(?:"true"|'true'|true\b))?`)
+var submitControlTag = regexp.MustCompile(`(?is)<(?:button|input)\b[^>]*>`)
+var submitControlType = regexp.MustCompile(`(?i)\btype\s*=\s*(?:"submit"|'submit'|submit\b)`)
+var submitControlLoading = regexp.MustCompile(`(?i)\bdata-loading-text\s*=`)
+var htmlLanguage = regexp.MustCompile(`(?i)<html\b[^>]*\blang\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 
 //go:embed *.html
 var templateFS embed.FS
 
 // Templates holds all parsed templates.
 type Templates struct {
-	templates *htmltemplate.Template
+	templates    *htmltemplate.Template
+	submitSecret []byte
 }
 
 // New creates a new Templates instance.
 func New() (*Templates, error) {
+	submitSecret := make([]byte, 32)
+	if _, err := rand.Read(submitSecret); err != nil {
+		return nil, fmt.Errorf("generate template submit-ID key: %w", err)
+	}
 	funcMap := htmltemplate.FuncMap{
 		"lower":    strings.ToLower,
 		"upper":    strings.ToUpper,
@@ -85,7 +102,17 @@ func New() (*Templates, error) {
 		return nil, err
 	}
 
-	return &Templates{templates: t}, nil
+	return &Templates{templates: t, submitSecret: submitSecret}, nil
+}
+
+// SetSubmitSigningSecret replaces the temporary template key with the
+// deployment key stored in the application database.
+func (t *Templates) SetSubmitSigningSecret(secret []byte) error {
+	if len(secret) != 32 {
+		return fmt.Errorf("submit-ID signing key must be 32 bytes")
+	}
+	t.submitSecret = append(t.submitSecret[:0], secret...)
+	return nil
 }
 
 // Render renders a template to the writer.
@@ -128,8 +155,77 @@ func (t *Templates) RenderWithBaseURL(w io.Writer, name string, data interface{}
 		return err
 	}
 
-	// Execute the base template which includes the content
-	return tmpl.ExecuteTemplate(w, "base", data)
+	// Render first so every POST form receives its own no-JavaScript replay key.
+	var rendered bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&rendered, "base", data); err != nil {
+		return err
+	}
+	withSubmitIDs, err := injectSubmitIDs(rendered.Bytes(), t.submitSecret)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(withSubmitIDs)
+	return err
+}
+
+func injectSubmitIDs(document []byte, secret []byte) ([]byte, error) {
+	var generationErr error
+	result := postFormTag.ReplaceAllFunc(document, func(tag []byte) []byte {
+		if !postFormMethod.Match(tag) || postFormNoSubmitID.Match(tag) {
+			return tag
+		}
+		id, err := submitid.Issue(secret, time.Now().UTC())
+		if err != nil {
+			generationErr = fmt.Errorf("generate form submit ID: %w", err)
+			return tag
+		}
+		field := []byte(`<input type="hidden" name="submit_id" value="` + id + `">`)
+		return append(append(append([]byte(nil), tag...), field...), '\n')
+	})
+	if generationErr != nil {
+		return nil, generationErr
+	}
+	language := "en"
+	if matches := htmlLanguage.FindSubmatch(result); len(matches) == 3 {
+		if len(matches[1]) > 0 {
+			language = string(matches[1])
+		} else if len(matches[2]) > 0 {
+			language = string(matches[2])
+		}
+	}
+	loadingText := htmltemplate.HTMLEscapeString(i18n.Translate(language, "common.loading"))
+	result = submitControlTag.ReplaceAllFunc(result, func(tag []byte) []byte {
+		if !submitControlType.Match(tag) || submitControlLoading.Match(tag) {
+			return tag
+		}
+		end := len(tag) - 1
+		if end > 0 && tag[end-1] == '/' {
+			end--
+		}
+		updated := make([]byte, 0, len(tag)+len(loadingText)+25)
+		updated = append(updated, tag[:end]...)
+		updated = append(updated, ` data-loading-text="`...)
+		updated = append(updated, loadingText...)
+		updated = append(updated, '"')
+		updated = append(updated, tag[end:]...)
+		return updated
+	})
+	return result, nil
+}
+
+// InjectSubmitIDs adds replay keys and loading labels to rendered HTML forms.
+func InjectSubmitIDs(document []byte) ([]byte, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, fmt.Errorf("generate template submit-ID key: %w", err)
+	}
+	return injectSubmitIDs(document, secret)
+}
+
+// InjectSubmitIDsWithSecret adds signed replay keys using the persistent
+// deployment key.
+func InjectSubmitIDsWithSecret(document, secret []byte) ([]byte, error) {
+	return injectSubmitIDs(document, secret)
 }
 
 func prefixTemplatePath(prefix, value string) string {
@@ -222,10 +318,22 @@ type SearchData struct {
 	Total         int
 	Page          int
 	Limit         int
+	HasPrevious   bool
 	HasMore       bool
+	PreviousURL   string
+	NextURL       string
+	PageLinks     []PageLink
 	Sections      []model.Section
 	Platforms     []model.Platform
 	Version       string
+}
+
+// PageLink describes one numbered result page.
+type PageLink struct {
+	Page     int
+	URL      string
+	Current  bool
+	GapAfter bool
 }
 
 // BrowseData holds data for browse page.
@@ -722,6 +830,7 @@ type SEOData struct {
 	VerificationTags              []SEOVerificationTag
 	JSONLD                        htmltemplate.JS
 	NoIndex                       bool
+	SubmitExpired                 bool
 }
 
 type AnnouncementBanner struct {

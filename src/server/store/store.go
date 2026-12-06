@@ -1564,6 +1564,20 @@ func (db *DB) initSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_api_tokens_owner ON api_tokens(owner_id);
 	CREATE INDEX IF NOT EXISTS idx_api_tokens_active ON api_tokens(revoked_at) WHERE revoked_at IS NULL;
 
+	CREATE TABLE IF NOT EXISTS form_submit_results (
+		session_hash TEXT NOT NULL,
+		submit_id TEXT NOT NULL,
+		target TEXT NOT NULL,
+		state TEXT NOT NULL CHECK (state IN ('in_flight', 'complete')),
+		status INTEGER NOT NULL DEFAULT 0,
+		headers TEXT NOT NULL DEFAULT '{}',
+		body BLOB NOT NULL DEFAULT X'',
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		PRIMARY KEY (session_hash, submit_id)
+	);
+	CREATE INDEX IF NOT EXISTS idx_form_submit_results_updated ON form_submit_results(updated_at);
+
 	-- Backups per AI.md PART 22
 	CREATE TABLE IF NOT EXISTS backups (
 		id          INTEGER PRIMARY KEY AUTOINCREMENT,

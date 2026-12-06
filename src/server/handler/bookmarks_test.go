@@ -131,7 +131,7 @@ func TestManageBookmarksRejectsMalformedAndOversizedState(t *testing.T) {
 		}
 	})
 	t.Run("oversized state", func(t *testing.T) {
-		response := postBookmarkForm(h, url.Values{"action": {"clear"}, "bookmarks": {strings.Repeat("x", maxBookmarkTransferBytes+1)}})
+		response := postBookmarkForm(h, url.Values{"action": {"clear"}, "bookmarks": {strings.Repeat("x", MaxBookmarkTransferBytes+1)}})
 		if response.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("oversized bookmark state status = %d, want 413", response.Code)
 		}
@@ -200,7 +200,7 @@ func TestAPIBookmarksDescribesBrowserLocalStorageAndTransferForms(t *testing.T) 
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode bookmark page response: %v", err)
 	}
-	if !body.OK || body.Data.Title == "" || body.Data.Lead == "" || body.Data.Storage != "browser-local" || body.Data.ImportPath != "/server/preferences/bookmarks/import" || body.Data.MaxTransferBytes != maxBookmarkTransferBytes {
+	if !body.OK || body.Data.Title == "" || body.Data.Lead == "" || body.Data.Storage != "browser-local" || body.Data.ImportPath != "/server/preferences/bookmarks/import" || body.Data.MaxTransferBytes != MaxBookmarkTransferBytes {
 		t.Fatalf("bookmark page data = %#v", body)
 	}
 }

@@ -537,6 +537,7 @@ func TestCCPAOptOutUsesCSRFProtectedNoJavaScriptForm(t *testing.T) {
 		t.Fatal("privacy page CSRF cookie and hidden token do not match")
 	}
 	form := url.Values{"choice": {"opt-out"}, "csrf_token": {csrfMatch[1]}}
+	form.Set("submit_id", newSubmitID(t))
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/ccpa", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -560,6 +561,19 @@ func TestCCPAOptOutUsesCSRFProtectedNoJavaScriptForm(t *testing.T) {
 	t.Fatal("CCPA opt-out POST did not set the browser-local opt-out cookie")
 }
 
+func newSubmitID(t *testing.T) string {
+	t.Helper()
+	page := getPage(t, "/server/preferences", "text/html")
+	if page.status != http.StatusOK {
+		t.Fatalf("GET preferences for signed submit ID: status %d", page.status)
+	}
+	match := regexp.MustCompile(`name="submit_id" value="([^"]+)"`).FindStringSubmatch(page.body)
+	if len(match) != 2 {
+		t.Fatal("preferences page omitted a signed submit ID")
+	}
+	return xhtml.UnescapeString(match[1])
+}
+
 func TestCCPAOptInClearsOptOutCookie(t *testing.T) {
 	page := getPage(t, "/server/privacy", "text/html")
 	if page.status != http.StatusOK {
@@ -580,6 +594,7 @@ func TestCCPAOptInClearsOptOutCookie(t *testing.T) {
 		t.Fatal("privacy page CSRF cookie and hidden token do not match")
 	}
 	form := url.Values{"choice": {"opt-in"}, "csrf_token": {csrfMatch[1]}}
+	form.Set("submit_id", newSubmitID(t))
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/ccpa", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -630,7 +645,7 @@ func TestConsentBannerUsesServerPostWithoutJavaScript(t *testing.T) {
 	if privacyCSRFCookie == nil || privacyCSRFCookie.Value != privacyCSRF[1] {
 		t.Fatal("privacy consent form CSRF cookie and hidden token do not match")
 	}
-	fallbackForm := url.Values{"choice": {"save"}, "consent_preferences": {"on"}, "csrf_token": {privacyCSRF[1]}}
+	fallbackForm := url.Values{"choice": {"save"}, "consent_preferences": {"on"}, "csrf_token": {privacyCSRF[1]}, "submit_id": {newSubmitID(t)}}
 	fallbackRequest, err := http.NewRequest(http.MethodPost, baseURL+"/server/consent", strings.NewReader(fallbackForm.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -675,7 +690,7 @@ func TestConsentBannerUsesServerPostWithoutJavaScript(t *testing.T) {
 	if csrfCookie == nil || csrfCookie.Value != csrfMatch[1] {
 		t.Fatal("consent banner CSRF cookie and hidden token do not match")
 	}
-	form := url.Values{"choice": {"accept"}, "csrf_token": {csrfMatch[1]}}
+	form := url.Values{"choice": {"accept"}, "csrf_token": {csrfMatch[1]}, "submit_id": {newSubmitID(t)}}
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/consent", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -1057,6 +1072,82 @@ func TestPWAInstallActionLivesOnlyOnHelpAndUsesStaticGuidance(t *testing.T) {
 		t.Fatalf("static install instructions are available without JavaScript = %t, err=%v", noScriptGuidance, err)
 	}
 }
+
+func TestPOSTFormSubmitIsBusyOnceAndCanRetryAfterAJAX(t *testing.T) {
+	ctx, cancel := newBrowser(t, false)
+	defer cancel()
+	if err := chromedp.Do(ctx, chromedp.Navigate(browserURL+"/")); err != nil {
+		t.Fatalf("navigate to home page: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Sleep(200*time.Millisecond)); err != nil {
+		t.Fatalf("wait for page scripts: %v", err)
+	}
+	state, err := chromedp.Run(ctx, chromedp.Evaluate[map[string]bool](`(() => {
+		const form = document.querySelector('.theme-toggle-form');
+		const button = form?.querySelector('button[type="submit"]');
+		const script = document.querySelector('script[data-loading-text]');
+		if (!form || !button || !script) return { found: false };
+		let finish;
+		let requests = 0;
+		window.fetch = () => {
+			requests++;
+			return new Promise(resolve => { finish = resolve; });
+		};
+		form.requestSubmit(button);
+		const firstBusy = form.dataset.submitting === 'true' &&
+			button.getAttribute('aria-busy') === 'true' &&
+			button.getAttribute('aria-disabled') === 'true' &&
+			!button.disabled && button.textContent === script.dataset.loadingText;
+		form.requestSubmit(button);
+		const duplicateBlocked = requests === 1;
+		finish(new Response(null, { status: 204 }));
+		return new Promise(resolve => window.setTimeout(() => resolve({
+			found: true,
+			firstBusy,
+			duplicateBlocked,
+			retryReady: !form.dataset.submitting && !button.hasAttribute('aria-busy') && !button.disabled
+		}), 50));
+	})()`))
+	if err != nil {
+		t.Fatalf("evaluate submit button behavior: %v", err)
+	}
+	for key, valid := range state {
+		if !valid {
+			t.Errorf("submit button state %q = false", key)
+		}
+	}
+	fallbackBusy, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+		const form = document.querySelector('#cookie-consent form[action]');
+		const button = form?.querySelector('[type="submit"]');
+		if (!form || !button) return Promise.resolve(false);
+		let nativeSubmit = false;
+		window.fetch = () => ({ then: () => ({ catch: callback => callback() }) });
+		form.submit = function() { nativeSubmit = true; };
+		form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+		return nativeSubmit && form.dataset.submitting === 'true' && button.getAttribute('aria-busy') === 'true';
+	})()`))
+	if err != nil || !fallbackBusy {
+		t.Errorf("consent native fallback preserves its busy state: got %t, err=%v", fallbackBusy, err)
+	}
+	inputState, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+		const form = document.createElement('form');
+		form.method = 'post';
+		const input = document.createElement('input');
+		input.type = 'submit';
+		input.name = 'choice';
+		input.value = 'confirm';
+		form.append(input);
+		document.body.append(form);
+		form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+		const label = input.nextElementSibling;
+		return input.value === 'confirm' && input.getAttribute('aria-busy') === 'true' &&
+			label?.classList.contains('text-muted') && label.textContent.length > 0;
+	})()`))
+	if err != nil || !inputState {
+		t.Errorf("input submit shows busy text without changing its submitted value: got %t, err=%v", inputState, err)
+	}
+}
+
 func TestDebugComponentGalleryThemesAndDirections(t *testing.T) {
 	ctx, cancel := newBrowser(t, false)
 	defer cancel()
@@ -1396,7 +1487,8 @@ func TestDebugComponentGalleryThemesAndDirections(t *testing.T) {
 		'.alert-info', '.alert-success', '.alert-warning', '.alert-error', '.toast-success', '.toast-info', '.toast-warning', '.toast-error.toast-removing',
 		'.modal', '#gallery-popover:popover-open', '.table-wrapper', '.data-table-sm', 'th[aria-sort]', '.nav-links .nav-link[aria-current="page"]', '.nav-checkbox:checked',
 		'.site-header', '.site-footer', '.hub-link', '.info-list', '.empty-state-lg', '.empty-state-xl', '.site-banner-info', '.site-banner-warning', '.site-banner-error', '.site-banner-success', '.icon-sm', '.icon-lg', '.icon-xl',
-		'.cookie-banner', '.cookie-banner-content', '.cookie-message', '.cookie-buttons', '.policy-link', '.cookie-buttons .btn-secondary.btn-sm', '.cookie-buttons .btn-primary.btn-sm', '.man-page-search',
+		'.cookie-banner', '.cookie-banner-content', '.cookie-message', '.cookie-buttons', '.policy-link', '.cookie-buttons .btn-secondary.btn-sm', '.cookie-buttons .btn-primary.btn-sm',
+		'.search-form', '.search-form-row', '.filter-bar', '.filter-bar-field', '.result-list', '.result-list--grid', '.result-item', '.result-title', '.result-meta', '.result-desc', '.result-actions', '.pagination', '.pagination-link[aria-current="page"]', '.pagination-link[aria-disabled="true"]', '.tag-list', '.tag', '.tag-meta', '.tag-remove', '.stat', '.stat-label', '.stat-value', '.progress[value]', '.progress:not([value])',
 		'.status-ok', '.status-warning', '.status-error', '.status-banner', '.status-text', '.spinner',
 		'.code-block', '.copy-btn[data-js-copy]', '.copy-icon', '.copy-text', '.copy-value', '.long-string', '.onion-address', '.i2p-address', '.monospace-data', '.ip-address', '.api-token', '.hash',
 		'.stats-grid', '.feature-list', '.feature-enabled', '.feature-disabled', '.node-list',
@@ -1835,6 +1927,9 @@ func TestPreferenceSyncFormRoundTripAndConsentGate(t *testing.T) {
 	}
 	post := func(client *http.Client, path string, values url.Values) string {
 		t.Helper()
+		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
+			values.Set("submit_id", newSubmitID(t))
+		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -1977,6 +2072,9 @@ func TestOwnerTokenNoJavaScriptFormLifecycle(t *testing.T) {
 	}
 	post := func(client *http.Client, origin *url.URL, path string, values url.Values) string {
 		t.Helper()
+		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
+			values.Set("submit_id", newSubmitID(t))
+		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -2446,7 +2544,7 @@ func TestNoJavaScriptSearchAndPreferences(t *testing.T) {
 		t.Fatalf("no-JS search navigation: %v", err)
 	}
 	search := getPage(t, "/search?q=ls", "text/html")
-	if search.status != http.StatusOK || !strings.Contains(search.body, "ls") || !strings.Contains(search.body, `class="search-results"`) {
+	if search.status != http.StatusOK || !strings.Contains(search.body, "ls") || !strings.Contains(search.body, `class="result-list"`) {
 		t.Fatalf("no-JS search response did not include results: status=%d", search.status)
 	}
 	if err := chromedp.Do(ctx, chromedp.Navigate(browserURL+"/man/ls")); err != nil {
@@ -2561,6 +2659,7 @@ func TestNoJavaScriptSearchAndPreferences(t *testing.T) {
 		t.Fatal("no-JS preferences response is missing the CSRF cookie")
 	}
 	form := url.Values{"csrf_token": {csrfToken}, "theme": {"light"}}
+	form.Set("submit_id", newSubmitID(t))
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/preferences", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -2590,6 +2689,7 @@ func TestNoJavaScriptSearchAndPreferences(t *testing.T) {
 		t.Fatalf("preferences POST without a CSRF token status = %d, want 403", failureResponse.StatusCode)
 	}
 	resetForm := url.Values{"csrf_token": {csrfToken}, "action": {"reset"}}
+	resetForm.Set("submit_id", newSubmitID(t))
 	resetRequest, err := http.NewRequest(http.MethodPost, baseURL+"/server/preferences", strings.NewReader(resetForm.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -2842,7 +2942,7 @@ func TestFullBrowserAssetsThemeAndResponsiveLayout(t *testing.T) {
 		{name: "enter query", action: chromedp.SetValue(`[data-js-search-form] input[name="q"]`, "ls")},
 		{name: "wait for autocomplete", action: chromedp.WaitVisible("[data-js-autocomplete-item]")},
 		{name: "submit query", action: chromedp.Click(`[data-js-search-form] button[type="submit"]`)},
-		{name: "wait for results", action: chromedp.WaitVisible(".search-results")},
+		{name: "wait for results", action: chromedp.WaitVisible(".result-list")},
 	} {
 		stepCtx, stepCancel := context.WithTimeout(ctx, 25*time.Second)
 		_, err := chromedp.Run(stepCtx, step.action)
@@ -3170,6 +3270,9 @@ func TestNoJavaScriptContactFormCompletesHoneypotReview(t *testing.T) {
 	}
 	post := func(values url.Values) string {
 		t.Helper()
+		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
+			values.Set("submit_id", newSubmitID(t))
+		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/server/contact", strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -3199,6 +3302,9 @@ func TestNoJavaScriptContactFormCompletesHoneypotReview(t *testing.T) {
 			t.Fatalf("contact form omitted %q", name)
 		}
 	}
+	if formInputs["submit_id"] != "" {
+		t.Fatal("non-committing contact review step unexpectedly has a submit ID")
+	}
 	answer, ok := captchaAnswerFromHTML(formHTML)
 	if !ok {
 		t.Fatal("contact form did not render a solvable arithmetic CAPTCHA")
@@ -3224,7 +3330,7 @@ func TestNoJavaScriptContactFormCompletesHoneypotReview(t *testing.T) {
 		t.Fatalf("valid report did not render its review step: %s", reviewHTML[:min(len(reviewHTML), 500)])
 	}
 	reviewInputs := parseInputs(reviewHTML)
-	for _, name := range []string{"csrf_token", "form_token", "review_token", "step", "type", "name", "email", "request_kind", "subject", "message"} {
+	for _, name := range []string{"csrf_token", "submit_id", "form_token", "review_token", "step", "type", "name", "email", "request_kind", "subject", "message"} {
 		if reviewInputs[name] == "" {
 			t.Fatalf("review form omitted %q", name)
 		}
@@ -3276,6 +3382,9 @@ func TestSecurityContactBrowserFlowCompletesReviewWithoutLeakingReport(t *testin
 	}
 	post := func(values url.Values) (int, string) {
 		t.Helper()
+		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
+			values.Set("submit_id", newSubmitID(t))
+		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/server/contact", strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -3564,6 +3673,9 @@ func TestNoJavaScriptContactFormReportsDeliveryFailure(t *testing.T) {
 	}
 	post := func(values url.Values) (int, string) {
 		t.Helper()
+		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
+			values.Set("submit_id", newSubmitID(t))
+		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/server/contact", strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -3616,6 +3728,7 @@ func TestNoJavaScriptContactFormReportsDeliveryFailure(t *testing.T) {
 		t.Fatalf("valid request did not reach review: status=%d body=%s", status, reviewHTML[:min(len(reviewHTML), 500)])
 	}
 	form.Set("csrf_token", value(reviewHTML, "csrf_token"))
+	form.Set("submit_id", value(reviewHTML, "submit_id"))
 	form.Set("form_token", value(reviewHTML, "form_token"))
 	form.Set("review_token", value(reviewHTML, "review_token"))
 	form.Set("step", "confirm")
@@ -3791,6 +3904,9 @@ func TestBookmarkImportMultipartHTTPFlow(t *testing.T) {
 		if _, err := io.WriteString(file, payload); err != nil {
 			t.Fatalf("write multipart bookmark file: %v", err)
 		}
+		if err := writer.WriteField("submit_id", newSubmitID(t)); err != nil {
+			t.Fatalf("write bookmark submit ID: %v", err)
+		}
 		if err := writer.Close(); err != nil {
 			t.Fatalf("close multipart request: %v", err)
 		}
@@ -3866,6 +3982,7 @@ func TestBookmarkImportMultipartHTTPFlow(t *testing.T) {
 	t.Run("edits a client file through a CSRF-protected form", func(t *testing.T) {
 		form := url.Values{
 			"csrf_token": {csrfToken},
+			"submit_id":  {newSubmitID(t)},
 			"action":     {"add"},
 			"name":       {"ls"},
 			"section":    {"1"},

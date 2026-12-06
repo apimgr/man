@@ -14,7 +14,7 @@ casman is a self-contained man page application with an embedded collection of 6
 - **Current Sources** - Linux man-pages, GNU coreutils, systemd, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD; additional IDEA.md source families are being reviewed before import
 - **Sections** - Browse sections and platform availability present in the current catalog
 - **Multiple Formats** - HTML, plain text, Markdown, JSON, raw source
-- **Search** - Full-text search with autocomplete and filters
+- **Search** - Full-text search with autocomplete, section/platform filters, and server-rendered numbered pages
 - **Compare** - Side-by-side comparison across platforms
 - **TLDR Summaries** - Auto-generated concise examples
 - **Whatis/Apropos** - Traditional man page utilities

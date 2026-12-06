@@ -363,7 +363,7 @@ along with GraphQL type, field, and argument descriptions, use that language too
 - **Grouped by relevance**: Exact name match → partial name → content match
 - **Snippets**: Show matching context with highlighted terms
 - **Metadata shown**: Section, OS, short description
-- **Pagination**: 25 results per page, infinite scroll option
+- **Pagination**: 20 results per page with numbered links that preserve filters
 - **Sort options**: Relevance, name (A-Z), section, OS
 
 ### Autocomplete Dropdown

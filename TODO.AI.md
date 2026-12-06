@@ -6,12 +6,6 @@ coverage before synchronizing the sitemap and user documentation.
 
 ## High (P1)
 
-- [ ] Complete PART 16 submit behavior's full prescribed `make test` gate. The
-  changed server, template, and handler packages, relevant browser E2E flows,
-  and repository lint pass; the full gate exceeded its 600-second deadline
-  before finishing. Rerun the full gate with an appropriate bounded deadline
-  before committing this work.
-
 - [ ] Finish PART 8 startup sequencing across every entry path. The CLI now
   freezes paths, prepares root-owned directories and private modes before the
   early config peek, daemonizes before binding, binds privileged HTTP sockets,

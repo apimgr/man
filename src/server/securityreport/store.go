@@ -207,7 +207,8 @@ func (s *Store) InstallationSecretState(now time.Time) ([]byte, []byte, time.Tim
 	return current, previous, until, nil
 }
 
-func (s *Store) appSecretBytes(name string) ([]byte, error) {
+// AppSecretBytes returns one validated generated application secret.
+func (s *Store) AppSecretBytes(name string) ([]byte, error) {
 	var encoded string
 	if err := s.db.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, name).Scan(&encoded); err != nil {
 		return nil, err
@@ -217,6 +218,10 @@ func (s *Store) appSecretBytes(name string) ([]byte, error) {
 		return nil, fmt.Errorf("stored %s is invalid", name)
 	}
 	return value, nil
+}
+
+func (s *Store) appSecretBytes(name string) ([]byte, error) {
+	return s.AppSecretBytes(name)
 }
 
 // RotateInstallationSecret stores the old HMAC secret for its seven-day grace
@@ -677,22 +682,28 @@ func openDatabase(db *store.DB, legacy map[string]string, owned bool) (*Store, [
 		return nil, nil, fmt.Errorf("migrate app secret timestamps: %w", err)
 	}
 	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		if owned {
-			_ = db.Close()
+	generated := make(map[string]string, 3)
+	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			if owned {
+				_ = db.Close()
+			}
+			return nil, nil, fmt.Errorf("generate application secret %s: %w", name, err)
 		}
-		return nil, nil, fmt.Errorf("generate installation secret: %w", err)
+		generated[name] = base64.StdEncoding.EncodeToString(secret)
 	}
-	encoded := base64.StdEncoding.EncodeToString(secret)
+	encoded := generated["installation_secret"]
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
 		for name, value := range legacy {
 			if _, err := tx.Exec(`INSERT INTO app_secrets(name, value, updated_at) VALUES(?, ?, ?) ON CONFLICT(name) DO NOTHING`, name, value, updatedAt); err != nil {
 				return fmt.Errorf("import legacy app secret %s: %w", name, err)
 			}
 		}
-		if _, err := tx.Exec(`INSERT INTO app_secrets(name, value, updated_at) VALUES('installation_secret', ?, ?) ON CONFLICT(name) DO NOTHING`, encoded, updatedAt); err != nil {
-			return fmt.Errorf("persist installation secret: %w", err)
+		for name, value := range generated {
+			if _, err := tx.Exec(`INSERT INTO app_secrets(name, value, updated_at) VALUES(?, ?, ?) ON CONFLICT(name) DO NOTHING`, name, value, updatedAt); err != nil {
+				return fmt.Errorf("persist application secret %s: %w", name, err)
+			}
 		}
 		return tx.QueryRow(`SELECT value FROM app_secrets WHERE name='installation_secret'`).Scan(&encoded)
 	}); err != nil {

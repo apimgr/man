@@ -86,6 +86,7 @@ type Server struct {
 	securityDB                    *securityreport.Store
 	healthMonitor                 *notify.HealthMonitor
 	rateLimiter                   *RateLimiter
+	submissions                   *submitRegistry
 	cache                         *cache.Cache
 	secret                        *secret.Vault
 	sslVault                      *ssl.Vault
@@ -258,6 +259,9 @@ func (s *Server) initializeSecurityReports(cfg *config.Config) error {
 		s.rateLimiter.SetIdentityKey(installationSecret)
 	}
 	s.securityDB = reports
+	if err := s.configureSubmissionSigning(reports); err != nil {
+		return err
+	}
 	if err := securityreport.RecoverInstallationSecretRotation(cfg.Paths.ConfigDir, installationSecret); err != nil {
 		return fmt.Errorf("recover installation secret rotation: %w", err)
 	}
@@ -291,6 +295,21 @@ func (s *Server) initializeSecurityReports(cfg *config.Config) error {
 	return nil
 }
 
+func (s *Server) configureSubmissionSigning(reports *securityreport.Store) error {
+	if s.submissions == nil {
+		s.submissions = newSubmitRegistry()
+	}
+	key, err := reports.AppSecretBytes("csrf_token_secret")
+	if err != nil {
+		return fmt.Errorf("load submit-ID signing key: %w", err)
+	}
+	s.submissions.configure(s.handlers.Database(), key)
+	if err := s.handlers.SetSubmitSigningSecret(key); err != nil {
+		return fmt.Errorf("configure submit-ID signing key: %w", err)
+	}
+	return nil
+}
+
 // New creates a new Server instance.
 func New(cfg *config.Config, version, commitID, buildDate string) (*Server, error) {
 	return NewWithStartup(cfg, version, commitID, buildDate, nil)
@@ -318,6 +337,7 @@ func NewWithStartup(cfg *config.Config, version, commitID, buildDate string, sta
 		buildDate:     buildDate,
 		startup:       startup,
 		updateRestart: make(chan struct{}),
+		submissions:   newSubmitRegistry(),
 	}
 	s.trustedProxies = NewTrustedProxyManager(cfg.Server.TrustedProxies, cfg.Server.Address)
 	if err := s.trustedProxies.Refresh(context.Background()); err != nil {
@@ -748,6 +768,10 @@ func NewWithStartup(cfg *config.Config, version, commitID, buildDate string, sta
 				s.rateLimiter.SetIdentityKey(installationSecret)
 			}
 			s.securityDB = reports
+			if err := s.configureSubmissionSigning(reports); err != nil {
+				_ = s.Close()
+				return nil, err
+			}
 			if err := securityreport.RecoverInstallationSecretRotation(cfg.Paths.ConfigDir, installationSecret); err != nil {
 				_ = s.Close()
 				return nil, fmt.Errorf("recover installation secret rotation: %w", err)
@@ -2183,7 +2207,11 @@ func (s *Server) registerScheduledTasks() {
 		if s.securityDB == nil {
 			return nil
 		}
-		return s.securityDB.CleanupCaptchas(time.Now().UTC())
+		now := time.Now().UTC()
+		if _, err := s.handlers.Database().DeleteExpiredFormSubmissions(ctx, now.Add(-24*time.Hour)); err != nil {
+			return err
+		}
+		return s.securityDB.CleanupCaptchas(now)
 	})
 	s.scheduler.AddTask("ip_block_cleanup", "@every 1m", true, func(ctx context.Context) error {
 		if s.ipBlocks == nil {
@@ -3147,6 +3175,7 @@ func (s *Server) setupRouter() *chi.Mux {
 		},
 	))
 	r.Use(CSRFMiddlewareWithConfigProvider(h.ConfigSnapshot, s.logManager))
+	r.Use(s.submissions.Middleware)
 	r.Use(h.OwnerTokenCookieMiddleware)
 
 	if debugEndpointsEnabled(s.cfg) {

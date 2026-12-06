@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/casapps/casman/src/common/i18n"
 	"github.com/casapps/casman/src/config"
 	"github.com/casapps/casman/src/server/model"
+	"github.com/casapps/casman/src/server/template"
 )
 
 func homepageData(language string) (model.HomepageData, error) {
@@ -17,10 +19,8 @@ func homepageData(language string) (model.HomepageData, error) {
 		Description: i18n.Translate(language, "homepage.description"),
 		Actions:     []model.HomepageAction{},
 		Sections: []model.HomepageSection{{
-			ID:          "search",
-			Title:       i18n.Translate(language, "homepage.sections.search.title"),
-			Description: i18n.Translate(language, "homepage.sections.search.description"),
-			Component:   "man-page-search",
+			ID:        "search",
+			Component: "search-form",
 		}},
 	}
 	if err := validateHomepageData(data); err != nil {
@@ -57,7 +57,7 @@ func validateHomepageSections(sections []model.HomepageSection) error {
 		}
 		sectionIDs[section.ID] = struct{}{}
 		if section.Component != "" {
-			if section.Component != "man-page-search" || len(section.Items) != 0 {
+			if section.Component != "search-form" || len(section.Items) != 0 {
 				return fmt.Errorf("invalid homepage component %q", section.Component)
 			}
 		}
@@ -100,6 +100,54 @@ func validHomepageURL(value string) bool {
 	}
 	return parsed.Scheme == "" && parsed.Host == "" && parsed.Opaque == "" &&
 		strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") && !strings.Contains(value, "\\")
+}
+
+func searchPageLinks(query url.Values, current, total int) []template.PageLink {
+	const maxLinks = 7
+	if total < 1 {
+		return nil
+	}
+	current = min(max(current, 1), total)
+	pages := make([]int, 0, maxLinks)
+	switch {
+	case total <= maxLinks:
+		for page := 1; page <= total; page++ {
+			pages = append(pages, page)
+		}
+	case current <= 4:
+		for page := 1; page <= maxLinks-1; page++ {
+			pages = append(pages, page)
+		}
+		pages = append(pages, total)
+	case current >= total-3:
+		pages = append(pages, 1)
+		for page := total - maxLinks + 2; page <= total; page++ {
+			pages = append(pages, page)
+		}
+	default:
+		pages = append(pages, 1)
+		for page := current - 2; page <= current+2; page++ {
+			pages = append(pages, page)
+		}
+		pages = append(pages, total)
+	}
+	links := make([]template.PageLink, 0, len(pages))
+	for index, page := range pages {
+		links = append(links, template.PageLink{
+			Page: page, URL: searchPageURL(query, page), Current: page == current,
+			GapAfter: index+1 < len(pages) && pages[index+1]-page > 1,
+		})
+	}
+	return links
+}
+
+func searchPageURL(query url.Values, page int) string {
+	values := make(url.Values, len(query)+1)
+	for key, items := range query {
+		values[key] = append([]string(nil), items...)
+	}
+	values.Set("page", strconv.Itoa(page))
+	return "/search?" + values.Encode()
 }
 
 // APIHomepage returns the validated localized data rendered by the home page.
