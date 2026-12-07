@@ -243,11 +243,7 @@ func (s *Server) debugComponents(w http.ResponseWriter, r *http.Request) {
 </div></section>
 %s
 </main><script defer src="/static/js/app.js"></script></body></html>`, theme, theme, direction, renderGalleryControlMatrix())
-	page, err := template.InjectSubmitIDsWithSecret([]byte(markup), s.submissions.signingSecret())
-	if err != nil {
-		http.Error(w, "Unable to render component gallery", http.StatusInternalServerError)
-		return
-	}
+	page := template.AddSubmitLoadingLabels([]byte(markup))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(page)
 }

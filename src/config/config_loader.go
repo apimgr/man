@@ -369,7 +369,7 @@ func migrateLegacySchedulerSchedules(values map[string]interface{}) bool {
 		"ssl_renewal": {}, "geoip_update": {}, "blocklist_update": {},
 		"cve_update": {}, "update_check": {}, "token_cleanup": {},
 		"keyserver_retry": {}, "log_rotation": {}, "backup_daily": {},
-		"backup_hourly": {}, "healthcheck_self": {}, "tor_health": {},
+		"backup_hourly": {}, "healthcheck_self": {}, "public_ip_refresh": {}, "tor_health": {},
 		"database_check": {}, "disk_check": {},
 	}
 	changed := false
@@ -412,20 +412,21 @@ func migrateSchedulerTasks(values map[string]interface{}) bool {
 	}
 	allowed := map[string]struct{}{"enabled": {}, "schedule": {}, "retry_on_fail": {}, "retry_delay": {}}
 	defaults := map[string]map[string]interface{}{
-		"ssl_renewal":      {"enabled": true, "schedule": "0 3 * * *"},
-		"geoip_update":     {"enabled": true, "schedule": "0 3 * * 0"},
-		"blocklist_update": {"enabled": true, "schedule": "0 4 * * *", "retry_on_fail": true, "retry_delay": "1h"},
-		"cve_update":       {"enabled": true, "schedule": "0 5 * * *", "retry_on_fail": true, "retry_delay": "1h"},
-		"update_check":     {"enabled": true, "schedule": "0 6 * * *"},
-		"token_cleanup":    {"enabled": true, "schedule": "@every 15m"},
-		"keyserver_retry":  {"enabled": true, "schedule": "@every 15m"},
-		"log_rotation":     {"enabled": true, "schedule": "0 0 * * *"},
-		"backup_daily":     {"enabled": true, "schedule": "0 2 * * *"},
-		"backup_hourly":    {"enabled": false, "schedule": "@hourly"},
-		"healthcheck_self": {"enabled": true, "schedule": "@every 5m"},
-		"tor_health":       {"enabled": true, "schedule": "@every 10m"},
-		"database_check":   {"enabled": true, "schedule": "@every 1m"},
-		"disk_check":       {"enabled": true, "schedule": "@every 5m"},
+		"ssl_renewal":       {"enabled": true, "schedule": "0 3 * * *"},
+		"geoip_update":      {"enabled": true, "schedule": "0 3 * * 0"},
+		"blocklist_update":  {"enabled": true, "schedule": "0 4 * * *", "retry_on_fail": true, "retry_delay": "1h"},
+		"cve_update":        {"enabled": true, "schedule": "0 5 * * *", "retry_on_fail": true, "retry_delay": "1h"},
+		"update_check":      {"enabled": true, "schedule": "0 6 * * *"},
+		"token_cleanup":     {"enabled": true, "schedule": "@every 15m"},
+		"keyserver_retry":   {"enabled": true, "schedule": "@every 15m"},
+		"log_rotation":      {"enabled": true, "schedule": "0 0 * * *"},
+		"backup_daily":      {"enabled": true, "schedule": "0 2 * * *"},
+		"backup_hourly":     {"enabled": false, "schedule": "@hourly"},
+		"healthcheck_self":  {"enabled": true, "schedule": "@every 5m"},
+		"public_ip_refresh": {"enabled": true, "schedule": "@every 12h"},
+		"tor_health":        {"enabled": true, "schedule": "@every 10m"},
+		"database_check":    {"enabled": true, "schedule": "@every 1m"},
+		"disk_check":        {"enabled": true, "schedule": "@every 5m"},
 	}
 	changed := false
 	for taskName, rawTask := range taskMap {

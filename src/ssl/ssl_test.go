@@ -109,7 +109,7 @@ func TestGetAllDomains_Empty(t *testing.T) {
 }
 
 func TestGetAllDomains_Multiple(t *testing.T) {
-	t.Setenv("DOMAIN", "a.example.com, b.example.com,c.example.com")
+	t.Setenv("DOMAIN", "https://A.example.com/path, b.example.com:8443,c.example.com.")
 	got := GetAllDomains()
 	want := []string{"a.example.com", "b.example.com", "c.example.com"}
 	if len(got) != len(want) {
@@ -119,6 +119,30 @@ func TestGetAllDomains_Multiple(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("got[%d] = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+func TestNormalizeDomainEntry(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"https://MyApp.com/", "myapp.com"},
+		{"http://myapp.com:8080/path?x=1#top", "myapp.com"},
+		{"MyApp.com.", "myapp.com"},
+		{"myapp.com:8080/path", "myapp.com"},
+		{"[2001:db8::1]:443", "2001:db8::1"},
+		{"ftp://myapp.com", ""},
+		{"https://user@myapp.com", ""},
+	} {
+		if got := NormalizeDomainEntry(test.input); got != test.want {
+			t.Errorf("NormalizeDomainEntry(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func TestGetAllDomainsCollapsesNormalizedDuplicates(t *testing.T) {
+	t.Setenv("DOMAIN", "https://Example.com/path,example.com.,EXAMPLE.COM:443")
+	got := GetAllDomains()
+	if len(got) != 1 || got[0] != "example.com" {
+		t.Fatalf("GetAllDomains() = %#v, want one normalized host", got)
 	}
 }
 
@@ -237,9 +261,8 @@ func TestServeTLSOnListenerStartsAndShutsDown(t *testing.T) {
 	}
 }
 
-func TestGetGlobalIPv6AndIPv4_NoPanic(t *testing.T) {
+func TestGetGlobalIPv6_NoPanic(t *testing.T) {
 	// These depend on the host's network interfaces; just ensure they
 	// run without panicking and return a valid (possibly empty) string.
 	_ = getGlobalIPv6()
-	_ = getGlobalIPv4()
 }

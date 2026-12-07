@@ -2129,10 +2129,10 @@ func TestServerRenderedThemeAndHTMLCachePolicy(t *testing.T) {
 	conditionalResponse := httptest.NewRecorder()
 	h.Home(conditionalResponse, conditional)
 	if conditionalResponse.Code != http.StatusOK {
-		t.Errorf("conditional HTML status = %d, want 200 for a page with fresh form replay keys", conditionalResponse.Code)
+		t.Errorf("conditional HTML status = %d, want 200 for a no-store page", conditionalResponse.Code)
 	}
-	if conditionalResponse.Header().Get("ETag") == w.Header().Get("ETag") {
-		t.Error("HTML ETag did not change with the freshly rendered form replay key")
+	if conditionalResponse.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("conditional HTML Cache-Control = %q, want no-store", conditionalResponse.Header().Get("Cache-Control"))
 	}
 }
 

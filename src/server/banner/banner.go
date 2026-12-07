@@ -15,6 +15,7 @@ import (
 	"github.com/casapps/casman/src/common/i18n"
 	"github.com/casapps/casman/src/common/theme"
 	"github.com/casapps/casman/src/paths"
+	"github.com/casapps/casman/src/ssl"
 )
 
 // ServerBannerInfo contains values resolved by the server startup flow.
@@ -36,7 +37,7 @@ type ServerBannerInfo struct {
 
 // ResolveFQDN follows the startup-only FQDN priority order in AI.md.
 func ResolveFQDN() string {
-	if domains := strings.Split(os.Getenv("DOMAIN"), ","); len(domains) > 0 {
+	if domains := ssl.GetAllDomains(); len(domains) > 0 {
 		if value := validDisplayHost(domains[0]); value != "" {
 			return value
 		}
@@ -49,7 +50,7 @@ func ResolveFQDN() string {
 	if value := validDisplayHost(os.Getenv("HOSTNAME")); value != "" {
 		return value
 	}
-	return firstPublicIP()
+	return ssl.GetFQDN(paths.ProjectName)
 }
 
 // PublicURL constructs the public URL without substituting a guessed host.
@@ -303,32 +304,4 @@ func validDisplayHost(value string) string {
 		return ""
 	}
 	return value
-}
-
-func firstPublicIP() string {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	for _, ipv6 := range []bool{true, false} {
-		for _, iface := range interfaces {
-			addresses, err := iface.Addrs()
-			if err != nil {
-				continue
-			}
-			for _, address := range addresses {
-				var ip net.IP
-				switch value := address.(type) {
-				case *net.IPNet:
-					ip = value.IP
-				case *net.IPAddr:
-					ip = value.IP
-				}
-				if ip != nil && (ip.To4() == nil) == ipv6 && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
-					return ip.String()
-				}
-			}
-		}
-	}
-	return ""
 }

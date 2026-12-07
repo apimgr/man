@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -2453,8 +2454,20 @@ func TestCSRF_GenerateToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generateToken: %v", err)
 	}
-	if tok == "" {
-		t.Error("expected non-empty token")
+	decoded, err := base64.RawURLEncoding.DecodeString(tok)
+	if err != nil || len(tok) != 86 || len(decoded) != 64 || !c.validToken(tok, "") {
+		t.Fatalf("generated token has invalid signed format: length=%d decoded=%d error=%v", len(tok), len(decoded), err)
+	}
+}
+
+func TestCSRFTokenBindsOwnerCookieAndRequiresCanonicalEncoding(t *testing.T) {
+	c := NewCSRF(nil)
+	token, err := c.generateTokenForOwner("owner-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.validToken(token, "owner-one") || c.validToken(token, "owner-two") || c.validToken(token+"=", "owner-one") {
+		t.Fatal("CSRF token accepted a different owner binding or noncanonical encoding")
 	}
 }
 

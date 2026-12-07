@@ -1179,28 +1179,3 @@ func TestLogAndGetAuditLogs(t *testing.T) {
 		t.Error("GetAuditLogs returned nothing")
 	}
 }
-
-func TestFormSubmissionReservationPersistsOutcomeAndExpires(t *testing.T) {
-	db := newTestDB(t)
-	ctx := context.Background()
-	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	first, created, err := db.ReserveFormSubmission(ctx, "session-hash", "signed-id", "POST /save", now)
-	if err != nil || !created || first.State != "in_flight" {
-		t.Fatalf("Reserve first = (%+v, %t, %v)", first, created, err)
-	}
-	second, created, err := db.ReserveFormSubmission(ctx, "session-hash", "signed-id", "POST /save", now.Add(time.Second))
-	if err != nil || created || second.State != "in_flight" {
-		t.Fatalf("Reserve duplicate = (%+v, %t, %v)", second, created, err)
-	}
-	if err := db.CompleteFormSubmission(ctx, "session-hash", "signed-id", 303, `{"Location":["/saved"]}`, []byte("done"), now.Add(2*time.Second)); err != nil {
-		t.Fatalf("CompleteFormSubmission: %v", err)
-	}
-	replayed, err := db.GetFormSubmission(ctx, "session-hash", "signed-id")
-	if err != nil || replayed.State != "complete" || replayed.Status != 303 || string(replayed.Body) != "done" {
-		t.Fatalf("GetFormSubmission = (%+v, %v)", replayed, err)
-	}
-	deleted, err := db.DeleteExpiredFormSubmissions(ctx, now.Add(time.Hour))
-	if err != nil || deleted != 1 {
-		t.Fatalf("DeleteExpiredFormSubmissions = (%d, %v), want (1, nil)", deleted, err)
-	}
-}

@@ -40,13 +40,13 @@ TEST_SUBNET=${CASMAN_DOCKER_TEST_SUBNET:-}
 __cleanup() {
   local status=$?
   if [ -n "${TEST_CONTAINER:-}" ]; then
-    docker rm --force "$TEST_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -v --force "$TEST_CONTAINER" >/dev/null 2>&1 || true
   fi
   if [ -n "${TEST_REMOTE_CONTAINER:-}" ]; then
-    docker rm --force "$TEST_REMOTE_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -v --force "$TEST_REMOTE_CONTAINER" >/dev/null 2>&1 || true
   fi
   if [ -n "${TEST_SQLD_CONTAINER:-}" ]; then
-    docker rm --force "$TEST_SQLD_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -v --force "$TEST_SQLD_CONTAINER" >/dev/null 2>&1 || true
   fi
   if [ -n "${TEST_NETWORK:-}" ]; then
     docker network rm "$TEST_NETWORK" >/dev/null 2>&1 || true

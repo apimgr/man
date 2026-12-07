@@ -537,7 +537,6 @@ func TestCCPAOptOutUsesCSRFProtectedNoJavaScriptForm(t *testing.T) {
 		t.Fatal("privacy page CSRF cookie and hidden token do not match")
 	}
 	form := url.Values{"choice": {"opt-out"}, "csrf_token": {csrfMatch[1]}}
-	form.Set("submit_id", newSubmitID(t))
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/ccpa", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -561,19 +560,6 @@ func TestCCPAOptOutUsesCSRFProtectedNoJavaScriptForm(t *testing.T) {
 	t.Fatal("CCPA opt-out POST did not set the browser-local opt-out cookie")
 }
 
-func newSubmitID(t *testing.T) string {
-	t.Helper()
-	page := getPage(t, "/server/preferences", "text/html")
-	if page.status != http.StatusOK {
-		t.Fatalf("GET preferences for signed submit ID: status %d", page.status)
-	}
-	match := regexp.MustCompile(`name="submit_id" value="([^"]+)"`).FindStringSubmatch(page.body)
-	if len(match) != 2 {
-		t.Fatal("preferences page omitted a signed submit ID")
-	}
-	return xhtml.UnescapeString(match[1])
-}
-
 func TestCCPAOptInClearsOptOutCookie(t *testing.T) {
 	page := getPage(t, "/server/privacy", "text/html")
 	if page.status != http.StatusOK {
@@ -594,7 +580,6 @@ func TestCCPAOptInClearsOptOutCookie(t *testing.T) {
 		t.Fatal("privacy page CSRF cookie and hidden token do not match")
 	}
 	form := url.Values{"choice": {"opt-in"}, "csrf_token": {csrfMatch[1]}}
-	form.Set("submit_id", newSubmitID(t))
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/ccpa", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -645,7 +630,7 @@ func TestConsentBannerUsesServerPostWithoutJavaScript(t *testing.T) {
 	if privacyCSRFCookie == nil || privacyCSRFCookie.Value != privacyCSRF[1] {
 		t.Fatal("privacy consent form CSRF cookie and hidden token do not match")
 	}
-	fallbackForm := url.Values{"choice": {"save"}, "consent_preferences": {"on"}, "csrf_token": {privacyCSRF[1]}, "submit_id": {newSubmitID(t)}}
+	fallbackForm := url.Values{"choice": {"save"}, "consent_preferences": {"on"}, "csrf_token": {privacyCSRF[1]}}
 	fallbackRequest, err := http.NewRequest(http.MethodPost, baseURL+"/server/consent", strings.NewReader(fallbackForm.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -690,7 +675,7 @@ func TestConsentBannerUsesServerPostWithoutJavaScript(t *testing.T) {
 	if csrfCookie == nil || csrfCookie.Value != csrfMatch[1] {
 		t.Fatal("consent banner CSRF cookie and hidden token do not match")
 	}
-	form := url.Values{"choice": {"accept"}, "csrf_token": {csrfMatch[1]}, "submit_id": {newSubmitID(t)}}
+	form := url.Values{"choice": {"accept"}, "csrf_token": {csrfMatch[1]}}
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/consent", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -1927,9 +1912,6 @@ func TestPreferenceSyncFormRoundTripAndConsentGate(t *testing.T) {
 	}
 	post := func(client *http.Client, path string, values url.Values) string {
 		t.Helper()
-		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
-			values.Set("submit_id", newSubmitID(t))
-		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -2072,9 +2054,6 @@ func TestOwnerTokenNoJavaScriptFormLifecycle(t *testing.T) {
 	}
 	post := func(client *http.Client, origin *url.URL, path string, values url.Values) string {
 		t.Helper()
-		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
-			values.Set("submit_id", newSubmitID(t))
-		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -2659,7 +2638,6 @@ func TestNoJavaScriptSearchAndPreferences(t *testing.T) {
 		t.Fatal("no-JS preferences response is missing the CSRF cookie")
 	}
 	form := url.Values{"csrf_token": {csrfToken}, "theme": {"light"}}
-	form.Set("submit_id", newSubmitID(t))
 	request, err := http.NewRequest(http.MethodPost, baseURL+"/server/preferences", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -2689,7 +2667,6 @@ func TestNoJavaScriptSearchAndPreferences(t *testing.T) {
 		t.Fatalf("preferences POST without a CSRF token status = %d, want 403", failureResponse.StatusCode)
 	}
 	resetForm := url.Values{"csrf_token": {csrfToken}, "action": {"reset"}}
-	resetForm.Set("submit_id", newSubmitID(t))
 	resetRequest, err := http.NewRequest(http.MethodPost, baseURL+"/server/preferences", strings.NewReader(resetForm.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -3270,9 +3247,6 @@ func TestNoJavaScriptContactFormCompletesHoneypotReview(t *testing.T) {
 	}
 	post := func(values url.Values) string {
 		t.Helper()
-		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
-			values.Set("submit_id", newSubmitID(t))
-		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/server/contact", strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -3302,9 +3276,6 @@ func TestNoJavaScriptContactFormCompletesHoneypotReview(t *testing.T) {
 			t.Fatalf("contact form omitted %q", name)
 		}
 	}
-	if formInputs["submit_id"] != "" {
-		t.Fatal("non-committing contact review step unexpectedly has a submit ID")
-	}
 	answer, ok := captchaAnswerFromHTML(formHTML)
 	if !ok {
 		t.Fatal("contact form did not render a solvable arithmetic CAPTCHA")
@@ -3330,7 +3301,7 @@ func TestNoJavaScriptContactFormCompletesHoneypotReview(t *testing.T) {
 		t.Fatalf("valid report did not render its review step: %s", reviewHTML[:min(len(reviewHTML), 500)])
 	}
 	reviewInputs := parseInputs(reviewHTML)
-	for _, name := range []string{"csrf_token", "submit_id", "form_token", "review_token", "step", "type", "name", "email", "request_kind", "subject", "message"} {
+	for _, name := range []string{"csrf_token", "form_token", "review_token", "step", "type", "name", "email", "request_kind", "subject", "message"} {
 		if reviewInputs[name] == "" {
 			t.Fatalf("review form omitted %q", name)
 		}
@@ -3382,9 +3353,6 @@ func TestSecurityContactBrowserFlowCompletesReviewWithoutLeakingReport(t *testin
 	}
 	post := func(values url.Values) (int, string) {
 		t.Helper()
-		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
-			values.Set("submit_id", newSubmitID(t))
-		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/server/contact", strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -3673,9 +3641,6 @@ func TestNoJavaScriptContactFormReportsDeliveryFailure(t *testing.T) {
 	}
 	post := func(values url.Values) (int, string) {
 		t.Helper()
-		if values.Get("submit_id") == "" && values.Get("step") != "submit" && values.Get("step") != "edit" {
-			values.Set("submit_id", newSubmitID(t))
-		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/server/contact", strings.NewReader(values.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -3728,7 +3693,6 @@ func TestNoJavaScriptContactFormReportsDeliveryFailure(t *testing.T) {
 		t.Fatalf("valid request did not reach review: status=%d body=%s", status, reviewHTML[:min(len(reviewHTML), 500)])
 	}
 	form.Set("csrf_token", value(reviewHTML, "csrf_token"))
-	form.Set("submit_id", value(reviewHTML, "submit_id"))
 	form.Set("form_token", value(reviewHTML, "form_token"))
 	form.Set("review_token", value(reviewHTML, "review_token"))
 	form.Set("step", "confirm")
@@ -3904,9 +3868,6 @@ func TestBookmarkImportMultipartHTTPFlow(t *testing.T) {
 		if _, err := io.WriteString(file, payload); err != nil {
 			t.Fatalf("write multipart bookmark file: %v", err)
 		}
-		if err := writer.WriteField("submit_id", newSubmitID(t)); err != nil {
-			t.Fatalf("write bookmark submit ID: %v", err)
-		}
 		if err := writer.Close(); err != nil {
 			t.Fatalf("close multipart request: %v", err)
 		}
@@ -3982,7 +3943,6 @@ func TestBookmarkImportMultipartHTTPFlow(t *testing.T) {
 	t.Run("edits a client file through a CSRF-protected form", func(t *testing.T) {
 		form := url.Values{
 			"csrf_token": {csrfToken},
-			"submit_id":  {newSubmitID(t)},
 			"action":     {"add"},
 			"name":       {"ls"},
 			"section":    {"1"},

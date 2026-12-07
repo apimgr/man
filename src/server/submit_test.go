@@ -1,9 +1,9 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,133 +12,105 @@ import (
 	"github.com/casapps/casman/src/server/handler"
 )
 
-func TestSubmitRegistryReplaysTheFirstResult(t *testing.T) {
+func TestSubmitRegistryWaitsAndReplaysAnInFlightResponse(t *testing.T) {
 	registry := newSubmitRegistry()
 	var calls atomic.Int32
-	handler := registry.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if err := r.ParseForm(); err != nil {
-			t.Errorf("ParseForm: %v", err)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	middleware := registry.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Redirect(w, r, "/done", http.StatusSeeOther)
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Location", "/done")
+		w.WriteHeader(http.StatusSeeOther)
 	}))
-
-	for range 2 {
-		request := httptest.NewRequest(http.MethodPost, "/server/contact", strings.NewReader(url.Values{
-			"submit_id": {strings.Repeat("a", 64)},
-		}.Encode()))
+	serve := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/save", strings.NewReader("value=one"))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.RemoteAddr = "192.0.2.10:1234"
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/done" {
-			t.Fatalf("replayed response = %d, location %q", response.Code, response.Header().Get("Location"))
+		middleware.ServeHTTP(response, request)
+		return response
+	}
+
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { firstDone <- serve() }()
+	<-started
+	secondDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { secondDone <- serve() }()
+	time.Sleep(10 * time.Millisecond)
+	close(release)
+	first, second := <-firstDone, <-secondDone
+	for _, response := range []*httptest.ResponseRecorder{first, second} {
+		if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/done" || response.Header().Get("Content-Type") != "text/plain" {
+			t.Fatalf("response = %d, headers %v, want matching redirect", response.Code, response.Header())
 		}
 	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("handler calls = %d, want 1", got)
+	if calls.Load() != 1 {
+		t.Fatalf("action calls = %d, want 1", calls.Load())
 	}
 }
 
-func TestSubmitRegistryRejectsMissingAndMalformedIDs(t *testing.T) {
+func TestSubmitRegistryKeysByCallerMethodPathAndBody(t *testing.T) {
 	registry := newSubmitRegistry()
 	var calls atomic.Int32
-	handler := registry.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	middleware := registry.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
 	}))
-	for _, body := range []string{"", "submit_id=short"} {
-		request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(body))
+	serve := func(path, body, address, csrf string) {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusBadRequest {
-			t.Errorf("body %q status = %d, want 400", body, response.Code)
+		request.RemoteAddr = address
+		if csrf != "" {
+			request = request.WithContext(context.WithValue(request.Context(), csrfTokenKey, csrf))
 		}
+		middleware.ServeHTTP(httptest.NewRecorder(), request)
 	}
-	if got := calls.Load(); got != 0 {
-		t.Fatalf("handler calls = %d, want 0", got)
+	serve("/save", "value=one", "192.0.2.10:1", "")
+	serve("/save", "value=one", "192.0.2.10:2", "")
+	serve("/save", "value=two", "192.0.2.10:2", "")
+	serve("/other", "value=one", "192.0.2.10:2", "")
+	serve("/save", "value=one", "192.0.2.11:2", "")
+	serve("/save", "value=one", "192.0.2.12:2", "another-session")
+	if got := calls.Load(); got != 5 {
+		t.Fatalf("action calls = %d, want 5 distinct submissions", got)
 	}
 }
 
-func TestSubmitRegistryConflictsWhenAnIDTargetsAnotherRoute(t *testing.T) {
+func TestSubmitRegistryDropsCompletedKeyAfterFiveSeconds(t *testing.T) {
 	registry := newSubmitRegistry()
-	var calls atomic.Int32
-	makeHandler := func() http.Handler {
-		return registry.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-			calls.Add(1)
-		}))
+	entry, owner, full := registry.reserve("key", time.Now())
+	if !owner || full {
+		t.Fatalf("reserve = owner %t, full %t", owner, full)
 	}
-	for _, path := range []string{"/server/contact", "/server/preferences"} {
-		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader("submit_id="+strings.Repeat("b", 64)))
-		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		response := httptest.NewRecorder()
-		makeHandler().ServeHTTP(response, request)
-		want := http.StatusOK
-		if path == "/server/preferences" {
-			want = http.StatusConflict
-		}
-		if response.Code != want {
-			t.Errorf("POST %s status = %d, want %d", path, response.Code, want)
-		}
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("handler calls = %d, want 1", got)
+	registry.complete("key", entry, submitResult{body: []byte("saved")}, time.Now())
+	_, owner, full = registry.reserve("key", time.Now().Add(submitRetention))
+	if !owner || full {
+		t.Fatalf("reserve after retention = owner %t, full %t", owner, full)
 	}
 }
 
-func TestSubmitRegistryBoundsAndReplaysOversizedResponses(t *testing.T) {
-	registry := newSubmitRegistry()
-	var calls atomic.Int32
-	handler := registry.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		_, _ = w.Write(make([]byte, submitMaxResponseBytes+1))
+func TestSubmitRegistryAcceptsFormsWithoutReplayFields(t *testing.T) {
+	var called atomic.Bool
+	middleware := newSubmitRegistry().Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called.Store(true)
+		if r.FormValue("value") != "accepted" {
+			t.Errorf("value = %q, want accepted", r.FormValue("value"))
+		}
 	}))
-	var first *httptest.ResponseRecorder
-	for attempt := 0; attempt < 2; attempt++ {
-		request := httptest.NewRequest(http.MethodPost, "/server/contact", strings.NewReader(url.Values{
-			"submit_id": {strings.Repeat("c", 64)},
-		}.Encode()))
-		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusServiceUnavailable || response.Body.Len() == 0 {
-			t.Fatalf("oversized response status/body = %d/%q", response.Code, response.Body.String())
-		}
-		if attempt == 0 {
-			first = response
-		} else if response.Body.String() != first.Body.String() {
-			t.Fatalf("replayed oversized response = %q, want %q", response.Body.String(), first.Body.String())
-		}
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("handler calls = %d, want 1", got)
-	}
-	if registry.storedBytes > submitMaxStoredBytes {
-		t.Fatalf("stored response bytes = %d, exceeds limit %d", registry.storedBytes, submitMaxStoredBytes)
+	request := httptest.NewRequest(http.MethodPost, "/save", strings.NewReader("value=accepted"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	middleware.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !called.Load() {
+		t.Fatalf("response/called = %d/%t, want 200/true", response.Code, called.Load())
 	}
 }
 
-func TestSubmitRegistryExpiresResultsWithPriorityQueue(t *testing.T) {
-	registry := newSubmitRegistry()
-	now := time.Now()
-	entry, owner, conflict, full := registry.reserve(strings.Repeat("d", 64), "POST /server/contact", now)
-	if !owner || conflict || full {
-		t.Fatalf("reserve = owner %t, conflict %t, full %t", owner, conflict, full)
-	}
-	registry.complete(strings.Repeat("d", 64), entry, submitResult{body: []byte("result")}, now)
-	if registry.storedBytes != int64(len("result")) {
-		t.Fatalf("stored bytes = %d, want %d", registry.storedBytes, len("result"))
-	}
-	_, owner, conflict, full = registry.reserve(strings.Repeat("e", 64), "POST /server/contact", now.Add(submitIDLifetime))
-	if !owner || conflict || full {
-		t.Fatalf("reserve after expiry = owner %t, conflict %t, full %t", owner, conflict, full)
-	}
-	if registry.storedBytes != 0 || len(registry.entries) != 1 {
-		t.Fatalf("expired result retained: stored bytes %d, entries %d", registry.storedBytes, len(registry.entries))
-	}
-}
-
-func TestSubmitRegistryAppliesBookmarkImportLimitBeforeMultipartParsing(t *testing.T) {
+func TestSubmitRegistryAppliesBookmarkImportLimitBeforeParsing(t *testing.T) {
 	var called atomic.Bool
 	middleware := newSubmitRegistry().Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		called.Store(true)
@@ -147,10 +119,7 @@ func TestSubmitRegistryAppliesBookmarkImportLimitBeforeMultipartParsing(t *testi
 	request.Header.Set("Content-Type", "multipart/form-data; boundary=test")
 	response := httptest.NewRecorder()
 	middleware.ServeHTTP(response, request)
-	if response.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized bookmark import status = %d, want 413", response.Code)
-	}
-	if called.Load() {
-		t.Fatal("oversized bookmark import reached the route handler")
+	if response.Code != http.StatusRequestEntityTooLarge || called.Load() {
+		t.Fatalf("response/called = %d/%t, want 413/false", response.Code, called.Load())
 	}
 }

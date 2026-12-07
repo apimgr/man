@@ -15,6 +15,7 @@ import (
 
 	"github.com/casapps/casman/src/client/cmd"
 	"github.com/casapps/casman/src/paths"
+	"github.com/casapps/casman/src/ssl"
 )
 
 type serverCandidate struct {
@@ -87,12 +88,9 @@ func resolveServerAddress(cfg *cmd.Config, flags clientFlags) ([]string, error) 
 }
 
 func domainServerURL(domain, port string) (string, bool) {
-	domain = strings.TrimSpace(domain)
+	domain = ssl.NormalizeDomainEntry(domain)
 	if domain == "" {
 		return "", false
-	}
-	if strings.Contains(domain, "://") {
-		return domain, true
 	}
 	scheme := "https"
 	if port != "" {

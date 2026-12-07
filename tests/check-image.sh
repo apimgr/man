@@ -41,7 +41,7 @@ __fail() {
 }
 
 __cleanup() {
-  docker rm --force "$CONTAINER_NAME" >/dev/null 2>&1 || true
+  docker rm -v --force "$CONTAINER_NAME" >/dev/null 2>&1 || true
 }
 
 if [[ "${1:-}" == --version ]]; then

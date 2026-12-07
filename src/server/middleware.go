@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -32,6 +34,7 @@ import (
 	"github.com/casapps/casman/src/i2p"
 	"github.com/casapps/casman/src/metrics"
 	"github.com/casapps/casman/src/server/blocklist"
+	"github.com/casapps/casman/src/server/handler"
 	serverlogging "github.com/casapps/casman/src/server/logging"
 	"github.com/casapps/casman/src/server/requestinfo"
 	servertemplate "github.com/casapps/casman/src/server/template"
@@ -2411,32 +2414,36 @@ func isStrictTokenAction(r *http.Request) bool {
 
 // CSRFConfig holds CSRF configuration.
 type CSRFConfig struct {
-	TokenLength int
-	CookieName  string
-	HeaderName  string
-	FormField   string
-	Enabled     bool
-	Secure      string
-	ExemptPaths []string
+	TokenLength     int
+	CookieName      string
+	HeaderName      string
+	FormField       string
+	Enabled         bool
+	Secure          string
+	ExemptPaths     []string
+	OwnerCookieName string
 }
 
 // DefaultCSRFConfig returns the default CSRF configuration.
 func DefaultCSRFConfig() *CSRFConfig {
 	return &CSRFConfig{
-		TokenLength: 32,
-		CookieName:  "csrf_token",
-		HeaderName:  "X-CSRF-Token",
-		FormField:   "csrf_token",
-		Enabled:     true,
-		Secure:      "auto",
-		ExemptPaths: []string{},
+		TokenLength:     32,
+		CookieName:      "csrf_token",
+		OwnerCookieName: handler.OwnerTokenCookieName,
+		HeaderName:      "X-CSRF-Token",
+		FormField:       "csrf_token",
+		Enabled:         true,
+		Secure:          "auto",
+		ExemptPaths:     []string{},
 	}
 }
 
 // CSRF provides CSRF protection middleware.
 type CSRF struct {
-	config  *CSRFConfig
-	logging *serverlogging.Manager
+	config          *CSRFConfig
+	logging         *serverlogging.Manager
+	secret          []byte
+	ownerCookieName string
 }
 
 // NewCSRF creates a new CSRF protection instance.
@@ -2444,16 +2451,69 @@ func NewCSRF(cfg *CSRFConfig) *CSRF {
 	if cfg == nil {
 		cfg = DefaultCSRFConfig()
 	}
-	return &CSRF{config: cfg}
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	return newCSRFWithSecret(cfg, secret)
+}
+
+func newCSRFWithSecret(cfg *CSRFConfig, secret []byte) *CSRF {
+	ownerCookieName := cfg.OwnerCookieName
+	if ownerCookieName == "" {
+		ownerCookieName = handler.OwnerTokenCookieName
+	}
+	return &CSRF{config: cfg, secret: append([]byte(nil), secret...), ownerCookieName: ownerCookieName}
 }
 
 // generateCSRFToken creates a new CSRF token.
 func (c *CSRF) generateToken() (string, error) {
-	bytes := make([]byte, c.config.TokenLength)
-	if _, err := rand.Read(bytes); err != nil {
+	return c.generateTokenForOwner("")
+}
+
+func (c *CSRF) generateTokenForOwner(owner string) (string, error) {
+	if len(c.secret) != 32 {
+		return "", errors.New("CSRF signing secret must be 32 bytes")
+	}
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	return base64.URLEncoding.EncodeToString(bytes), nil
+	mac := csrfTokenMAC(c.secret, owner, nonce)
+	return base64.RawURLEncoding.EncodeToString(append(nonce, mac...)), nil
+}
+
+func csrfTokenMAC(secret []byte, owner string, nonce []byte) []byte {
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte("csrf-v1\x00"))
+	for _, value := range [][]byte{[]byte(owner), nonce} {
+		var length [4]byte
+		binary.BigEndian.PutUint32(length[:], uint32(len(value)))
+		_, _ = mac.Write(length[:])
+		_, _ = mac.Write(value)
+	}
+	return mac.Sum(nil)
+}
+
+func (c *CSRF) ownerCookieValue(r *http.Request) string {
+	if r == nil || c.ownerCookieName == "" {
+		return ""
+	}
+	cookie, err := r.Cookie(c.ownerCookieName)
+	if err != nil {
+		return ""
+	}
+	return cookie.Value
+}
+
+func (c *CSRF) validToken(token, owner string) bool {
+	if len(c.secret) != 32 || len(token) != 86 {
+		return false
+	}
+	value, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(value) != 64 || base64.RawURLEncoding.EncodeToString(value) != token {
+		return false
+	}
+	expected := csrfTokenMAC(c.secret, owner, value[:32])
+	return subtle.ConstantTimeCompare(value[32:], expected) == 1
 }
 
 // Middleware returns the CSRF middleware handler.
@@ -2467,9 +2527,10 @@ func (c *CSRF) Middleware(next http.Handler) http.Handler {
 
 		// Get or create CSRF token
 		token := c.getTokenFromCookie(r)
-		if token == "" {
+		owner := c.ownerCookieValue(r)
+		if !c.validToken(token, owner) {
 			var err error
-			token, err = c.generateToken()
+			token, err = c.generateTokenForOwner(owner)
 			if err != nil {
 				writeRequestError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
 				return
@@ -2481,7 +2542,7 @@ func (c *CSRF) Middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), csrfTokenKey, token)
 		// For non-safe methods, validate CSRF token
 		if !c.isSafeMethod(r.Method) {
-			if !c.validateToken(r, token) {
+			if !c.validateToken(r, token, owner) {
 				if c.logging != nil {
 					if err := c.logging.LogSecurity(serverlogging.SecurityEvent{
 						Name: "security.csrf_failure", RemoteIP: clientIP(r),
@@ -2547,7 +2608,10 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") && strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade")
 }
 
-func (c *CSRF) validateToken(r *http.Request, expectedToken string) bool {
+func (c *CSRF) validateToken(r *http.Request, expectedToken, owner string) bool {
+	if !c.validToken(expectedToken, owner) {
+		return false
+	}
 	// Check header first
 	headerToken := r.Header.Get(c.config.HeaderName)
 	if headerToken != "" && subtle.ConstantTimeCompare([]byte(headerToken), []byte(expectedToken)) == 1 {
@@ -2590,10 +2654,17 @@ func CSRFMiddleware(managers ...*serverlogging.Manager) func(http.Handler) http.
 // CSRFMiddlewareWithConfigProvider applies the current frontend CSRF policy so
 // enablement, cookie posture, and explicit exemptions follow hot reloads.
 func CSRFMiddlewareWithConfigProvider(configProvider func() *config.Config, managers ...*serverlogging.Manager) func(http.Handler) http.Handler {
+	return CSRFMiddlewareWithConfigProviderAndSecret(configProvider, nil, managers...)
+}
+
+// CSRFMiddlewareWithConfigProviderAndSecret applies the current CSRF policy
+// using the persistent application signing key.
+func CSRFMiddlewareWithConfigProviderAndSecret(configProvider func() *config.Config, secretProvider func() []byte, managers ...*serverlogging.Manager) func(http.Handler) http.Handler {
 	var manager *serverlogging.Manager
 	if len(managers) > 0 {
 		manager = managers[0]
 	}
+	fallbackSecret := NewCSRF(nil).secret
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cfg := DefaultCSRFConfig()
@@ -2603,10 +2674,17 @@ func CSRFMiddlewareWithConfigProvider(configProvider func() *config.Config, mana
 					cfg = &CSRFConfig{
 						TokenLength: 32, CookieName: "csrf_token", HeaderName: "X-CSRF-Token", FormField: "csrf_token",
 						Enabled: configured.Enabled, Secure: string(configured.Secure), ExemptPaths: append([]string(nil), configured.ExemptPaths...),
+						OwnerCookieName: handler.OwnerTokenCookieName,
 					}
 				}
 			}
-			csrf := NewCSRF(cfg)
+			secret := fallbackSecret
+			if secretProvider != nil {
+				if configuredSecret := secretProvider(); len(configuredSecret) == 32 {
+					secret = configuredSecret
+				}
+			}
+			csrf := newCSRFWithSecret(cfg, secret)
 			csrf.logging = manager
 			csrf.Middleware(next).ServeHTTP(w, r)
 		})

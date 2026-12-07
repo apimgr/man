@@ -2,7 +2,6 @@ package template
 
 import (
 	"bytes"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -64,28 +63,22 @@ func TestRender_Home(t *testing.T) {
 	if !strings.Contains(buf.String(), "casman") {
 		t.Errorf("rendered output missing title: %q", buf.String())
 	}
-	if !regexp.MustCompile(`name="submit_id" value="[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"`).Match(buf.Bytes()) {
-		t.Fatal("rendered POST forms do not have a cryptographically random submit ID")
+	if strings.Contains(buf.String(), `name="submit_id"`) {
+		t.Fatal("rendered POST forms include a submit ID")
 	}
 	if !strings.Contains(buf.String(), `data-loading-text="Loading..."`) {
 		t.Fatal("rendered submit controls do not include localized loading text")
 	}
 }
 
-func TestInjectSubmitIDsOnlyAddsKeysToPostForms(t *testing.T) {
+func TestAddSubmitLoadingLabelsLeavesFormFieldsAlone(t *testing.T) {
 	document := []byte(`<form method="post" action="/save"><button type="submit">Save</button></form><form method="get" action="/search"><button type="submit">Search</button></form><form method="dialog"><button type="submit">Close</button></form>`)
-	got, err := InjectSubmitIDs(document)
-	if err != nil {
-		t.Fatalf("injectSubmitIDs: %v", err)
+	got := AddSubmitLoadingLabels(document)
+	if strings.Contains(string(got), `name="submit_id"`) {
+		t.Fatalf("form contains a submit ID: %s", got)
 	}
-	if count := strings.Count(string(got), `name="submit_id"`); count != 1 {
-		t.Fatalf("submit_id field count = %d, want 1: %s", count, got)
-	}
-	if !regexp.MustCompile(`name="submit_id" value="[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"`).Match(got) {
-		t.Fatalf("submit_id field is malformed: %s", got)
-	}
-	if !strings.Contains(string(got), `data-loading-text="Loading..."`) {
-		t.Fatalf("submit button has no loading text: %s", got)
+	if count := strings.Count(string(got), `data-loading-text="Loading..."`); count != 3 {
+		t.Fatalf("submit loading label count = %d, want 3: %s", count, got)
 	}
 }
 

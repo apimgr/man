@@ -732,7 +732,7 @@ func preferenceRedirectLoop(value string) bool {
 
 func preferenceControlField(key string) bool {
 	switch key {
-	case "csrf_token", "submit_id", "code", "redirect", "action", "consent_form", "consent_preferences", "consent_analytics", "ccpa_opt_out":
+	case "csrf_token", "code", "redirect", "action", "consent_form", "consent_preferences", "consent_analytics", "ccpa_opt_out":
 		return true
 	default:
 		return false

@@ -54,7 +54,7 @@ CONTAINER_OVERLAY_FILE=$CONTAINER_TEMP_DIR/overlay.json
 
 __cleanup() {
   local status=$?
-  docker rm --force "$BUILD_CONTAINER" "$APP_CONTAINER" "$BROWSER_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -v --force "$BUILD_CONTAINER" "$APP_CONTAINER" "$BROWSER_CONTAINER" >/dev/null 2>&1 || true
   docker network rm "$NETWORK" >/dev/null 2>&1 || true
   if [ "$status" -eq 0 ]; then
     python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$TEMP_DIR"

@@ -73,10 +73,7 @@
         else delete form.dataset.submitting;
     }
 
-    function prepareSubmitRetry(form, response) {
-        const input = form.elements.namedItem('submit_id');
-        const replacement = response && response.headers.get('X-Submit-ID');
-        if (input instanceof HTMLInputElement && replacement) input.value = replacement;
+    function prepareSubmitRetry(form) {
         setSubmitBusy(form, false);
     }
 

@@ -99,14 +99,6 @@ func (h *Handlers) SetSecurityLogger(logger func(serverlogging.SecurityEvent) er
 	}
 }
 
-// SetSubmitSigningSecret configures the persistent key used by rendered forms.
-func (h *Handlers) SetSubmitSigningSecret(value []byte) error {
-	if h == nil || h.tmpl == nil {
-		return fmt.Errorf("template renderer is unavailable")
-	}
-	return h.tmpl.SetSubmitSigningSecret(value)
-}
-
 // SetMetrics connects authentication outcomes to the shared metrics registry.
 func (h *Handlers) SetMetrics(collector *metrics.Metrics) {
 	if h != nil {
@@ -920,10 +912,6 @@ func (h *Handlers) renderTemplate(w http.ResponseWriter, r *http.Request, name s
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", etag)
 	w.Header().Add("Vary", "Cookie, Accept-Language")
-	if ifNoneMatch(r, etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
 	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
 	w.WriteHeader(status)
 	if r.Method == http.MethodHead {
@@ -992,7 +980,6 @@ func (h *Handlers) pageSEOWithStatus(r *http.Request, title string, status int) 
 	data.ToastDuration = toast.Duration
 	data.ToastWarningDuration = toast.WarningDuration
 	data.RuntimeCSS = true
-	data.SubmitExpired = r.URL.Query().Get("form_expired") == "1"
 	if parsed, err := time.Parse(time.RFC3339, h.buildDate); err == nil {
 		data.LastUpdated = i18n.FormatTime(r, parsed, language)
 	} else {
@@ -3251,8 +3238,7 @@ func requestUsesTrustedProxy(r *http.Request) bool {
 
 func configuredDomains() []string {
 	var domains []string
-	for _, raw := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		domain := strings.TrimSpace(raw)
+	for _, domain := range ssl.GetAllDomains() {
 		if validRequestHost(domain) {
 			host, _ := splitHostPort(domain)
 			domains = append(domains, strings.ToLower(host))

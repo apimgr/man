@@ -3,11 +3,19 @@
 package ssl
 
 import (
+	"context"
 	"crypto/tls"
+	"log"
 	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
+
+var normalizedDomainLogs sync.Map
 
 // ChallengeType represents an ACME challenge type.
 type ChallengeType string
@@ -56,17 +64,27 @@ func GetHostFromRequest(headers map[string]string, projectName string) string {
 // See AI.md PART 15 for details.
 func GetFQDN(projectName string) string {
 	hostname, _ := os.Hostname()
-	return resolveFQDN(os.Getenv("DOMAIN"), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4())
+	envHostname := os.Getenv("HOSTNAME")
+	if host := resolveFQDN(os.Getenv("DOMAIN"), hostname, envHostname, "", ""); host != "" {
+		return host
+	}
+	if cachedPublicIP(6) == "" && cachedPublicIP(4) == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := RefreshPublicIPs(ctx); err != nil {
+			log.Printf("WARN: public IP lookup failed: %v", err)
+		}
+		cancel()
+	}
+	ipv6 := cachedPublicIP(6)
+	if ipv6 == "" {
+		ipv6 = getGlobalIPv6()
+	}
+	return resolveFQDN("", hostname, envHostname, ipv6, cachedPublicIP(4))
 }
 
 func resolveFQDN(domain, hostname, envHostname, ipv6, ipv4 string) string {
-	if domain != "" {
-		if idx := strings.Index(domain, ","); idx >= 0 {
-			domain = domain[:idx]
-		}
-		if domain = strings.TrimSpace(domain); domain != "" && !isLoopback(domain) {
-			return domain
-		}
+	if domains := normalizeDomainEntries(domain); len(domains) > 0 && !isLoopback(domains[0]) {
+		return domains[0]
 	}
 	for _, host := range []string{hostname, envHostname, ipv6, ipv4} {
 		if host != "" && !isLoopback(host) {
@@ -107,25 +125,6 @@ func getGlobalIPv6() string {
 	return ""
 }
 
-// getGlobalIPv4 returns first public IPv4 address.
-// Excludes: loopback (127.0.0.0/8), private (10/8, 172.16/12, 192.168/16), link-local (169.254/16).
-func getGlobalIPv4() string {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return ""
-	}
-	for _, addr := range addrs {
-		if ipnet, ok := addr.(*net.IPNet); ok {
-			ip := ipnet.IP
-			// Must be IPv4, globally routable, and not private
-			if ip4 := ip.To4(); ip4 != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
-				return ip4.String()
-			}
-		}
-	}
-	return ""
-}
-
 // IsPublicIP checks if an IP is publicly routable.
 func IsPublicIP(ip net.IP) bool {
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
@@ -134,18 +133,85 @@ func IsPublicIP(ip net.IP) bool {
 // GetAllDomains returns all domains from DOMAIN env var.
 // Used for CORS configuration and SSL certificates.
 func GetAllDomains() []string {
-	domain := os.Getenv("DOMAIN")
-	if domain == "" {
-		return nil
+	return normalizeDomainEntries(os.Getenv("DOMAIN"))
+}
+
+// NormalizeDomainEntry returns a bare host name from one DOMAIN value.
+func NormalizeDomainEntry(entry string) string {
+	entry = strings.TrimSpace(entry)
+	if entry == "" || strings.Contains(entry, "@") {
+		return ""
 	}
-	parts := strings.Split(domain, ",")
-	domains := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if d := strings.TrimSpace(p); d != "" {
-			domains = append(domains, d)
+	lower := strings.ToLower(entry)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		parsed, err := url.Parse(entry)
+		if err != nil || parsed.User != nil || parsed.Host == "" {
+			return ""
+		}
+		entry = parsed.Hostname()
+	} else {
+		if strings.Contains(entry, "://") {
+			return ""
+		}
+		if index := strings.IndexAny(entry, "/?#"); index >= 0 {
+			entry = entry[:index]
+		}
+		if strings.HasPrefix(entry, "[") {
+			end := strings.IndexByte(entry, ']')
+			if end < 0 || net.ParseIP(entry[1:end]) == nil {
+				return ""
+			}
+			entry = entry[1:end]
+		} else if net.ParseIP(entry) == nil && strings.Count(entry, ":") == 1 {
+			entry = strings.SplitN(entry, ":", 2)[0]
 		}
 	}
+	entry = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(entry)), ".")
+	if entry == "" || strings.ContainsAny(entry, " /\\?#@") {
+		return ""
+	}
+	return entry
+}
+
+func normalizeDomainEntries(value string) []string {
+	if value == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	domains := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for index, raw := range parts {
+		domain := NormalizeDomainEntry(raw)
+		if domain == "" {
+			logDomainChange(value, index, raw, "", "invalid")
+			continue
+		}
+		if _, exists := seen[domain]; exists {
+			logDomainChange(value, index, raw, domain, "duplicate")
+			continue
+		}
+		seen[domain] = struct{}{}
+		domains = append(domains, domain)
+		if strings.TrimSpace(raw) != domain {
+			logDomainChange(value, index, raw, domain, "normalized")
+		}
+	}
+	if len(domains) == 0 {
+		return nil
+	}
 	return domains
+}
+
+func logDomainChange(value string, index int, raw, normalized, action string) {
+	key := value + "\x00" + action + "\x00" + strconv.Itoa(index)
+	if _, loaded := normalizedDomainLogs.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	if normalized == "" {
+		log.Printf("WARN: ignored invalid DOMAIN entry %q", raw)
+		return
+	}
+	log.Printf("INFO: DOMAIN entry %q %s as %q", raw, action, normalized)
 }
 
 // DefaultTLSConfig returns a secure TLS configuration.

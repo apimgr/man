@@ -84,6 +84,7 @@ type Server struct {
 	trustedProxies                *TrustedProxyManager
 	usersDB                       *store.DB
 	securityDB                    *securityreport.Store
+	csrfSecret                    []byte
 	healthMonitor                 *notify.HealthMonitor
 	rateLimiter                   *RateLimiter
 	submissions                   *submitRegistry
@@ -259,9 +260,11 @@ func (s *Server) initializeSecurityReports(cfg *config.Config) error {
 		s.rateLimiter.SetIdentityKey(installationSecret)
 	}
 	s.securityDB = reports
-	if err := s.configureSubmissionSigning(reports); err != nil {
-		return err
+	csrfSecret, err := reports.AppSecretBytes("csrf_token_secret")
+	if err != nil {
+		return fmt.Errorf("load CSRF signing secret: %w", err)
 	}
+	s.csrfSecret = csrfSecret
 	if err := securityreport.RecoverInstallationSecretRotation(cfg.Paths.ConfigDir, installationSecret); err != nil {
 		return fmt.Errorf("recover installation secret rotation: %w", err)
 	}
@@ -291,21 +294,6 @@ func (s *Server) initializeSecurityReports(cfg *config.Config) error {
 		}
 	} else if !os.IsNotExist(readErr) {
 		log.Printf("security reports: could not read project PGP public key: %v", readErr)
-	}
-	return nil
-}
-
-func (s *Server) configureSubmissionSigning(reports *securityreport.Store) error {
-	if s.submissions == nil {
-		s.submissions = newSubmitRegistry()
-	}
-	key, err := reports.AppSecretBytes("csrf_token_secret")
-	if err != nil {
-		return fmt.Errorf("load submit-ID signing key: %w", err)
-	}
-	s.submissions.configure(s.handlers.Database(), key)
-	if err := s.handlers.SetSubmitSigningSecret(key); err != nil {
-		return fmt.Errorf("configure submit-ID signing key: %w", err)
 	}
 	return nil
 }
@@ -768,10 +756,12 @@ func NewWithStartup(cfg *config.Config, version, commitID, buildDate string, sta
 				s.rateLimiter.SetIdentityKey(installationSecret)
 			}
 			s.securityDB = reports
-			if err := s.configureSubmissionSigning(reports); err != nil {
+			csrfSecret, secretErr := reports.AppSecretBytes("csrf_token_secret")
+			if secretErr != nil {
 				_ = s.Close()
-				return nil, err
+				return nil, fmt.Errorf("load CSRF signing secret: %w", secretErr)
 			}
+			s.csrfSecret = csrfSecret
 			if err := securityreport.RecoverInstallationSecretRotation(cfg.Paths.ConfigDir, installationSecret); err != nil {
 				_ = s.Close()
 				return nil, fmt.Errorf("recover installation secret rotation: %w", err)
@@ -2140,6 +2130,9 @@ func (s *Server) registerScheduledTasks() {
 	s.scheduler.AddTask("update_check", "0 6 * * *", true, func(ctx context.Context) error {
 		return s.runUpdateCheck(ctx, true)
 	})
+	s.scheduler.AddTask("public_ip_refresh", "@every 12h", true, func(ctx context.Context) error {
+		return ssl.RefreshPublicIPs(ctx)
+	})
 	s.scheduler.AddTask("database_check", "@every 1m", true, func(ctx context.Context) error {
 		if s.handlers == nil {
 			return nil
@@ -2208,9 +2201,6 @@ func (s *Server) registerScheduledTasks() {
 			return nil
 		}
 		now := time.Now().UTC()
-		if _, err := s.handlers.Database().DeleteExpiredFormSubmissions(ctx, now.Add(-24*time.Hour)); err != nil {
-			return err
-		}
 		return s.securityDB.CleanupCaptchas(now)
 	})
 	s.scheduler.AddTask("ip_block_cleanup", "@every 1m", true, func(ctx context.Context) error {
@@ -3174,8 +3164,8 @@ func (s *Server) setupRouter() *chi.Mux {
 			}
 		},
 	))
-	r.Use(CSRFMiddlewareWithConfigProvider(h.ConfigSnapshot, s.logManager))
 	r.Use(s.submissions.Middleware)
+	r.Use(CSRFMiddlewareWithConfigProviderAndSecret(h.ConfigSnapshot, func() []byte { return s.csrfSecret }, s.logManager))
 	r.Use(h.OwnerTokenCookieMiddleware)
 
 	if debugEndpointsEnabled(s.cfg) {
@@ -3723,6 +3713,13 @@ func (s *Server) RunContextReady(ctx context.Context, listener net.Listener, rea
 	if s.scheduler != nil {
 		s.scheduler.Start()
 	}
+	go func() {
+		refreshContext, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := ssl.RefreshPublicIPs(refreshContext); err != nil {
+			log.Printf("WARNING: startup public IP refresh failed: %v", err)
+		}
+	}()
 	var systemCollector *metrics.SystemCollector
 	if s.metrics != nil && s.metrics.CollectionEnabled() {
 		systemCollector = metrics.NewSystemCollector(s.metrics, s.cfg.Paths.DataDir, 30*time.Second)
