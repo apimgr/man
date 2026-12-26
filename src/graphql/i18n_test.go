@@ -21,6 +21,18 @@ func TestGraphQLErrorMessagesUseResolvedLanguage(t *testing.T) {
 	}
 }
 
+func TestPublicReadUnavailableErrorUsesResolvedLanguage(t *testing.T) {
+	h := New("1.0.0", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{ homepage { title } }"}`))
+	request = request.WithContext(i18n.WithRequestLanguage(request.Context(), "es"))
+	response := httptest.NewRecorder()
+	h.ServeGraphQL(response, request)
+	want := i18n.Translate("es", "errors.server_error")
+	if !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("GraphQL missing resolver error = (%d, %q), want %q", response.Code, response.Body.String(), want)
+	}
+}
+
 func TestGraphQLSchemaTypesFieldsAndArgumentsHaveLocalizedDescriptions(t *testing.T) {
 	for _, language := range []string{"en", "es", "fr", "ar", "de", "it"} {
 		t.Run(language, func(t *testing.T) {

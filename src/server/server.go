@@ -3742,7 +3742,8 @@ func (s *Server) setupRouter() *chi.Mux {
 				for name := range contract.PathParams {
 					value := graphqlArgs.Get(graphQLArgumentName(name))
 					if value == "" {
-						return nil, graphql.NewResolverError("A required path argument is missing.", "BAD_REQUEST", http.StatusBadRequest)
+						message := i18n.Translate(language, "errors.graphql_missing_path_argument")
+						return nil, graphql.NewResolverError(message, "BAD_REQUEST", http.StatusBadRequest)
 					}
 					placeholder := "{" + name + "}"
 					path = strings.ReplaceAll(path, placeholder, value)
@@ -3772,14 +3773,15 @@ func (s *Server) setupRouter() *chi.Mux {
 				s.router.ServeHTTP(response, requestCopy)
 				var value interface{}
 				if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
-					return nil, graphql.NewResolverError("The public API field could not be loaded.", "INTERNAL_SERVER_ERROR", http.StatusInternalServerError)
+					message := i18n.Translate(language, "errors.server_error")
+					return nil, graphql.NewResolverError(message, "INTERNAL_SERVER_ERROR", http.StatusInternalServerError)
 				}
 				if response.Code >= http.StatusBadRequest {
 					apiError, ok := value.(map[string]interface{})
 					code, _ := apiError["error"].(string)
 					message, _ := apiError["message"].(string)
 					if message == "" {
-						message = "The public API field could not be loaded."
+						message = i18n.Translate(language, "errors.server_error")
 					}
 					if !ok || code == "" {
 						code = "INTERNAL_SERVER_ERROR"

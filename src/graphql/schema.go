@@ -250,7 +250,7 @@ func (b *schemaBuilder) objectFor(valueType reflect.Type, overrides gql.Fields) 
 	}
 	name := graphQLTypeName(valueType)
 	object := gql.NewObject(gql.ObjectConfig{
-		Name: name,
+		Name:        name,
 		Description: i18n.TranslateFormat(b.language, "graphql.type_description", map[string]string{"type": name}),
 		Fields: gql.FieldsThunk(func() gql.Fields {
 			fields := gql.Fields{}
@@ -274,9 +274,9 @@ func (b *schemaBuilder) objectFor(valueType reflect.Type, overrides gql.Fields) 
 					continue
 				}
 				fields[fieldName] = &gql.Field{
-					Type: fieldType,
+					Type:        fieldType,
 					Description: b.fieldDescription(fieldName),
-					Resolve: resolveJSONField(jsonName, structField.Type.Kind() == reflect.Map),
+					Resolve:     resolveJSONField(jsonName, structField.Type.Kind() == reflect.Map),
 				}
 			}
 			for fieldName, override := range overrides {
@@ -354,7 +354,7 @@ func (b *schemaBuilder) routeArguments(route swagger.Route) (gql.FieldConfigArgu
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-	argumentName := lowerCamelName(name)
+		argumentName := lowerCamelName(name)
 		arguments[argumentName] = &gql.ArgumentConfig{
 			Type:        gql.NewNonNull(argType),
 			Description: i18n.TranslateFormat(b.language, "graphql.argument_description", map[string]string{"argument": argumentName}),
@@ -412,7 +412,7 @@ func resolvePublicRead(params gql.ResolveParams, field string) (interface{}, err
 	resolver := publicReadFromContext(params.Context, field)
 	request, _ := params.Context.Value(graphqlRequestKey{}).(*http.Request)
 	if resolver == nil || request == nil {
-		return nil, fmt.Errorf("public API field %q is unavailable", field)
+		return nil, fmt.Errorf("%s", i18n.Translate(i18n.LangFromRequest(request), "errors.server_error"))
 	}
 	requestCopy := request.Clone(request.Context())
 	urlCopy := *request.URL

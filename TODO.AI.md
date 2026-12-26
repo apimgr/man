@@ -998,6 +998,13 @@ of full source-family coverage or freshness. On 2026-12-24, the committed
   untranslated user-facing strings; literals passed through locale resolvers
   or are fixed protocol/product text under AI.md. Broader runtime response
   audits and complete accessibility acceptance remain open.
+  Continued review on 2026-12-26 found hardcoded English in four GraphQL
+  resolver branches: missing path arguments, malformed API responses, empty
+  API error messages, and unavailable read resolvers. They now use localized
+  `errors.graphql_missing_path_argument` or `errors.server_error` messages;
+  all six locale files define the new path-argument key. Spanish regressions
+  cover the missing-argument and unavailable-resolver paths. The full wrapped
+  `make test` gate and repository-wide Go lint pass after these changes.
   MCP `tools/list` responses now localize tool descriptions, summary fallbacks,
   and input-schema property descriptions for the request language without
   changing tool schemas used for dispatch. A Spanish regression covers the

@@ -1318,6 +1318,18 @@ func TestGraphQLPublicRESTFieldForwardsPathArguments(t *testing.T) {
 	}
 }
 
+func TestGraphQLPublicRESTFieldMissingPathArgumentUsesRequestLanguage(t *testing.T) {
+	server := newRoutableServerWithCatalog(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{ manName(name: \"\") { name } }"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept-Language", "es")
+	response := httptest.NewRecorder()
+	server.setupRouter().ServeHTTP(response, request)
+	if !strings.Contains(response.Body.String(), "Falta un argumento de ruta obligatorio") {
+		t.Fatalf("GraphQL missing path argument was not localized: (%d, %s)", response.Code, response.Body.String())
+	}
+}
+
 func TestBrowserReportRouteContractAndHeaders(t *testing.T) {
 	router := newRoutableServer(t).setupRouter()
 
