@@ -453,8 +453,12 @@ coverage before synchronizing the sitemap and user documentation.
   TruffleHog exclusion list now names only the embedded database path for this
   reviewed imported-content false positive, and GitHub, Gitea, and Forgejo CI
   pass that list to the scanner, matching GitLab and Jenkins. The local range
-  scan reports zero verified or unverified findings; hosted confirmation of
-  this fix is pending.
+  scan reports zero verified or unverified findings. On 2026-12-26, GitHub CI,
+  Devel Build, Docker Build, and License Verification all completed
+  successfully for commit `20854407a484`, including the updated secret scan
+  and both standard and devel multi-platform image publication. Hosted
+  acceptance remains open for providers without configured runners or
+  credentials.
 - [ ] Finish verification of the AI.md contact and security-report flows.
   `/server/contact` now renders configured abuse, DMCA, privacy, and security
   forms with field descriptors, CAPTCHA/form tokens, validation, antispam,
